@@ -75,10 +75,10 @@ def factory(
 @factory_app.command("continue")
 def factory_continue(
     factory_id: str = typer.Argument(..., help="Factory run id from cursor.json."),
-    option: int = typer.Option(
-        ...,
+    option: int | None = typer.Option(
+        None,
         "--option",
-        help="Option number from the menu.",
+        help="Option number from the menu. Optional when resuming a corpus/outline/claims gate.",
     ),
     style: str | None = typer.Option(None, "--style", help="Zotero CSL slug."),
     csl: Path | None = typer.Option(

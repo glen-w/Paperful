@@ -58,9 +58,7 @@ def load_cursor(cfg: Config, factory_id: str) -> dict[str, Any]:
         raise FactoryCursorError(f"corrupt cursor {path}")
     missing = CURSOR_KEYS - payload.keys()
     if missing:
-        raise FactoryCursorError(
-            f"cursor missing keys: {', '.join(sorted(missing))}"
-        )
+        raise FactoryCursorError(f"cursor missing keys: {', '.join(sorted(missing))}")
     return payload
 
 

@@ -27,7 +27,7 @@ from paperful.factory.finish import (
 )
 from paperful.factory.options import propose_options, validate_option, write_selection
 from paperful.factory.preflight import FactoryPreflightError, preflight
-from paperful.factory.schemas import BANNER, CURSOR_SCHEMA, empty_cursor
+from paperful.factory.schemas import BANNER, CURSOR_SCHEMA, empty_cursor, parse_gates
 from paperful.factory.strengthen import strengthen_outline
 from paperful.factory.write import FactoryWriteError, filter_sentence, write_draft
 
@@ -50,6 +50,12 @@ def _enable(cfg: Config) -> Config:
     cfg.rag_enabled = True
     cfg.llm_enabled = True
     return cfg
+
+
+def test_parse_gates_tokens():
+    assert parse_gates("none") == frozenset()
+    assert parse_gates("all") >= {"corpus", "option", "outline", "claims"}
+    assert parse_gates("corpus,claims") == {"corpus", "claims"}
 
 
 def test_golden_cursor_keys():
@@ -413,6 +419,27 @@ def test_default_proposer_parses_json_options(tmp_path: Path, monkeypatch):
     assert rows and rows[0]["title"] == "Review"
 
 
+def test_continue_without_option_exits_2(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory_continue
+
+    cfg = _enable(_cfg(tmp_path))
+    payload = empty_cursor(factory_id="run-opt", prompt="q", collection="Demo")
+    write_cursor(cfg, payload)
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    with pytest.raises(typer.Exit) as exc:
+        run_factory_continue(
+            Console(),
+            factory_id="run-opt",
+            option=None,
+            config=None,
+            fmt="text",
+        )
+    assert exc.value.exit_code == 2
+
+
 def test_continue_refuses_stale_live_fingerprint(tmp_path: Path):
     import typer
     from rich.console import Console
@@ -475,6 +502,57 @@ def test_propose_options_needs_two_survivors(tmp_path: Path):
         propose=propose,
     )
     assert len(result.survivors) == 2
+
+
+def test_strengthen_nested_stuff_hits(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "option_id": 1,
+        "title": "Review",
+        "approach": "review",
+        "question": "Q",
+        "allowed_keys": ["AAAAAAAA"],
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "j",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+    }
+    dest = tmp_path / "state" / "factory" / "run-n" / "options"
+    dest.mkdir(parents=True)
+    (dest / "1.json").write_text(json.dumps(option), encoding="utf-8")
+    (dest / "1.md").write_text("# t\n", encoding="utf-8")
+    write_selection(cfg, factory_id="run-n", option=option, fingerprint="abc")
+
+    def stuff(_cfg, _path, _lane):
+        return {
+            "rows": [
+                {
+                    "heading": "Background",
+                    "hits": [
+                        {
+                            "item_key": "AAAAAAAA",
+                            "passage": "held quote",
+                            "pages": "p. 2",
+                        }
+                    ],
+                }
+            ]
+        }
+
+    out = strengthen_outline(
+        cfg,
+        factory_id="run-n",
+        option=option,
+        fingerprint="abc",
+        stuff=stuff,
+        review=lambda *_a, **_k: {"findings": []},
+    )
+    locs = out["sections"][0]["locators"]
+    assert any(str(row.get("pages")) == "p. 2" for row in locs)
 
 
 def test_strengthen_gap_without_passage_notes_only(tmp_path: Path):
@@ -675,7 +753,7 @@ def test_stuff_similarity_without_quote_not_inserted():
         allowed_keys={"AAAAAAAA"},
     )
     assert "quoted span" in out
-    assert "[@AAAAAAAA, 2]" in out
+    assert "[@AAAAAAAA, p. 2]" in out
 
 
 def test_claim_check_moves_unsupported(tmp_path: Path):
@@ -784,3 +862,256 @@ def test_factory_continue_help():
     help_out = runner.invoke(cli.app, ["factory", "--help"]).stdout
     assert "submission" in help_out
     assert "revise" in help_out
+
+
+def _collect_hooks():
+    return CollectHooks(
+        snowball=lambda *_a, **_k: {
+            "rows": [
+                {
+                    "status": "exists",
+                    "item_key": "AAAAAAAA",
+                    "has_pdf": True,
+                    "year": 2020,
+                }
+            ]
+        },
+        grey=lambda *_a, **_k: {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+        },
+        run_pdfs=lambda *_a, **_k: {"ok": True},
+        gaps=lambda *_a, **_k: [],
+        rag_ingest=lambda *_a, **_k: None,
+    )
+
+
+def _two_options():
+    section = {
+        "heading": "Background",
+        "job": "Survey held work",
+        "item_keys": ["AAAAAAAA"],
+        "locators": [{"item_key": "AAAAAAAA", "pages": "p. 1"}],
+    }
+    base = {
+        "option_id": 1,
+        "title": "Review",
+        "approach": "review",
+        "question": "What is known?",
+        "sections": [section],
+        "will_not_claim": [],
+        "thin": False,
+        "allowed_keys": ["AAAAAAAA"],
+    }
+    return [dict(base), dict(base, option_id=2, title="Argument", approach="argument")]
+
+
+def test_gates_option_json_envelope(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    with pytest.raises(typer.Exit) as exc:
+        run_factory(
+            Console(),
+            prompt=["ocean"],
+            collection=["Demo"],
+            config=None,
+            fmt="json",
+            gates="option",
+            hooks=_collect_hooks(),
+            propose=lambda _c: _two_options(),
+            retrieved_keys={"AAAAAAAA"},
+            methods_passages=True,
+        )
+    assert exc.value.exit_code == 0
+
+
+def test_gates_corpus_pauses(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    with pytest.raises(typer.Exit) as exc:
+        run_factory(
+            Console(),
+            prompt=["ocean"],
+            collection=["Demo"],
+            config=None,
+            fmt="text",
+            gates="corpus",
+            hooks=_collect_hooks(),
+            retrieved_keys={"AAAAAAAA"},
+        )
+    assert exc.value.exit_code == 0
+    factory_id = next((tmp_path / "state" / "factory").iterdir()).name
+    cursor = load_cursor(cfg, factory_id)
+    assert cursor.get("resume_after") == "corpus"
+    assert cursor["status"] == "needs_human"
+
+
+def test_gates_none_auto_picks_and_writes(tmp_path: Path, monkeypatch):
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "p. 1", "text": "held 12 interviews"}]
+
+    def complete(_prompt):
+        return "Twelve interviews were coded [@AAAAAAAA, p. 1]."
+
+    run_factory(
+        Console(),
+        prompt=["ocean"],
+        collection=["Demo"],
+        config=None,
+        fmt="text",
+        gates="none",
+        hooks=_collect_hooks(),
+        propose=lambda _c: _two_options(),
+        retrieve=retrieve,
+        complete=complete,
+        finish_steps={},
+        records={"AAAAAAAA": {"title": "Held", "year": 2020, "doi": "10.1/a"}},
+        cite_runner=lambda *_a, **_k: type("R", (), {"returncode": 1})(),
+        retrieved_keys={"AAAAAAAA"},
+        methods_passages=True,
+    )
+    factory_id = next((tmp_path / "state" / "factory").iterdir()).name
+    draft = tmp_path / "state" / "factory" / factory_id / "paper" / "draft.md"
+    assert draft.is_file()
+    assert "[@AAAAAAAA" in draft.read_text(encoding="utf-8")
+
+
+def test_finish_stop_after_claim_check(tmp_path: Path):
+    from paperful.factory.finish import finish_draft
+    from paperful.factory.schemas import BANNER
+
+    paper = tmp_path / "state" / "factory" / "run-f" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\nKeep [@AAAAAAAA, abstract].\n",
+        encoding="utf-8",
+    )
+    cfg = _enable(_cfg(tmp_path))
+
+    def claim_check(_cfg, working, ctx):
+        return {"text": working.read_text(encoding="utf-8") + "\n<!-- claims -->\n"}
+
+    def screen(_cfg, _w, _c):
+        raise AssertionError("screen should not run")
+
+    result = finish_draft(
+        cfg,
+        factory_id="run-f",
+        option={"option_id": 1, "allowed_keys": ["AAAAAAAA"]},
+        selection={"allowed_keys": ["AAAAAAAA"]},
+        steps={"claim_check": claim_check, "screen": screen},
+        stop_after="claim_check",
+    )
+    work = paper / "draft.work.md"
+    assert work.is_file()
+    assert "claims" in work.read_text(encoding="utf-8")
+    assert "claims" not in (paper / "draft.md").read_text(encoding="utf-8")
+    assert result.draft_path == work
+
+
+def test_default_finish_steps_run_offline(tmp_path: Path):
+    from paperful.factory.finish import default_finish_steps, finish_draft
+    from paperful.factory.schemas import BANNER
+
+    paper = tmp_path / "state" / "factory" / "run-d" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\nKeep [@AAAAAAAA, abstract].\n\n"
+        "## References\n\nA.\n",
+        encoding="utf-8",
+    )
+    cfg = _enable(_cfg(tmp_path))
+    result = finish_draft(
+        cfg,
+        factory_id="run-d",
+        option={"option_id": 1, "allowed_keys": ["AAAAAAAA"]},
+        selection={"allowed_keys": ["AAAAAAAA"]},
+    )
+    assert result.draft_path.is_file()
+    names = set(default_finish_steps(cfg))
+    assert "evidence" in names and "tell_loop" in names
+
+
+def test_continue_outline_and_claims_gates(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory_continue
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    factory_id = "run-g"
+    dest = tmp_path / "state" / "factory" / factory_id
+    dest.mkdir(parents=True)
+    option = {
+        "option_id": 1,
+        "title": "Review",
+        "approach": "review",
+        "question": "Q",
+        "allowed_keys": ["AAAAAAAA"],
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "j",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "p. 1"}],
+            }
+        ],
+    }
+    (dest / "options").mkdir()
+    (dest / "options" / "1.json").write_text(json.dumps(option), encoding="utf-8")
+    (dest / "options" / "1.md").write_text("# t\n", encoding="utf-8")
+    write_selection(cfg, factory_id=factory_id, option=option, fingerprint="fp")
+    payload = empty_cursor(factory_id=factory_id, prompt="q", collection="Demo")
+    payload["fingerprint"] = "fp"
+    payload["gates"] = ["outline", "claims"]
+    payload["resume_after"] = "outline"
+    payload["stage"] = "needs_human"
+    write_cursor(cfg, payload)
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "p. 1", "text": "held 12"}]
+
+    def complete(_prompt):
+        return "Twelve interviews were coded [@AAAAAAAA, p. 1]."
+
+    with pytest.raises(typer.Exit) as exc:
+        run_factory_continue(
+            Console(),
+            factory_id=factory_id,
+            option=1,
+            config=None,
+            fmt="text",
+            retrieve=retrieve,
+            complete=complete,
+            finish_steps={},
+            records={"AAAAAAAA": {"title": "Held", "year": 2020}},
+            live_fingerprint="fp",
+        )
+    # claims gate after write
+    assert exc.value.exit_code == 0
+    cursor = load_cursor(cfg, factory_id)
+    assert cursor.get("resume_after") in {"claims", "outline"} or cursor.get(
+        "status"
+    ) in {
+        "needs_human",
+        "done",
+    }

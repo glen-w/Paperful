@@ -26,7 +26,9 @@ def preflight(
     if not (prompt or "").strip():
         raise FactoryPreflightError("factory needs a prompt")
     if not (collection or "").strip():
-        raise FactoryPreflightError("factory needs -C (a collection name). It will create that shelf if missing.")
+        raise FactoryPreflightError(
+            "factory needs -C (a collection name). It will create that shelf if missing."
+        )
     if not cfg.factory_enabled:
         raise FactoryPreflightError(
             "[factory].enabled is false. A prompt cannot turn it on."

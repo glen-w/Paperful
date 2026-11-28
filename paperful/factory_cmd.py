@@ -24,6 +24,7 @@ from .factory.cursor import (
     create_run,
     load_cursor,
     set_stage,
+    write_cursor,
 )
 from .factory.finish import finish_draft
 from .factory.options import (
@@ -35,7 +36,7 @@ from .factory.options import (
 from .factory.preflight import FactoryPreflightError, preflight
 from .factory.schemas import factory_dir, parse_gates
 from .factory.strengthen import strengthen_outline
-from .factory.write import FactoryWriteError, write_draft
+from .factory.write import FactoryWriteError, WriteResult, write_draft
 from .runreport import write_command_report
 
 
@@ -76,7 +77,6 @@ def run_factory(
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
 
-    gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
     skip_collect = False
     result: CollectResult | None = None
     if resume:
@@ -98,9 +98,14 @@ def run_factory(
         )
         if skip_collect:
             result = result_from_card(_load_json(card_path))
+        if gates is None and cursor.get("gates"):
+            gate_set = _gates_of(cursor)
+        else:
+            gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
     else:
         cursor = create_run(cfg, prompt=text, collection=coll)
         factory_id = str(cursor["factory_id"])
+        gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
     try:
         if not skip_collect:
             cursor = set_stage(cfg, cursor, stage="collect")
@@ -121,6 +126,25 @@ def run_factory(
             paths={"corpus": str(factory_dir(cfg, factory_id) / "corpus.json")},
             skipped=result.grey_reason or None,
         )
+        cursor["gates"] = sorted(gate_set)
+        write_cursor(cfg, cursor)
+        if "corpus" in gate_set and not skip_collect:
+            cursor = set_stage(
+                cfg,
+                cursor,
+                stage="needs_human",
+                status="needs_human",
+                note="resume_after:corpus",
+            )
+            cursor["resume_after"] = "corpus"
+            cursor["gates"] = sorted(gate_set)
+            write_cursor(cfg, cursor)
+            _report(cfg, factory_id, coll, cursor, result)
+            console.print(
+                f"factory {factory_id}: corpus ready; "
+                f"`paperful factory continue {factory_id}`"
+            )
+            raise typer.Exit(0)
         keys = retrieved_keys
         if keys is None:
             from .factory.enrich import indexed_keys
@@ -231,7 +255,7 @@ def run_factory_continue(
     console: Console,
     *,
     factory_id: str,
-    option: int,
+    option: int | None,
     config: Path | None,
     fmt: str,
     style: str | None = None,
@@ -254,11 +278,39 @@ def run_factory_continue(
     except FactoryCursorError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(1) from exc
+    resume_after = str(cursor.get("resume_after") or "")
+    if resume_after == "corpus":
+        run_factory(
+            console,
+            prompt=[],
+            collection=[],
+            config=config,
+            fmt=fmt,
+            gates=",".join(str(g) for g in (cursor.get("gates") or [])),
+            style=style,
+            csl=csl,
+            resume=factory_id,
+            retrieve=retrieve,
+            complete=complete,
+            finish_steps=finish_steps,
+            records=records,
+            cite_runner=cite_runner,
+            unread=unread,
+            public_dois=public_dois,
+        )
+        return
+    pick = option
+    sel_path = factory_dir(cfg, factory_id) / "selection.json"
+    if pick is None and sel_path.is_file():
+        pick = int(_load_json(sel_path).get("option_id") or 0) or None
+    if pick is None:
+        console.print("[red]factory continue needs --option N[/]")
+        raise typer.Exit(2)
     _continue_body(
         console,
         cfg,
         factory_id=factory_id,
-        option_id=option,
+        option_id=int(pick),
         fmt=fmt,
         style=style,
         csl=csl,
@@ -317,72 +369,105 @@ def _continue_body(
                 console.print("[red]stale library fingerprint; refuse continue[/]")
                 raise typer.Exit(1)
         option = load_option(cfg, factory_id, option_id)
-        write_selection(
-            cfg,
-            factory_id=factory_id,
-            option=option,
-            fingerprint=str(cursor.get("fingerprint") or fingerprint),
-            public_metadata_dois=public_dois,
-        )
-        cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
-        option = strengthen_outline(
-            cfg,
-            factory_id=factory_id,
-            option=option,
-            fingerprint=str(cursor.get("fingerprint") or fingerprint),
-        )
+        sel_path = factory_dir(cfg, factory_id) / "selection.json"
+        resume_after = str(cursor.get("resume_after") or "")
+        if not sel_path.is_file() or resume_after not in {"outline", "claims"}:
+            write_selection(
+                cfg,
+                factory_id=factory_id,
+                option=option,
+                fingerprint=str(cursor.get("fingerprint") or fingerprint),
+                public_metadata_dois=public_dois,
+            )
+        gate_set = _gates_of(cursor) or parse_gates(cfg.factory_gates)
+        skip_strengthen = resume_after in {"outline", "claims"}
+        if not skip_strengthen:
+            cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
+            option = strengthen_outline(
+                cfg,
+                factory_id=factory_id,
+                option=option,
+                fingerprint=str(cursor.get("fingerprint") or fingerprint),
+            )
+            if "outline" in gate_set:
+                cursor = set_stage(
+                    cfg,
+                    cursor,
+                    stage="needs_human",
+                    status="needs_human",
+                    note="resume_after:outline",
+                )
+                cursor["resume_after"] = "outline"
+                cursor["gates"] = sorted(gate_set)
+                write_cursor(cfg, cursor)
+                console.print(
+                    f"factory {factory_id}: outline ready; "
+                    f"`paperful factory continue {factory_id}`"
+                )
+                raise typer.Exit(0)
         if not cfg.factory_write:
             cursor = set_stage(cfg, cursor, stage="done", status="done")
             raise typer.Exit(0)
-        if retrieve is None or complete is None:
-            from .llm import get_client
-            from .llm.client import ChatRequest, chat, ctx_tokens_for
-            from .peer_review_llm import strip_fences
-
-            client = get_client(cfg)
-
-            def complete(prompt: str, _client=client) -> str:
-                import re
-
-                request = ChatRequest(
-                    model=cfg.llm_model,
-                    messages=({"role": "user", "content": prompt},),
-                    timeout_seconds=float(cfg.llm_timeout_s or 120),
-                    temperature=0.2,
-                    json_mode=False,
-                    think=False,
-                    num_ctx=ctx_tokens_for(
-                        prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
-                    ),
-                )
-                raw = chat(_client, request)
-                raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S)
-                return strip_fences(raw)
-
+        draft_path = factory_dir(cfg, factory_id) / "paper" / "draft.md"
+        skip_write = resume_after == "claims" and draft_path.is_file()
+        if not skip_write and (retrieve is None or complete is None):
+            complete = complete or _live_complete(cfg)
             retrieve = retrieve or _live_retrieve(cfg)
 
-        cursor = set_stage(cfg, cursor, stage="write")
-        written = write_draft(
-            cfg,
-            factory_id=factory_id,
-            option=option,
-            selection=_load_json(factory_dir(cfg, factory_id) / "selection.json"),
-            retrieve=retrieve,
-            complete=complete,
-            unread=unread,
-            records=records,
-        )
-        cursor = set_stage(
-            cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)}
-        )
+        if skip_write:
+            written = WriteResult(
+                draft_path=draft_path,
+                dropped_path=draft_path.parent / "dropped.md",
+                cites_path=draft_path.parent / "cites.jsonl",
+            )
+        else:
+            cursor = set_stage(cfg, cursor, stage="write")
+            written = write_draft(
+                cfg,
+                factory_id=factory_id,
+                option=option,
+                selection=_load_json(factory_dir(cfg, factory_id) / "selection.json"),
+                retrieve=retrieve,
+                complete=complete,
+                unread=unread,
+                records=records,
+            )
+            cursor = set_stage(
+                cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)}
+            )
         if cfg.factory_hygiene:
-            finish_draft(
+            stop = (
+                "claim_check"
+                if "claims" in gate_set and resume_after != "claims"
+                else None
+            )
+            skip = "screen" if resume_after == "claims" else None
+            finished = finish_draft(
                 cfg,
                 factory_id=factory_id,
                 option=option,
                 selection=_load_json(factory_dir(cfg, factory_id) / "selection.json"),
                 steps=finish_steps,
+                stop_after=stop,
+                skip_until=skip,
             )
+            if stop == "claim_check":
+                cursor = set_stage(
+                    cfg,
+                    cursor,
+                    stage="needs_human",
+                    status="needs_human",
+                    note="resume_after:claims",
+                )
+                cursor["resume_after"] = "claims"
+                cursor["gates"] = sorted(gate_set)
+                write_cursor(cfg, cursor)
+                console.print(
+                    f"factory {factory_id}: claims checked; "
+                    f"`paperful factory continue {factory_id}`"
+                )
+                raise typer.Exit(0)
+            del finished
         cursor = set_stage(cfg, cursor, stage="cite")
         render_styled(
             cfg,
@@ -427,7 +512,35 @@ def _continue_body(
         raise typer.Exit(exc.code) from exc
 
 
-def _live_retrieve(cfg: Config) -> Any:
+def _live_complete(cfg: Config) -> Any:  # pragma: no cover
+    from .llm import get_client
+    from .llm.client import ChatRequest, chat, ctx_tokens_for
+    from .peer_review_llm import strip_fences
+
+    client = get_client(cfg)
+
+    def complete(prompt: str, _client=client) -> str:
+        import re
+
+        request = ChatRequest(
+            model=cfg.llm_model,
+            messages=({"role": "user", "content": prompt},),
+            timeout_seconds=float(cfg.llm_timeout_s or 120),
+            temperature=0.2,
+            json_mode=False,
+            think=False,
+            num_ctx=ctx_tokens_for(
+                prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+            ),
+        )
+        raw = chat(_client, request)
+        raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S)
+        return strip_fences(raw)
+
+    return complete
+
+
+def _live_retrieve(cfg: Config) -> Any:  # pragma: no cover
     from .rag.retrieve import search
 
     def _retrieve(query: str, keys: list[str]) -> list[dict[str, Any]]:
@@ -449,6 +562,15 @@ def _live_retrieve(cfg: Config) -> Any:
         return rows
 
     return _retrieve
+
+
+def _gates_of(cursor: dict[str, Any]) -> frozenset[str]:
+    stored = cursor.get("gates")
+    if isinstance(stored, list) and stored:
+        return parse_gates(",".join(str(x) for x in stored))
+    if isinstance(stored, str) and stored.strip():
+        return parse_gates(stored)
+    return frozenset()
 
 
 def _load_json(path: Path) -> dict[str, Any]:
