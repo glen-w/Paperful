@@ -123,15 +123,26 @@ def run_factory(
         )
         keys = retrieved_keys
         if keys is None:
-            keys = set(result.held) | set(result.new_parents)
+            from .factory.enrich import indexed_keys
+
+            try:
+                keys = indexed_keys(cfg, coll)
+            except Exception:
+                keys = set()
+            if not keys:
+                keys = set(result.held) | set(result.new_parents)
+                keys |= set(result.indexed_keys or [])
+        methods = methods_passages or bool(result.methods_passages)
         corpus = result.as_card()
         proposed = propose_options(
             cfg,
             factory_id=factory_id,
             corpus=corpus,
             retrieved_keys=keys,
-            methods_passages=methods_passages,
+            methods_passages=methods,
             propose=propose,
+            retrieve_fn=retrieve or _live_retrieve(cfg),
+            prompt=text,
         )
     except FactoryCollectInterrupt as exc:
         console.print(f"[yellow]{escape(str(exc))}[/]")
@@ -232,6 +243,7 @@ def run_factory_continue(
     cite_runner: Any = None,
     unread: set[str] | None = None,
     public_dois: list[str] | None = None,
+    live_fingerprint: str | None = None,
 ) -> None:
     from . import cli_runtime as cli_mod
 
@@ -259,6 +271,8 @@ def run_factory_continue(
         public_dois=public_dois,
         fingerprint=str(cursor.get("fingerprint") or ""),
         json_out=json_out,
+        check_live=True,
+        live_fingerprint=live_fingerprint,
     )
 
 
@@ -280,18 +294,28 @@ def _continue_body(
     public_dois: list[str] | None,
     fingerprint: str,
     json_out: bool,
+    check_live: bool = False,
+    live_fingerprint: str | None = None,
 ) -> None:
     from . import cli_runtime as cli_mod
 
     try:
         cursor = load_cursor(cfg, factory_id)
-        if (
-            fingerprint
-            and cursor.get("fingerprint")
-            and cursor["fingerprint"] != fingerprint
-        ):
+        stored = str(cursor.get("fingerprint") or "")
+        if fingerprint and stored and stored != fingerprint:
             console.print("[red]stale library fingerprint; refuse continue[/]")
             raise typer.Exit(1)
+        if check_live:
+            from .factory.enrich import indexed_keys, live_collection_fingerprint
+
+            coll = str(cursor.get("collection") or "")
+            live = live_fingerprint
+            if live is None:
+                observed = indexed_keys(cfg, coll)
+                live = live_collection_fingerprint(cfg, coll) if observed else stored
+            if stored and live and stored != live:
+                console.print("[red]stale library fingerprint; refuse continue[/]")
+                raise typer.Exit(1)
         option = load_option(cfg, factory_id, option_id)
         write_selection(
             cfg,

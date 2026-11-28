@@ -59,6 +59,12 @@ class CollectResult:
     grey_reason: str = ""
     notes: list[str] = field(default_factory=list)
     fingerprint: str = ""
+    indexed_keys: list[str] = field(default_factory=list)
+    methods_passages: bool = False
+    precedent_held: list[str] = field(default_factory=list)
+    public_metadata_dois: list[str] = field(default_factory=list)
+    questions: list[str] = field(default_factory=list)
+    answered: list[dict[str, Any]] = field(default_factory=list)
 
     def as_card(self) -> dict[str, Any]:
         return {
@@ -80,6 +86,12 @@ class CollectResult:
                 "new_parents": len(self.new_parents),
                 "missing_pdfs": len(self.missing_pdfs),
             },
+            "indexed_keys": list(self.indexed_keys),
+            "methods_passages": self.methods_passages,
+            "precedent_held": list(self.precedent_held),
+            "public_metadata_dois": list(self.public_metadata_dois),
+            "questions": list(self.questions),
+            "answered": list(self.answered),
         }
 
 
@@ -481,6 +493,15 @@ def collect(
         notes=notes,
         fingerprint=fingerprint,
     )
+    from .enrich import enrich_corpus, live_collection_fingerprint
+
+    enrich_corpus(cfg, prompt=prompt, collection=collection, result=result)
+    try:
+        live = live_collection_fingerprint(cfg, collection)
+        if result.indexed_keys:
+            result.fingerprint = live
+    except Exception as exc:
+        result.notes.append(f"fingerprint_live_skipped:{exc}")
     dest = factory_dir(cfg, factory_id)
     dest.mkdir(parents=True, exist_ok=True)
     atomic_write_json(dest / "corpus.json", result.as_card())

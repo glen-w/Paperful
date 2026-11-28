@@ -355,6 +355,97 @@ def test_option_validator_drops_free_text_and_absence(tmp_path: Path):
         validate_option(methods, retrieved_keys=retrieved, methods_passages=False)
         == "methods_without_passages"
     )
+    assert validate_option(
+        bad_key, retrieved_keys=retrieved, methods_passages=False
+    ) == ("free_text_key")
+
+
+def test_propose_options_refuses_empty_index(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    with pytest.raises(Exception, match="empty index"):
+        propose_options(
+            cfg,
+            factory_id="run1",
+            corpus={"collection": "Demo"},
+            retrieved_keys=set(),
+            propose=lambda _c: [],
+        )
+
+
+def test_default_proposer_parses_json_options(tmp_path: Path, monkeypatch):
+    from paperful.factory.options import default_proposer
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr(
+        "paperful.llm.get_client",
+        lambda _cfg: object(),
+    )
+    monkeypatch.setattr(
+        "paperful.peer_review_llm.chat_with_json_retry",
+        lambda *_a, **_k: json.dumps(
+            {
+                "options": [
+                    {
+                        "option_id": 1,
+                        "title": "Review",
+                        "approach": "review",
+                        "question": "What is known?",
+                        "sections": [
+                            {
+                                "heading": "Background",
+                                "item_keys": ["AAAAAAAA"],
+                                "locators": [{"item_key": "AAAAAAAA", "pages": "p. 1"}],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+
+    def retrieve(_q, keys):
+        return [{"item_key": "AAAAAAAA", "pages": "p. 1", "text": "held claim"}]
+
+    propose = default_proposer(
+        cfg, prompt="q", retrieve_fn=retrieve, retrieved_keys={"AAAAAAAA"}
+    )
+    rows = propose({"counts": {"held_pdfs": 1}})
+    assert rows and rows[0]["title"] == "Review"
+
+
+def test_continue_refuses_stale_live_fingerprint(tmp_path: Path):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import _continue_body
+
+    cfg = _enable(_cfg(tmp_path))
+    payload = empty_cursor(factory_id="run-stale", prompt="q", collection="Demo")
+    payload["fingerprint"] = "oldhash"
+    payload["stage"] = "needs_human"
+    write_cursor(cfg, payload)
+    with pytest.raises(typer.Exit) as exc:
+        _continue_body(
+            Console(),
+            cfg,
+            factory_id="run-stale",
+            option_id=1,
+            fmt="text",
+            style=None,
+            csl=None,
+            retrieve=None,
+            complete=None,
+            finish_steps=None,
+            records=None,
+            cite_runner=None,
+            unread=None,
+            public_dois=None,
+            fingerprint="oldhash",
+            json_out=False,
+            check_live=True,
+            live_fingerprint="newhash",
+        )
+    assert exc.value.exit_code == 1
 
 
 def test_propose_options_needs_two_survivors(tmp_path: Path):

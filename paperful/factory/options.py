@@ -64,6 +64,7 @@ def validate_option(
     *,
     retrieved_keys: set[str],
     methods_passages: bool,
+    locator_index: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Return a drop reason, or None if the option may be shown."""
     approach = str(option.get("approach") or "review").strip().lower()
@@ -82,10 +83,25 @@ def validate_option(
         if not keys:
             return "section_without_passage"
         for key in keys:
-            if key not in retrieved_keys:
+            if not _KEY_RE.match(key) or key not in retrieved_keys:
                 return "free_text_key"
-            if not _KEY_RE.match(key) and len(key) < 4:
-                return "free_text_key"
+        if locator_index is not None:
+            locators = section.get("locators") or []
+            resolved = 0
+            for loc in locators:
+                if isinstance(loc, dict):
+                    item_key = str(loc.get("item_key") or "")
+                    pages = str(loc.get("pages") or loc.get("page") or "abstract")
+                else:
+                    item_key = str(loc).strip()
+                    pages = "abstract"
+                allowed = locator_index.get(item_key) or set()
+                if item_key in retrieved_keys and (
+                    not allowed or pages in allowed or pages in {"abstract", "body"}
+                ):
+                    resolved += 1
+            if locators and resolved == 0:
+                return "section_without_passage"
         if section.get("thin") and not keys:
             return "section_without_passage"
     return None
@@ -132,6 +148,53 @@ def _normalize(option: dict[str, Any], index: int) -> dict[str, Any]:
     }
 
 
+def default_proposer(
+    cfg: Config,
+    *,
+    prompt: str,
+    retrieve_fn: RetrieveFn,
+    retrieved_keys: set[str],
+) -> ProposeFn:
+    def propose(corpus: dict[str, Any]) -> list[dict[str, Any]]:
+        from ..llm import get_client
+        from ..llm.client import ChatRequest, ctx_tokens_for
+        from ..peer_review_llm import chat_with_json_retry, parse_llm_json
+
+        passages = retrieve_fn(prompt, sorted(retrieved_keys))[:24]
+        lines = []
+        for hit in passages:
+            lines.append(
+                f"- {hit.get('item_key')} {hit.get('pages') or 'abstract'}: "
+                f"{str(hit.get('text') or hit.get('passage') or '')[:400]}"
+            )
+        user = (
+            "Propose 2-4 working-paper options as JSON "
+            '{"options":[{"option_id":1,"title":"...","approach":"review|argument|'
+            'methods|policy","question":"...","sections":[{"heading":"...","job":"...",'
+            '"item_keys":["KEY8CHR"],"locators":[{"item_key":"KEY8CHR","pages":"p. N"}]}],'
+            '"will_not_claim":["..."]}]}. Use only listed keys and locators. '
+            "No absence claims.\n\nPrompt:\n"
+            f"{prompt}\n\nPassages:\n" + "\n".join(lines)
+        )
+        blob = json.dumps(corpus.get("counts") or {}, ensure_ascii=False) + user
+        client = get_client(cfg)
+        request = ChatRequest(
+            model=cfg.llm_model,
+            messages=({"role": "user", "content": user},),
+            timeout_seconds=float(getattr(cfg, "llm_timeout_s", 120) or 120),
+            temperature=0.2,
+            json_mode=True,
+            think=False,
+            num_ctx=ctx_tokens_for(blob, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)),
+        )
+        raw = chat_with_json_retry(client, request, label="factory options")
+        data = parse_llm_json(raw) or {}
+        options = data.get("options") or data.get("choices") or []
+        return [row for row in options if isinstance(row, dict)]
+
+    return propose
+
+
 def propose_options(
     cfg: Config,
     *,
@@ -140,10 +203,24 @@ def propose_options(
     retrieved_keys: set[str],
     methods_passages: bool = False,
     propose: ProposeFn | None = None,
+    retrieve_fn: RetrieveFn | None = None,
+    prompt: str = "",
+    locator_index: dict[str, set[str]] | None = None,
 ) -> OptionResult:
     n = max(2, int(cfg.factory_options))
+    if not retrieved_keys:
+        raise FactoryOptionsError("empty index; refuse options", code=1)
     if propose is None:
-        raise FactoryOptionsError("factory options need a proposer (LLM or fixture)")
+        if retrieve_fn is None:
+            raise FactoryOptionsError(
+                "factory options need a proposer (LLM or fixture)"
+            )
+        propose = default_proposer(
+            cfg,
+            prompt=prompt or str(corpus.get("collection") or ""),
+            retrieve_fn=retrieve_fn,
+            retrieved_keys=retrieved_keys,
+        )
     raw_list = propose(corpus) or []
     survivors: list[dict[str, Any]] = []
     dropped: list[str] = []
@@ -154,7 +231,10 @@ def propose_options(
             dropped.append(f"{i}:not_object")
             continue
         reason = validate_option(
-            raw, retrieved_keys=retrieved_keys, methods_passages=methods_passages
+            raw,
+            retrieved_keys=retrieved_keys,
+            methods_passages=methods_passages,
+            locator_index=locator_index,
         )
         if reason:
             dropped.append(f"{i}:{reason}")
