@@ -136,15 +136,18 @@ def test_grab_runs_with_matching_preview_and_reports_failure(env, monkeypatch):
     monkeypatch.setattr(
         jobs, "grab_run", lambda cfg, *, token: (calls.append(token) or True, "")
     )
-    assert _post(env, "/wanted/grab", "keys=K1").headers["location"] == "/wanted"
+    res = _post(env, "/wanted/grab", "keys=K1")
+    assert res.status_code == 303
+    assert "poll=cmd" in res.headers["location"]
+    assert _run_last(env) == "grab_run"
     assert calls == ["TOK"]
     monkeypatch.setattr(
         jobs, "grab_run", lambda cfg, *, token: (False, "fetch exploded")
     )
     res = _post(env, "/wanted/grab")
-    assert res.status_code == 303 and "fetch exploded" in unquote_plus(
-        res.headers["location"]
-    )
+    assert res.status_code == 303 and "poll=cmd" in res.headers["location"]
+    with pytest.raises(RuntimeError, match="fetch exploded"):
+        _run_last(env)
 
 
 def test_attach_preview_forwards_override_flags(env, monkeypatch):

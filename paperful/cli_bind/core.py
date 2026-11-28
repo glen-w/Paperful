@@ -92,14 +92,18 @@ def serve(
         "--allow-remote-bind",
         help=(
             "Allow binding a non-loopback address (e.g. 0.0.0.0). "
-            "Set PAPERFUL_UI_TOKEN or --ui-token to require a bearer token."
+            "PAPERFUL_UI_TOKEN / --ui-token is a bearer header for API clients; "
+            "a browser cannot send it. Tunnel to loopback instead."
         ),
     ),
     ui_token: str = typer.Option(
         "",
         "--ui-token",
         envvar="PAPERFUL_UI_TOKEN",
-        help="Require this bearer token on workbench requests (except /health).",
+        help=(
+            "Require Authorization: Bearer or X-Paperful-Token on requests "
+            "(except /health). API clients only; not a browser login."
+        ),
     ),
     config: Path | None = ConfigOpt,
 ) -> None:

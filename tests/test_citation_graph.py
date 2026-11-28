@@ -657,6 +657,32 @@ def test_add_and_remove_library_from_queue(tmp_path: Path, monkeypatch):
     assert rows[0].status == "new"
 
 
+def test_remove_refuses_items_not_created_from_the_map(tmp_path: Path, monkeypatch):
+    from paperful.snowball.citation_graph import CitationGraphError
+    from paperful.snowball.graph_library import remove_from_library
+
+    cfg = Config(out_dir=tmp_path / "out", state_dir=tmp_path / "state")
+    row = _candidate(
+        "10.1000/old", "W1", "Already mine", 2020, 3, hop=0, direction="search"
+    )
+    row.status = "exists"
+    row.exists_match = {"item_key": "LIBKEY", "doi": "10.1000/old"}
+    write_queue(cfg.state_dir, "Rold", [row], _client({}), library_unread=False)
+
+    class Backend:
+        def __init__(self):
+            self.trashed = []
+
+        def trash_item(self, key):
+            self.trashed.append(key)
+
+    backend = Backend()
+    monkeypatch.setattr("paperful.library.get_backend", lambda _cfg: backend)
+    with pytest.raises(CitationGraphError, match="added from this map"):
+        remove_from_library(cfg, "Rold", row.identity)
+    assert backend.trashed == []
+
+
 def test_select_nodes_prefers_focus_neighbours():
     seed = _candidate("10.1000/seed", "W1", "Seed", 2020, 1, hop=0, direction="doi")
     near = _candidate(

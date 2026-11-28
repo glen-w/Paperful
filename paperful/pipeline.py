@@ -29,6 +29,7 @@ from .download import (
     is_fetchable_url,
     is_transport_download_error,
     looks_like_pdf,
+    why_not_fetchable,
 )
 from .pdfid import doi_from_pdf, probe_pdf_bytes, short_pdf_verdict
 from .mirror import pdf_for_key
@@ -897,10 +898,11 @@ class Pipeline:
         self, item: Item, cand: Candidate, url: str, attempts: list[str]
     ) -> Download | None:
         if not is_fetchable_url(url):
-            attempts.append(f"{cand.source}:download-failed(not an http(s) URL)")
+            reason = why_not_fetchable(url) or "not an http(s) URL"
+            attempts.append(f"{cand.source}:download-failed({reason})")
             self._log_item(
                 item,
-                f"{escape(cand.source)}: [yellow]download failed[/] (not an http(s) URL)",
+                f"{escape(cand.source)}: [yellow]download failed[/] ({escape(reason)})",
             )
             return None
         browser_first = self._browser_first(url, cand.source)

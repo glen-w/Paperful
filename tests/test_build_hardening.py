@@ -103,6 +103,34 @@ def test_origin_guard_blocks_cross_site():
     assert _allowed_origin(request) is False
 
 
+def test_origin_guard_rejects_same_site_and_null_origin():
+    same_site = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/settings",
+            "headers": [
+                (b"origin", b"http://localhost:3000"),
+                (b"host", b"localhost:8765"),
+                (b"sec-fetch-site", b"same-site"),
+            ],
+        }
+    )
+    assert _allowed_origin(same_site) is False
+    null_origin = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/settings",
+            "headers": [
+                (b"origin", b"null"),
+                (b"host", b"127.0.0.1:8765"),
+            ],
+        }
+    )
+    assert _allowed_origin(null_origin) is False
+
+
 def test_origin_guard_allows_same_origin_post():
     scope = {
         "type": "http",

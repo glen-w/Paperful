@@ -369,6 +369,8 @@ def test_run_ids_with_odd_characters_do_not_read_outside_commands(
 
 @pytest.mark.skipif(fastapi_missing, reason="paperful[serve] extra missing")
 def test_settings_whitelist_for_attach_mode(ui_client, cfg):
+    cfg.config_path = cfg.state_dir.parent / "config.toml"
+    cfg.config_path.write_text("[ui]\nattach_mode = \"manual\"\n", encoding="utf-8")
     cfg.ui_attach_mode = "manual"
     ui_client.post(
         "/settings",
@@ -384,20 +386,23 @@ def test_settings_whitelist_for_attach_mode(ui_client, cfg):
     assert cfg.ui_attach_mode == "auto"
 
 
-# --- Host header: documented absence of a Host gate ---------------------------
+# --- Host header allow-list ----------------------------------------------------
 
 
 @pytest.mark.skipif(fastapi_missing, reason="paperful[serve] extra missing")
-def test_foreign_host_header_is_not_gated_by_the_app(ui_client):
-    """The only network guard is the loopback bind (see SECURITY.md).
-
-    There is no TrustedHost/Origin middleware, so a foreign Host header is served
-    as-is. If Host checking is added, update this test and the docs together.
-    """
-    res = ui_client.get("/healthz", headers={"Host": "evil.example"})
-    if res.status_code == 404:
-        res = ui_client.get("/wanted", headers={"Host": "evil.example"})
-    assert res.status_code == 200
+def test_foreign_host_header_is_rejected(ui_client):
+    health = ui_client.get("/health", headers={"Host": "evil.example"})
+    assert health.status_code == 200
+    wanted = ui_client.get("/wanted", headers={"Host": "evil.example"})
+    assert wanted.status_code == 400
+    settings = ui_client.post("/settings", headers={"Host": "evil.example"})
+    assert settings.status_code == 400
+    remove = ui_client.post(
+        "/discover/graph/remove",
+        json={"run_id": "R1", "node_id": "n1"},
+        headers={"Host": "evil.example"},
+    )
+    assert remove.status_code == 400
 
 
 # --- Attach at zero ------------------------------------------------------------

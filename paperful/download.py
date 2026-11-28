@@ -183,6 +183,49 @@ def _resolve_host_ips(host: str) -> list[str]:
     return out
 
 
+def _blocked_addr_reason(addr: str) -> str | None:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return None
+    if not _ip_is_blocked(ip):
+        return None
+    kind = "reserved" if ip.is_reserved and not ip.is_private else "private"
+    if ip.is_loopback:
+        kind = "loopback"
+    elif ip.is_link_local:
+        kind = "link-local"
+    return f"blocked host (resolves to {kind} IP {addr})"
+
+
+def why_not_fetchable(url: str, *, resolve: bool = True) -> str:
+    """Empty when the URL is fetchable; otherwise a short reason."""
+    raw = (url or "").strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return "not an http(s) URL"
+    try:
+        parsed = httpx.URL(raw)
+    except httpx.InvalidURL:
+        return "not an http(s) URL"
+    if parsed.scheme not in {"http", "https"} or not parsed.host:
+        return "not an http(s) URL"
+    host = parsed.host
+    if is_public_fetch_host(host, resolve=resolve):
+        return ""
+    if not resolve:
+        return "blocked host"
+    lookup = _resolve_host_ips
+    try:
+        addrs = lookup(host)
+    except OSError:
+        return "blocked host"
+    for addr in addrs:
+        reason = _blocked_addr_reason(addr)
+        if reason:
+            return reason
+    return "blocked host"
+
+
 def is_fetchable_url(url: str, *, resolve: bool = True) -> bool:
     """Absolute http(s) URL that httpx can request while the client holds cookies.
 

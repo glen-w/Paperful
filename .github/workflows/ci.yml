@@ -1,5 +1,5 @@
-# Minimum gate. Lint, full suite, audit, socket, fresh-install, browser, and
-# docker are parked. Bring them back one step at a time:
+# Smoke plus the offline suite (roadmap CI step 2). Lint, audit, socket,
+# fresh-install, browser, and docker stay parked.
 # docs/ROADMAP.md (CI gate, cut back to smoke).
 name: CI
 
@@ -18,3 +18,19 @@ jobs:
           python-version: "3.12"
       - run: uv sync --group dev --extra serve
       - run: uv run pytest -m smoke -q
+
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --group dev --extra serve
+      - run: uv run pytest -q --cov=paperful --cov-report=json:coverage.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-json
+          path: coverage.json
+          if-no-files-found: error

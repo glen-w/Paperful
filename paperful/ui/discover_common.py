@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 
+from pathlib import Path
+
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 
 from . import commands
 from .context import UiContext
@@ -45,6 +48,30 @@ def safe_list_name(raw: object, default: str = "") -> str | None:
     if not _NAME_RE.match(name):
         return None
     return name
+
+
+MAX_DISCOVER_UPLOAD_BYTES = 40 * 1024 * 1024
+
+
+def safe_upload_filename(raw: object) -> str | None:
+    """A single path segment, or None when the name cannot be stored."""
+    name = Path(str(raw or "")).name
+    if not name or name in {".", ".."}:
+        return None
+    if "/" in name or "\\" in name:
+        return None
+    return name
+
+
+def oversize_upload(request: Request, cap: int = MAX_DISCOVER_UPLOAD_BYTES):
+    """JSON 413 when Content-Length already exceeds ``cap``."""
+    raw = (request.headers.get("content-length") or "").strip()
+    if raw.isdigit() and int(raw) > cap:
+        return JSONResponse(
+            {"ok": False, "error": "upload too large"},
+            status_code=413,
+        )
+    return None
 
 
 def bad_list_name() -> JSONResponse:

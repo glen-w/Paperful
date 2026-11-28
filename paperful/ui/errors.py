@@ -28,6 +28,7 @@ TITLES = {
     413: "Upload too large",
     422: "That form was not valid",
     500: "Something went wrong",
+    503: "The workbench is busy",
 }
 
 HINTS = {
@@ -39,6 +40,7 @@ HINTS = {
     413: "Choose a smaller file (the limit is shown next to the upload field).",
     422: "Go back and fix the field named below, then try again.",
     500: "Open Activity to see whether a job failed, then System for the red check. The full trace is in the server log.",
+    503: "Wait for Activity to drain, then try again.",
 }
 
 
@@ -162,7 +164,15 @@ def install_error_pages(app: FastAPI, templates: Jinja2Templates, ctx: Any) -> N
 
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception):
+        from .commands import QueueBusyError
+
         message = str(exc) or exc.__class__.__name__
+        if isinstance(exc, QueueBusyError):
+            if not wants_html(request):
+                return JSONResponse({"ok": False, "error": message}, status_code=503)
+            return _render(
+                templates, ctx, request, status_code=503, message=message[:300]
+            )
         if _refused(exc):
             if not wants_html(request):
                 return JSONResponse({"ok": False, "error": message}, status_code=400)

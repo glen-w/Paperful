@@ -374,9 +374,6 @@ def handle_page_settings(
             error=error,
             config_path=str(ui.cfg.config_path or ""),
             email=ui.cfg.email,
-            zotero_host=__import__(
-                "paperful.zot", fromlist=["zotero_local_host"]
-            ).zotero_local_host(),
             saved=bool(saved),
             out_dir=str(ui.cfg.out_dir),
             attach_mode=ui.cfg.ui_attach_mode,
@@ -400,7 +397,6 @@ async def handle_save_settings(ui: UiContext, request: Request) -> RedirectRespo
 
     form = await request.form()
     email = str(form.get("email") or "").strip()
-    host = str(form.get("zotero_host") or "").strip()
     out_dir = str(form.get("out_dir") or "").strip()
     preset = str(form.get("preset") or "oa")
     attach_mode = str(form.get("attach_mode") or "").strip().lower()
@@ -432,8 +428,6 @@ async def handle_save_settings(ui: UiContext, request: Request) -> RedirectRespo
     patches: dict[tuple[str, str], object] = {}
     if email:
         patches[("", "email")] = email
-    if host:
-        patches[("zotero", "host")] = host
     if out_dir:
         patches[("", "out_dir")] = out_dir
     if attach_mode:
@@ -445,12 +439,23 @@ async def handle_save_settings(ui: UiContext, request: Request) -> RedirectRespo
     patches[("ui", "web_search")] = web
 
     path = ui.cfg.config_path
-    if path is not None and path.is_file():
-        try:
-            apply_patches(path, patches)
-        except ConfigPatchError as exc:
-            return _settings_error(ui, str(exc))
+    if path is None or not path.is_file():
+        return _settings_error(
+            ui,
+            "No config.toml to write. Create one next to this workbench, then Save.",
+        )
+    try:
+        apply_patches(path, patches)
+    except ConfigPatchError as exc:
+        return _settings_error(ui, str(exc))
     # Mirror into the live config so the running process agrees with disk.
+    if email:
+        ui.cfg.email = email
+    if out_dir:
+        candidate = Path(out_dir).expanduser()
+        if not candidate.is_absolute():
+            candidate = path.parent / candidate
+        ui.cfg.out_dir = candidate
     if attach_mode:
         ui.cfg.ui_attach_mode = attach_mode
     if edit:
@@ -839,6 +844,8 @@ def register_shell(ui: UiContext) -> None:
     def run_status(cmd_id: str) -> JSONResponse:
         return handle_run_status(ui, cmd_id=cmd_id)
 
-    @app.post("/v1/gui/noop")
-    def gui_noop() -> JSONResponse:
-        return handle_gui_noop(ui)
+    if getattr(app.state, "test_hooks", False):
+
+        @app.post("/v1/gui/noop")
+        def gui_noop() -> JSONResponse:
+            return handle_gui_noop(ui)

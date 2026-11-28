@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from fastapi import Request
@@ -10,7 +9,14 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from . import commands, jobs
 from .context import UiContext
-from .discover_common import safe_id, bad_list_name, safe_list_name
+from .discover_common import (
+    MAX_DISCOVER_UPLOAD_BYTES,
+    bad_list_name,
+    oversize_upload,
+    safe_id,
+    safe_list_name,
+    safe_upload_filename,
+)
 from .prefs import prefs_from_request
 
 
@@ -204,19 +210,24 @@ async def handle_discover_aw_run(ui: UiContext, request: Request) -> RedirectRes
 
 
 async def handle_discover_aw_import(ui: UiContext, request: Request):
+    too_big = oversize_upload(request)
+    if too_big is not None:
+        return too_big
     form = await request.form()
     name = safe_list_name(form.get("list_name"), default="followed")
     if name is None:
         return bad_list_name()
     source = str(form.get("source") or "csv").strip().lower()
     upload = form.get("file")
-    filename = str(getattr(upload, "filename", "") or "")
+    filename = safe_upload_filename(getattr(upload, "filename", "") or "")
     if not filename or upload is None:
         return JSONResponse({"ok": False, "error": "file required"}, status_code=400)
     data = await upload.read()
+    if len(data) > MAX_DISCOVER_UPLOAD_BYTES:
+        return JSONResponse({"ok": False, "error": "upload too large"}, status_code=413)
     dest_dir = ui.cfg.state_dir / "gui" / "uploads"
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / Path(filename).name
+    dest = dest_dir / filename
     dest.write_bytes(data)
     jobs.authorwatch_import(ui.cfg, list_name=name, path=dest, source=source)
     return RedirectResponse(
@@ -233,7 +244,18 @@ async def handle_discover_aw_suggest(
     if name is None:
         return bad_list_name()
     method = str(form.get("method") or "corpus").strip()
-    limit = int(str(form.get("limit") or "15") or "15")
+    try:
+        limit = int(str(form.get("limit") or "15") or "15")
+    except ValueError:
+        return RedirectResponse(
+            url=ui.page_url(
+                "/discover",
+                tab="people",
+                error="Limit must be a whole number.",
+                list_name=name,
+            ),
+            status_code=303,
+        )
     collection = str(form.get("collection") or prefs.collection or "").strip()
 
     def work(_cmd_id: str) -> None:

@@ -177,9 +177,10 @@ Non-loopback bind (`--host 0.0.0.0`) requires `--allow-remote-bind` and is
    (SSE, three reconnects, then JSON; rows older than 30 minutes are left
    alone). Records left `queued`/`running` by a previous process are marked
    `failed` ("server restarted before this job finished") when the
-   workbench starts. The GUI queue holds at most 20 pending jobs; a form
-   submitted past that limit fails (`too many queued jobs`) rather than
-   silently queueing. `?all=1` shows up to 500 rows.
+   workbench starts, unless another workbench already holds this `state/`.
+   The GUI queue holds at most 20 pending jobs; a form submitted past that
+   limit fails (`too many queued jobs`, HTTP 503) rather than silently
+   queueing. `?all=1` shows up to 500 rows.
 
    ![Activity: newest jobs first, with status and error columns](_static/workflows/activity.png)
 
@@ -322,7 +323,7 @@ are mounted by `paperful.ui` (`mount_ui`).
 | GET | `/v1/runs/{id}/events` | SSE `status` events until `done` or `failed` |
 | POST | `/v1/refs-gap` | Dry-run `refs gap` envelope |
 | POST | `/v1/ask` | Same as MCP `ask` (optional `ask_mode`; not linked from simple HTML) |
-| POST | `/v1/gui/noop` | Smoke / readiness for the GUI process |
+| POST | `/v1/gui/noop` | Test hook only (`PAPERFUL_TEST_HOOKS` / `create_app(test_hooks=True)`); not on a normal `paperful serve` |
 | GET | `/wanted/report` | Read-only stamp cards for the scoped collection (`format=md|json|csv`; no `% complete`) |
 | POST | `/wanted/preview` | Review token for Grab (Advanced: year/type/retry/… flags) |
 | POST | `/wanted/grab` | Consume token; fetch to `out/` (`item_keys` from preview). Attaches when `[ui].attach_mode` is `auto` (default) and the library can write |
@@ -429,20 +430,24 @@ posts `review_token` from that command record (stale previews return HTTP 409).
 `GET /index?thread=` redirects to `/ask?thread=`. `POST /ask` enqueues a cited Ask
 turn; `POST /index/ask` is the same handler.
 
-Every `POST` passes an origin guard first: a request whose `Sec-Fetch-Site`
-is `cross-site`, or whose `Origin` / `Referer` host differs from `Host`,
-returns **403** `{"ok": false, "error": "cross-origin request blocked"}`
-(same-origin forms and header-less `curl` pass). Every response carries a
+Every `POST` passes a Host allow-list (loopback, or `PAPERFUL_ALLOWED_HOSTS`)
+and an origin guard: only `Sec-Fetch-Site: same-origin`, or an absent site
+header whose `Origin` / `Referer` host equals `Host`, is allowed. `same-site`,
+`Origin: null`, and `cross-site` return **403**
+`{"ok": false, "error": "cross-origin request blocked"}`. Header-less `curl`
+still passes. Every response carries a
 Content Security Policy (`script-src 'self'`); the templates have no inline
 scripts or `on*=` handlers, and authorwatch `list_name` values are validated
 (`400`) before they reach a template. `POST /library/refresh` drops the
 collection-count and scope caches; `POST /system/recheck` enqueues `doctor`. The GUI job queue holds at
 most 20 pending jobs; a submit past that fails (`too many queued jobs`,
-HTTP 500) instead of growing the queue — wait for Activity to drain.
-Writes over HTTP use review tokens under `state/gui/reviews/`; stale library
+HTTP 503) instead of growing the queue — wait for Activity to drain.
+Grab, Attach, and Apply use review tokens under `state/gui/reviews/`; stale library
 fingerprints return **409**. Discover **Add selected** / inbox apply, ingest-dois
 Apply, and Wanted **Grab** / recover require **Preview** first (tokens
-may bake Grab flags). **Grab** fetches to `out/` and, when `[ui].attach_mode`
+may bake Grab flags). The citation map can add, find a PDF, annotate, or
+trash an item it created; it does not trash papers already in the library.
+**Grab** fetches to `out/` and, when `[ui].attach_mode`
 is `auto` (the default) and the library can write, attaches in the same step.
 **Manual** keeps **Attach** as a separate labelled library write (ticked keys
 from Wanted, or Advanced preview then apply).

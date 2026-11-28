@@ -67,6 +67,26 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture(autouse=True)
+def _allow_testserver_host(monkeypatch):
+    """Starlette TestClient sends Host: testserver; production Host is loopback."""
+    monkeypatch.setenv("PAPERFUL_ALLOWED_HOSTS", "testserver")
+    monkeypatch.setenv("PAPERFUL_TEST_HOOKS", "1")
+
+
+@pytest.fixture(autouse=True)
+def _stub_download_dns(monkeypatch, request):
+    """Default suite never calls real DNS (fake-IP VPNs block reserved ranges)."""
+    if "grey_live" in request.keywords or "e2e_live" in request.keywords:
+        return
+    from paperful import download as dl
+
+    def public_ips(_host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(dl, "_resolve_host_ips", public_ips)
+
+
+@pytest.fixture(autouse=True)
 def _wide_columns(monkeypatch):
     """Rich forces 80 columns when TERM=dumb and ignores a later COLUMNS.
 

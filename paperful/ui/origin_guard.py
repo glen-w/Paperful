@@ -13,11 +13,13 @@ def _allowed_origin(request: Request) -> bool:
     origin = (request.headers.get("origin") or "").strip()
     referer = (request.headers.get("referer") or "").strip()
     site = (request.headers.get("sec-fetch-site") or "").strip().lower()
-    if site in {"same-origin", "none", "same-site"}:
-        return True
-    if site in {"cross-site", "cross-origin"}:
+    if origin.lower() == "null":
         return False
-    host = request.headers.get("host") or ""
+    if site == "same-origin":
+        return True
+    if site in {"cross-site", "cross-origin", "same-site", "none"}:
+        return False
+    host = (request.headers.get("host") or "").strip()
     if not host:
         return True
     for header in (origin, referer):
@@ -26,6 +28,8 @@ def _allowed_origin(request: Request) -> bool:
         try:
             parsed = urlparse(header)
         except ValueError:
+            return False
+        if parsed.scheme == "null" or (parsed.path == "null" and not parsed.netloc):
             return False
         if parsed.netloc and parsed.netloc != host:
             return False

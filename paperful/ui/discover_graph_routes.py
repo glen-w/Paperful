@@ -138,7 +138,6 @@ async def handle_discover_graph_add(ui: UiContext, request: Request) -> JSONResp
 async def handle_discover_graph_find_pdf(
     ui: UiContext, request: Request
 ) -> JSONResponse:
-    from ..snowball.citation_graph import CitationGraphError, graph_for_run
     from ..snowball.graph_library import find_pdf_for_key
     from ..snowball.queue import load_queue
 
@@ -163,22 +162,17 @@ async def handle_discover_graph_find_pdf(
             return JSONResponse(
                 {"ok": False, "error": "No queue for that run."}, status_code=404
             )
-    try:
+
+    def work(_cmd_id: str) -> None:
         find_pdf_for_key(ui.cfg, item_key, collection=collection)
-        graph = (
-            graph_for_run(
-                ui.cfg.state_dir,
-                run_id,
-                map_categories=ui.cfg.snowball_map_categories,
-                map_category_defs=ui.cfg.snowball_map_category_defs,
-                out_dir=ui.cfg.out_dir,
-            )
-            if run_id
-            else {}
-        )
-    except CitationGraphError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    return JSONResponse({"ok": True, "graph": graph, "item_key": item_key})
+
+    from . import commands
+
+    cmd_id = commands.enqueue(ui.cfg, "graph_find_pdf", work)
+    return JSONResponse(
+        {"ok": True, "id": cmd_id, "status": "queued", "item_key": item_key},
+        status_code=202,
+    )
 
 
 async def handle_discover_graph_remove(ui: UiContext, request: Request) -> JSONResponse:

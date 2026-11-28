@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from pathlib import Path
@@ -85,6 +86,8 @@ from .prefs import (
     prefs_from_request,
     set_cookie,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _ui_dir() -> Path:
@@ -174,7 +177,11 @@ def mount_ui(app: FastAPI, cfg: Config) -> None:
     from .stuff_routes import register_stuff
     from .review_routes import register_review
 
-    commands.reconcile_orphans(cfg)
+    if not commands.prepare_gui_runtime(cfg):
+        log.warning(
+            "GUI: another workbench already uses %s; leftover jobs were left alone",
+            cfg.state_dir,
+        )
     templates = Jinja2Templates(directory=str(_ui_dir() / "templates"))
     from markupsafe import Markup
 

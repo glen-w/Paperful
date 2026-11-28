@@ -1,15 +1,16 @@
 """Localhost HTTP: JSON capability API plus the server-rendered workbench.
 
 JSON routes (health, doctor, collections, last-run, dry-run refs-gap / ask)
-do not write the library. Workbench forms write only after a review token
-(Grab fetches to disk; Attach and Apply write the catalogue). Optional extra:
-``paperful[serve]``.
+do not write the library. Grab, Attach, and Apply wait for a review token.
+Citation-map Add / Find PDF / annotate / Remove are JSON posts: Remove only
+trashes items this map created. Optional extra: ``paperful[serve]``.
 
-Trust model: bind loopback only unless ``--allow-remote-bind``. By default
+Trust model: bind loopback only unless ``--allow-remote-bind``. Host must be
+loopback (or ``PAPERFUL_ALLOWED_HOSTS``). Same-origin writes only. By default
 there is no HTTP auth — anyone who can reach the port can drive
-Grab/Attach/Settings. Setting ``PAPERFUL_UI_TOKEN`` (or ``--ui-token``)
-requires a bearer token on every request except ``/health``, which makes a
-deliberately exposed bind safer. See SECURITY.md.
+Grab/Attach/Settings. ``PAPERFUL_UI_TOKEN`` / ``--ui-token`` is a bearer
+header for API clients, not a browser address bar. Reach a remote machine
+through an SSH tunnel or Tailscale to the loopback port. See SECURITY.md.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ SERVE_HINT = "paperful serve needs FastAPI. Install with: uv sync --extra serve"
 REMOTE_BIND_HINT = (
     "Refusing to bind {host!r} (not loopback). "
     "Pass --allow-remote-bind if you intentionally expose the workbench "
-    "(no auth by default; set PAPERFUL_UI_TOKEN so only token holders can "
-    "Grab/Attach/change Settings)."
+    "(no auth by default). PAPERFUL_UI_TOKEN / --ui-token is a bearer header "
+    "for clients that can send Authorization or X-Paperful-Token; a browser "
+    "address bar cannot. Tunnel to the loopback port (SSH or Tailscale) "
+    "instead of pasting a token into a URL."
 )
 
 
@@ -37,8 +40,16 @@ def fastapi_available() -> bool:
     return True
 
 
-def create_app(cfg: Config, *, ui_token: str | None = None) -> Any:
+def create_app(
+    cfg: Config,
+    *,
+    ui_token: str | None = None,
+    allowed_hosts: list[str] | None = None,
+    test_hooks: bool | None = None,
+) -> Any:
     """ASGI app. Import FastAPI only when the extra is installed."""
+    import os
+
     from fastapi import FastAPI
 
     from .agent_ops import (
@@ -49,7 +60,12 @@ def create_app(cfg: Config, *, ui_token: str | None = None) -> Any:
         run_refs_gap,
     )
 
-    app = FastAPI(title="paperful", version=__version__)
+    app = FastAPI(
+        title="paperful",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+    )
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -83,12 +99,25 @@ def create_app(cfg: Config, *, ui_token: str | None = None) -> Any:
         )
 
     from .ui.app import mount_ui
+    from .ui.host_guard import HostGuardMiddleware, extra_hosts_from_env
     from .ui.origin_guard import OriginGuardMiddleware
     from .ui.security_headers import SecurityHeadersMiddleware
     from .ui.token_guard import TokenGuardMiddleware, ui_token_from_env
+    from .ui.write_guard import WritePolicyMiddleware
+
+    extras = tuple(allowed_hosts) if allowed_hosts is not None else extra_hosts_from_env()
+    if test_hooks is None:
+        test_hooks = (os.environ.get("PAPERFUL_TEST_HOOKS") or "").strip() in {
+            "1",
+            "true",
+            "yes",
+        }
+    app.state.test_hooks = bool(test_hooks)
 
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(OriginGuardMiddleware)
+    app.add_middleware(HostGuardMiddleware, extra_hosts=extras)
+    app.add_middleware(WritePolicyMiddleware)
     token = ui_token_from_env() if ui_token is None else ui_token.strip()
     if token:
         # Added last so it runs first: reject unauthenticated requests
@@ -129,6 +158,13 @@ def run_server(
     import uvicorn
 
     app = create_app(cfg, ui_token=ui_token)
+    from .ui import commands as gui_commands
+
+    if not gui_commands.claim_serve_lock(cfg):
+        raise RuntimeError(
+            "A workbench is already running in this folder. Stop it, or use "
+            "another state directory."
+        )
 
     def warm(fill: Any) -> None:
         with contextlib.suppress(Exception):  # the page itself reports errors

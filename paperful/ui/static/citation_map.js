@@ -1107,6 +1107,36 @@
       });
   }
 
+  function waitCommand(id) {
+    return fetch("/v1/runs/" + encodeURIComponent(id), {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    }).then(function (res) {
+      return res.json();
+    }).then(function (rec) {
+      if (rec.status === "queued" || rec.status === "running") {
+        return new Promise(function (resolve, reject) {
+          window.setTimeout(function () {
+            waitCommand(id).then(resolve, reject);
+          }, 400);
+        });
+      }
+      if (rec.status === "failed") {
+        throw new Error(rec.error || "PDF search failed.");
+      }
+      return rec;
+    });
+  }
+
+  function reloadGraph() {
+    return fetch(graphFetchUrl() || "/discover/graph", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    }).then(readJson).then(function (graph) {
+      adopt(graph && graph.nodes ? graph : graph || {});
+    });
+  }
+
   function findPdf(paper, btn) {
     if (btn) btn.disabled = true;
     setStatus("Finding PDF…");
@@ -1116,7 +1146,14 @@
       item_key: paper.item_key || "",
     })
       .then(function (payload) {
-        if (payload.graph) adopt(payload.graph);
+        if (payload && payload.id) {
+          return waitCommand(payload.id).then(reloadGraph);
+        }
+        if (payload && payload.graph) adopt(payload.graph);
+        else if (payload && payload.nodes) adopt(payload);
+        return payload;
+      })
+      .then(function () {
         setStatus("PDF search finished for that item.");
         var updated = state.nodes.filter(function (n) { return n.id === paper.id; })[0];
         if (updated) showNode(updated);

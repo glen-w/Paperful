@@ -407,10 +407,16 @@ async def handle_wanted_grab(ui: UiContext, request: Request):
     )
     if review is None:
         return RedirectResponse(url=ui.page_url("/wanted", error=why), status_code=303)
-    ok, msg = jobs.grab_run(ui.cfg, token=str(review.get("token") or ""))
-    if not ok:
-        return RedirectResponse(url=ui.page_url("/wanted", error=msg), status_code=303)
-    return RedirectResponse(url="/wanted", status_code=303)
+    token = str(review.get("token") or "")
+
+    def work(cmd_id: str) -> None:
+        ok, msg = jobs.grab_run(ui.cfg, token=token)
+        if not ok:
+            raise RuntimeError(msg)
+
+    cmd_id = commands.enqueue(ui.cfg, "grab_run", work)
+    resp = RedirectResponse(url=f"/wanted?poll={cmd_id}", status_code=303)
+    return resp
 
 
 async def handle_wanted_attach_preview(

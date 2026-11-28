@@ -137,10 +137,13 @@ from .discover_search_routes import (
 )
 
 from .discover_common import (
-    safe_id,
+    MAX_DISCOVER_UPLOAD_BYTES,
     bad_list_name,
     last_review_token as _last_review_token,
+    oversize_upload,
+    safe_id,
     safe_list_name,
+    safe_upload_filename,
 )
 
 
@@ -374,7 +377,9 @@ async def handle_discover_explore(ui: UiContext, request: Request):
     form = await request.form()
     query = str(form.get("query") or "").strip()
     node_id = str(form.get("node_id") or "").strip()
-    try:
+    from starlette.concurrency import run_in_threadpool
+
+    def _explore() -> None:
         start_explore(
             ui.cfg,
             _openalex_client(ui.cfg),
@@ -383,6 +388,9 @@ async def handle_discover_explore(ui: UiContext, request: Request):
             map_categories=ui.cfg.snowball_map_categories,
             map_category_defs=ui.cfg.snowball_map_category_defs,
         )
+
+    try:
+        await run_in_threadpool(_explore)
     except ExploreAmbiguous as exc:
         picks = [
             {
@@ -485,9 +493,10 @@ async def handle_discover_refs_gap(ui: UiContext, request: Request) -> RedirectR
     return ui.after_job("/discover", cmd_id, tab="grow")
 
 
-async def handle_discover_ingest_preview(
-    ui: UiContext, request: Request
-) -> RedirectResponse:
+async def handle_discover_ingest_preview(ui: UiContext, request: Request):
+    too_big = oversize_upload(request)
+    if too_big is not None:
+        return too_big
     prefs = prefs_from_request(request)
     form = await request.form()
     pack_path = str(form.get("pack_path") or "").strip()
@@ -496,8 +505,21 @@ async def handle_discover_ingest_preview(
     dest.mkdir(parents=True, exist_ok=True)
     source_path = ""
     if upload is not None and getattr(upload, "filename", None):
-        path = dest / Path(str(upload.filename)).name
-        path.write_bytes(await upload.read())
+        filename = safe_upload_filename(upload.filename)
+        if filename is None:
+            return RedirectResponse(
+                url=ui.page_url(
+                    "/discover", tab="grow", error="Choose a file with a real name."
+                ),
+                status_code=303,
+            )
+        data = await upload.read()
+        if len(data) > MAX_DISCOVER_UPLOAD_BYTES:
+            return JSONResponse(
+                {"ok": False, "error": "upload too large"}, status_code=413
+            )
+        path = dest / filename
+        path.write_bytes(data)
         source_path = str(path)
     elif pack_path:
         source_path = pack_path

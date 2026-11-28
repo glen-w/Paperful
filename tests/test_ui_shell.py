@@ -838,7 +838,7 @@ def test_html_404_and_500_pages(tmp_path, monkeypatch):
     assert api.status_code == 404
     assert api.json()["ok"] is False
     assert client.get("/v1/runs/zzz").json() == {"ok": False, "error": "not found"}
-    # A job-queue overflow surfaces as a readable 500, not a trace page.
+    # A job-queue overflow surfaces as a readable 503, not a trace page.
     from paperful.ui import commands
 
     monkeypatch.setattr(commands, "MAX_QUEUED_JOBS", 0)
@@ -847,8 +847,8 @@ def test_html_404_and_500_pages(tmp_path, monkeypatch):
         headers={"Accept": "text/html", "Referer": "http://testserver/system"},
         follow_redirects=False,
     )
-    assert res.status_code == 500
-    assert "Something went wrong" in res.text
+    assert res.status_code == 503
+    assert "The workbench is busy" in res.text
     assert "too many queued jobs" in res.text
     assert 'href="/system"' in res.text
 

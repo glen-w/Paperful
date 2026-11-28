@@ -184,7 +184,11 @@ def add_one_to_library(
     if items:
         key = items[0].key
         row.status = "exists"
-        row.exists_match = {"item_key": key, "doi": str(row.ids.get("doi") or "")}
+        row.exists_match = {
+            "item_key": key,
+            "doi": str(row.ids.get("doi") or ""),
+            "created_here": True,
+        }
     _rewrite_queue(dest, rows)
     graph = _rebuild_graph(cfg, rows, run_id)
     write_graph_file(dest, graph)
@@ -216,6 +220,11 @@ def remove_from_library(
     key = str(match.get("item_key") or "").strip()
     if not key:
         raise CitationGraphError("No library item key for that paper.")
+    if not match.get("created_here"):
+        raise CitationGraphError(
+            "Only items added from this map can be trashed here. "
+            "Remove the rest in Zotero."
+        )
     mode = (getattr(cfg, "ui_citation_map_remove", "trash") or "trash").strip().lower()
     if mode == "remove_from_collection":
         raise CitationGraphError(

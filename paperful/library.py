@@ -524,6 +524,13 @@ class ZoteroBackend(ExcludeMixin):
         if not self._attacher.supports_write():
             raise LibraryError(self._attacher.write_block_reason())
         if not self.zl.zot.local_api_key:
+            from .write_policy import interactive_authorize_allowed
+
+            if not interactive_authorize_allowed():
+                raise LibraryError(
+                    "Paperful is not authorised to write this library. "
+                    "Allow it in Zotero once, then retry."
+                )
             if not self._attacher.authorize():
                 raise LibraryError("write authorisation denied in Zotero")
 

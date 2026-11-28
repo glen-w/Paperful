@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from paperful.config import Config
@@ -603,6 +605,10 @@ def test_wanted_grab_uses_grab_review_token(tmp_path, monkeypatch):
         follow_redirects=False,
     )
     assert res.status_code == 303
+    assert "poll=" in (res.headers.get("location") or "")
+    deadline = time.time() + 3
+    while time.time() < deadline and not grabbed:
+        time.sleep(0.02)
     assert grabbed == [good]
 
 

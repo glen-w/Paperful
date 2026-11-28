@@ -18,10 +18,36 @@ from ..config import Config
 log = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = frozenset({"done", "failed"})
+
+
+def _envelope_failed(rec: dict[str, Any]) -> tuple[bool, str]:
+    result = rec.get("result")
+    if not isinstance(result, dict):
+        return False, ""
+    if result.get("ok") is False:
+        return True, str(result.get("error") or result.get("message") or "")
+    exit_code = result.get("exit")
+    if exit_code is None:
+        return False, ""
+    try:
+        if int(exit_code) != 0:
+            return True, str(result.get("error") or f"exit {exit_code}")
+    except (TypeError, ValueError):
+        return False, ""
+    return False, ""
+
+
 # secrets.token_urlsafe charset; reject path separators / traversal.
 _REVIEW_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 
 MAX_QUEUED_JOBS = 20
+
+# Held FileLock objects so the OS lock lasts for this process.
+_serve_locks: dict[str, object] = {}
+
+
+class QueueBusyError(RuntimeError):
+    """The in-memory GUI queue is full; nothing was recorded."""
 
 # Called with the terminal record after every job (done or failed). Used to
 # drop page caches that the job may have invalidated.
@@ -146,6 +172,37 @@ def list_commands(cfg: Config, limit: int = 50) -> list[dict[str, Any]]:
 ORPHAN_ERROR = "server restarted before this job finished"
 
 
+def claim_serve_lock(cfg: Config) -> bool:
+    """True when this process owns the workbench for ``cfg.state_dir``.
+
+    A second process that shares ``state/`` must not mark the first's jobs
+    failed or start another worker.
+    """
+    from filelock import FileLock, Timeout
+
+    from ..fsio import lock_path
+
+    key = str(cfg.state_dir.resolve())
+    if key in _serve_locks:
+        return True
+    lock = FileLock(str(lock_path(cfg.state_dir, "gui-serve")), timeout=0)
+    try:
+        lock.acquire()
+    except Timeout:
+        return False
+    _serve_locks[key] = lock
+    return True
+
+
+def prepare_gui_runtime(cfg: Config, *, owned: bool | None = None) -> bool:
+    """Claim the serve lock and reconcile leftovers when this process owns it."""
+    if owned is None:
+        owned = claim_serve_lock(cfg)
+    if owned:
+        reconcile_orphans(cfg)
+    return owned
+
+
 def reconcile_orphans(cfg: Config) -> int:
     """Mark records left ``queued``/``running`` by a previous process as failed.
 
@@ -216,11 +273,6 @@ def enqueue(
     }
     if args:
         record["args"] = args
-    write_command(cfg, record)
-
-    with _queue_cond:
-        if len(_queue) >= MAX_QUEUED_JOBS:
-            raise RuntimeError(f"too many queued jobs (max {MAX_QUEUED_JOBS})")
 
     def _run() -> None:
         rec = read_command(cfg, cmd_id) or record
@@ -230,8 +282,14 @@ def enqueue(
         try:
             fn(cmd_id)
             rec = read_command(cfg, cmd_id) or rec
+            failed, why = _envelope_failed(rec)
             if rec.get("status") == "running":
-                rec["status"] = "done"
+                if failed:
+                    rec["status"] = "failed"
+                    if why and not rec.get("error"):
+                        rec["error"] = why
+                else:
+                    rec["status"] = "done"
             rec["finished"] = time.time()
             write_command(cfg, rec)
         except Exception as exc:
@@ -243,6 +301,9 @@ def enqueue(
         _run_finish_hooks(rec)
 
     with _queue_cond:
+        if len(_queue) >= MAX_QUEUED_JOBS:
+            raise QueueBusyError(f"too many queued jobs (max {MAX_QUEUED_JOBS})")
+        write_command(cfg, record)
         _queue.append((cmd_id, _run))
         _queue_cond.notify()
     return cmd_id
@@ -310,20 +371,23 @@ def consume_review(
     fingerprint: str,
     keys: list[str] | None,
 ) -> tuple[bool, str]:
-    data = load_review(cfg, token)
-    if data is None:
-        return False, "unknown token"
-    if data.get("consumed"):
-        return False, "token already used"
-    if data.get("fingerprint") != fingerprint:
-        return False, "library changed since preview"
-    if keys is not None:
-        allowed = set(data.get("keys") or [])
-        if not set(keys).issubset(allowed):
-            return False, "keys not in preview"
-    path = _review_path(cfg, token)
-    if path is None:
-        return False, "unknown token"
-    data["consumed"] = True
-    _atomic_write(path, data)
-    return True, ""
+    from ..fsio import file_lock
+
+    with file_lock(cfg.state_dir, "review-consume", timeout=30.0):
+        data = load_review(cfg, token)
+        if data is None:
+            return False, "unknown token"
+        if data.get("consumed"):
+            return False, "token already used"
+        if data.get("fingerprint") != fingerprint:
+            return False, "library changed since preview"
+        if keys is not None:
+            allowed = set(data.get("keys") or [])
+            if not set(keys).issubset(allowed):
+                return False, "keys not in preview"
+        path = _review_path(cfg, token)
+        if path is None:
+            return False, "unknown token"
+        data["consumed"] = True
+        _atomic_write(path, data)
+        return True, ""
