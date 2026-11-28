@@ -32,6 +32,11 @@ def factory(
         "--gates",
         help="option (default), all, none, or a comma list.",
     ),
+    resume: str | None = typer.Option(
+        None,
+        "--resume",
+        help="Resume an interrupted factory id without re-crawling finished stages.",
+    ),
     style: str | None = typer.Option(
         None,
         "--style",
@@ -63,6 +68,7 @@ def factory(
         gates=gates,
         style=style,
         csl=str(csl) if csl else None,
+        resume=resume,
     )
 
 

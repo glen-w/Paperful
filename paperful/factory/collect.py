@@ -27,6 +27,14 @@ class FactoryCollectError(ValueError):
         self.code = code
 
 
+class FactoryCollectInterrupt(Exception):
+    """Ctrl-C during OA fetch; cursor already records collect_run."""
+
+    def __init__(self, message: str = "collect_run interrupted"):
+        super().__init__(message)
+        self.code = 130
+
+
 @dataclass
 class CollectHooks:
     snowball: SnowballFn | None = None
@@ -75,6 +83,67 @@ class CollectResult:
         }
 
 
+def result_from_card(card: dict[str, Any]) -> CollectResult:
+    span = list(card.get("year_span") or [None, None])
+    year_min = span[0] if span else None
+    year_max = span[1] if len(span) > 1 else None
+    return CollectResult(
+        collection=str(card.get("collection") or ""),
+        held=list(card.get("held_pdfs") or []),
+        held_no_file=list(card.get("held_no_file") or []),
+        new_parents=list(card.get("new_parents") or []),
+        missing_pdfs=list(card.get("missing_pdfs") or []),
+        year_min=int(year_min) if year_min is not None else None,
+        year_max=int(year_max) if year_max is not None else None,
+        grey=str(card.get("grey") or "skipped"),
+        grey_reason=str(card.get("grey_reason") or ""),
+        notes=list(card.get("notes") or []),
+        fingerprint=str(card.get("fingerprint") or ""),
+    )
+
+
+def _scope_keys(backend: Any, collection: str) -> set[str]:
+    if backend is None:
+        return set()
+    from ..scope import load_scope
+
+    try:
+        scoped = load_scope(backend, collections=[collection])
+    except Exception:
+        return set()
+    return {it.key for it in scoped.items if getattr(it, "key", None)}
+
+
+def _row_year(row: dict[str, Any]) -> int | None:
+    biblio = row.get("biblio") if isinstance(row.get("biblio"), dict) else {}
+    year = biblio.get("year") if biblio else None
+    if year is None:
+        year = row.get("year")
+    try:
+        return int(year) if year is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_exists_key(row: dict[str, Any]) -> str:
+    match = row.get("exists_match")
+    if isinstance(match, dict) and match.get("item_key"):
+        return str(match["item_key"]).strip()
+    return str(row.get("item_key") or "").strip()
+
+
+def _item_has_pdf(cfg: Config, backend: Any, key: str, row: dict[str, Any]) -> bool:
+    if pdf_for_key(cfg.out_dir, key) or row.get("has_pdf"):
+        return True
+    if backend is None or not key:
+        return False
+    try:
+        item = backend.get_item(key)
+    except Exception:
+        return False
+    return bool(item is not None and getattr(item, "has_pdf", False))
+
+
 def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:
     from rich.console import Console
 
@@ -89,6 +158,7 @@ def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, An
         per_hop_limit=int(cfg.factory_per_hop_limit),
         per_hop_rank=str(cfg.factory_per_hop_rank),
         auto_apply_max=int(cfg.factory_cap),
+        dedupe_after="off",
     )
     result = run_search(cfg, prompt, request, console=Console(quiet=True))
     rows: list[dict[str, Any]] = []
@@ -103,15 +173,28 @@ def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, An
     return {"run_dir": str(run_dir or ""), "rows": rows}
 
 
-def _default_grey(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:
+def _default_grey(
+    cfg: Config,
+    prompt: str,
+    collection: str,
+    *,
+    backend: Any = None,
+    remaining: int = 0,
+) -> dict[str, Any]:
+    from ..search.apply import apply_candidates, mark_exists
     from ..search.run import run_search as grey_search
     from ..search.store import SearchError
 
     mode = (cfg.factory_grey or "if_configured").strip().lower()
     if mode == "off":
-        return {"status": "skipped", "reason": "grey_off", "rows": []}
+        return {"status": "skipped", "reason": "grey_off", "rows": [], "keys": []}
     if not (cfg.searxng_base_url or "").strip() and mode != "on":
-        return {"status": "skipped", "reason": "grey_search_skipped", "rows": []}
+        return {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+            "keys": [],
+        }
     try:
         bundle = grey_search(
             cfg,
@@ -126,29 +209,103 @@ def _default_grey(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:
             "status": "skipped",
             "reason": str(exc) or "grey_search_skipped",
             "rows": [],
+            "keys": [],
         }
     rows = list(bundle.get("candidates") or [])
-    return {
-        "status": "ran",
-        "reason": "",
-        "rows": rows,
-        "apply": cfg.factory_auto_apply,
-    }
+    if backend is not None:
+        mark_exists(cfg, rows, backend=backend)
+    keys: list[str] = []
+    if cfg.factory_auto_apply and remaining > 0 and backend is not None:
+        sliced = [row for row in rows if str(row.get("status") or "") == "new"][
+            :remaining
+        ]
+        if sliced:
+            applied = apply_candidates(cfg, sliced, collection, backend=backend)
+            keys = [str(k) for k in (applied.get("keys") or []) if k]
+    return {"status": "ran", "reason": "", "rows": rows, "keys": keys}
 
 
-def _default_run(cfg: Config, collection: str) -> dict[str, Any]:
-    del cfg, collection
-    return {"ok": True}
+def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:
+    from rich.console import Console
+
+    from ..catalogue import items_without_stored_pdf
+    from ..cli_runtime import _flush, _source_list
+    from ..pipeline import Pipeline
+    from ..routing import with_camofox_lane, with_recover_lane
+    from ..scope import load_scope
+    from ..store import Manifest
+
+    if backend is None:
+        return {"ok": True, "todo": 0}
+    scoped = load_scope(backend, collections=[collection]).items
+    lacking = items_without_stored_pdf(scoped)
+    manifest = Manifest(cfg.manifest_path)
+    todo = [it for it in lacking if manifest.should_process(it.key, False)]
+    sources = _source_list(cfg, None, False, preset="oa")
+    sources = with_recover_lane(cfg, sources, during_run=False)
+    sources = with_camofox_lane(cfg, sources, during_run=False)
+    console = Console(quiet=True)
+    pipe = Pipeline(
+        cfg,
+        manifest,
+        console,
+        sources=sources,
+        attacher=backend
+        if getattr(backend, "supports_write", lambda: False)()
+        else None,
+        try_all=None,
+    )
+    try:
+        pipe.run(todo)
+    except KeyboardInterrupt:
+        pipe.stop()
+        raise
+    if pipe._stop.is_set():
+        raise KeyboardInterrupt
+    _flush(backend)
+    return {"ok": True, "todo": len(todo)}
 
 
-def _default_gaps(cfg: Config, collection: str) -> list[str]:
-    del cfg, collection
-    return []
+def _default_gaps(cfg: Config, collection: str, backend: Any) -> list[str]:
+    if backend is None:
+        return []
+    from ..scope import load_scope
+
+    missing: list[str] = []
+    for item in load_scope(backend, collections=[collection]).items:
+        key = str(item.key)
+        if not getattr(item, "has_pdf", False) and not pdf_for_key(cfg.out_dir, key):
+            missing.append(key)
+    return sorted(set(missing))
 
 
 def _default_ingest(cfg: Config, collection: str) -> None:
-    del cfg, collection
-    return None
+    from ..rag.ingest import ingest_entries, select_entries
+
+    entries = select_entries(cfg, collections=[collection])
+    ingest_entries(cfg, entries)
+
+
+def _file_exists_into_collection(
+    backend: Any, collection: str, keys: list[str]
+) -> None:
+    if backend is None or not keys:
+        return
+    from ..collections_add import apply_adds, classify_rows
+
+    col_key = backend.ensure_collection_path(collection)
+    batch = classify_rows(
+        keys, backend, collection_key=col_key, collection_path=collection
+    )
+    apply_adds(backend, batch, col_key)
+
+
+def _copy_held_pdfs(cfg: Config, backend: Any, keys: list[str]) -> None:
+    if backend is None or not keys:
+        return
+    from ..sync import SyncStats, copy_pdfs
+
+    copy_pdfs(cfg, backend, keys, SyncStats())
 
 
 def _split_rows(
@@ -156,37 +313,40 @@ def _split_rows(
     rows: list[dict[str, Any]],
     *,
     cap: int,
+    backend: Any = None,
 ) -> tuple[list[str], list[str], list[str], list[int]]:
     held: list[str] = []
     held_no_file: list[str] = []
     new_parents: list[str] = []
     years: list[int] = []
     for row in rows:
-        year = row.get("year")
-        try:
-            if year is not None:
-                years.append(int(year))
-        except (TypeError, ValueError):
-            pass
+        year = _row_year(row)
+        if year is not None:
+            years.append(year)
         status = str(row.get("status") or row.get("kind") or "").lower()
-        key = str(
-            row.get("item_key") or row.get("exists_match", {}).get("item_key") or ""
-        )
+        key = _row_exists_key(row)
         if status in {"exists", "held"} and key:
-            if pdf_for_key(cfg.out_dir, key) or row.get("has_pdf"):
+            if _item_has_pdf(cfg, backend, key, row):
                 held.append(key)
             else:
                 held_no_file.append(key)
             continue
-        if status in {"new", ""} or not key:
+        if status in {"new", ""}:
             if len(new_parents) >= cap:
                 continue
-            created = str(row.get("created_key") or row.get("item_key") or "")
+            created = str(row.get("created_key") or "").strip()
             if created:
                 new_parents.append(created)
-            elif key:
-                new_parents.append(key)
     return held, held_no_file, new_parents, years
+
+
+def _needs_library(hooks: CollectHooks, backend: Any) -> bool:
+    if backend is not None:
+        return False
+    return any(
+        getattr(hooks, name) is None
+        for name in ("snowball", "grey", "run_pdfs", "gaps", "rag_ingest")
+    )
 
 
 def collect(
@@ -204,27 +364,50 @@ def collect(
         raise FactoryCollectError(
             "[factory].preset eoi needs a campus login and is refused unattended"
         )
+    if _needs_library(hooks, backend):
+        from ..catalogue import open_library
+        from ..library import mirrored
+
+        backend = mirrored(cfg, open_library(cfg))
+
     ensure = hooks.ensure_collection
     if ensure and backend is not None:
         ensure(backend, collection)
     elif backend is not None and hasattr(backend, "ensure_collection_path"):
         backend.ensure_collection_path(collection)
 
+    before_keys = _scope_keys(backend, collection)
+
+    from ..snowball.command import SnowballError
+
     snowball = hooks.snowball or _default_snowball
-    pack = snowball(cfg, prompt, collection)
+    try:
+        pack = snowball(cfg, prompt, collection)
+    except SnowballError as exc:
+        held_already = bool(before_keys)
+        if held_already:
+            notes.append("snowball_partial_or_skipped")
+            pack = {"rows": [], "run_dir": ""}
+        else:
+            raise FactoryCollectError(str(exc), code=1) from exc
     rows = list(pack.get("rows") or [])
 
-    grey_fn = hooks.grey if hooks.grey is not None else _default_grey
-    grey_pack = grey_fn(cfg, prompt, collection)
+    remaining = max(
+        0,
+        int(cfg.factory_cap)
+        - sum(1 for r in rows if str(r.get("status") or "").lower() == "new"),
+    )
+    if hooks.grey is not None:
+        grey_pack = hooks.grey(cfg, prompt, collection)
+    else:
+        grey_pack = _default_grey(
+            cfg, prompt, collection, backend=backend, remaining=remaining
+        )
     grey_status = str(grey_pack.get("status") or "skipped")
     grey_reason = str(grey_pack.get("reason") or "")
+    grey_keys = [str(k) for k in (grey_pack.get("keys") or []) if k]
     if grey_status == "ran":
         extra = list(grey_pack.get("rows") or [])
-        remaining = max(
-            0,
-            int(cfg.factory_cap)
-            - sum(1 for r in rows if str(r.get("status") or "").lower() == "new"),
-        )
         for row in extra:
             if remaining <= 0:
                 break
@@ -237,18 +420,48 @@ def collect(
         notes.append(grey_reason)
 
     held, held_no_file, new_parents, years = _split_rows(
-        cfg, rows, cap=int(cfg.factory_cap)
+        cfg, rows, cap=int(cfg.factory_cap), backend=backend
     )
+    after_keys = _scope_keys(backend, collection)
+    for key in sorted(after_keys - before_keys):
+        if key not in new_parents and len(new_parents) < int(cfg.factory_cap):
+            new_parents.append(key)
+    for key in grey_keys:
+        if key not in new_parents and len(new_parents) < int(cfg.factory_cap):
+            new_parents.append(key)
+
+    exists_keys = list(dict.fromkeys([*held, *held_no_file]))
+    _file_exists_into_collection(backend, collection, exists_keys)
+
     copy_fn = hooks.copy_held
+    missing_on_mirror = [
+        key for key in exists_keys if not pdf_for_key(cfg.out_dir, key)
+    ]
     if copy_fn:
         for key in list(held):
             copy_fn(cfg, collection, key)
+    else:
+        _copy_held_pdfs(cfg, backend, missing_on_mirror)
 
-    run_fn = hooks.run_pdfs or _default_run
-    run_fn(cfg, collection)
+    try:
+        if hooks.run_pdfs is not None:
+            hooks.run_pdfs(cfg, collection)
+        else:
+            _default_run(cfg, collection, backend)
+    except KeyboardInterrupt as exc:
+        from contextlib import suppress
 
-    gaps_fn = hooks.gaps or _default_gaps
-    missing = list(gaps_fn(cfg, collection) or [])
+        from .cursor import FactoryCursorError, load_cursor, set_stage
+
+        with suppress(FactoryCursorError):
+            cursor = load_cursor(cfg, factory_id)
+            set_stage(cfg, cursor, stage="collect_run", status="interrupted")
+        raise FactoryCollectInterrupt() from exc
+
+    if hooks.gaps is not None:
+        missing = list(hooks.gaps(cfg, collection) or [])
+    else:
+        missing = list(_default_gaps(cfg, collection, backend) or [])
 
     ingest_fn = hooks.rag_ingest or _default_ingest
     ingest_fn(cfg, collection)

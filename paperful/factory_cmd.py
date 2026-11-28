@@ -11,7 +11,14 @@ from rich.markup import escape
 
 from .config import Config
 from .factory.cite_render import render_styled
-from .factory.collect import CollectHooks, CollectResult, collect
+from .factory.collect import (
+    CollectHooks,
+    CollectResult,
+    FactoryCollectError,
+    FactoryCollectInterrupt,
+    collect,
+    result_from_card,
+)
 from .factory.cursor import (
     FactoryCursorError,
     create_run,
@@ -43,6 +50,7 @@ def run_factory(
     style: str | None = None,
     csl: str | None = None,
     option: int | None = None,
+    resume: str | None = None,
     hooks: CollectHooks | None = None,
     propose: Any = None,
     retrieve: Any = None,
@@ -68,19 +76,43 @@ def run_factory(
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
 
-    cursor = create_run(cfg, prompt=text, collection=coll)
-    factory_id = str(cursor["factory_id"])
     gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
-    try:
-        cursor = set_stage(cfg, cursor, stage="collect")
-        result = collect(
-            cfg,
-            prompt=text,
-            collection=coll,
-            factory_id=factory_id,
-            backend=backend,
-            hooks=hooks or CollectHooks(),
+    skip_collect = False
+    result: CollectResult | None = None
+    if resume:
+        try:
+            cursor = load_cursor(cfg, resume)
+        except FactoryCursorError as exc:
+            console.print(f"[red]{escape(str(exc))}[/]")
+            raise typer.Exit(1) from exc
+        factory_id = str(cursor.get("factory_id") or resume)
+        text = text or str(cursor.get("prompt") or "")
+        coll = coll or str(cursor.get("collection") or "")
+        card_path = factory_dir(cfg, factory_id) / "corpus.json"
+        skip_collect = bool(
+            cfg.factory_resume
+            and card_path.is_file()
+            and str(cursor.get("stage") or "")
+            not in {"preflight", "collect", "collect_run"}
+            and str(cursor.get("status") or "") != "interrupted"
         )
+        if skip_collect:
+            result = result_from_card(_load_json(card_path))
+    else:
+        cursor = create_run(cfg, prompt=text, collection=coll)
+        factory_id = str(cursor["factory_id"])
+    try:
+        if not skip_collect:
+            cursor = set_stage(cfg, cursor, stage="collect")
+            result = collect(
+                cfg,
+                prompt=text,
+                collection=coll,
+                factory_id=factory_id,
+                backend=backend,
+                hooks=hooks or CollectHooks(),
+            )
+        assert result is not None
         cursor = set_stage(
             cfg,
             cursor,
@@ -101,6 +133,12 @@ def run_factory(
             methods_passages=methods_passages,
             propose=propose,
         )
+    except FactoryCollectInterrupt as exc:
+        console.print(f"[yellow]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
+    except FactoryCollectError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
     except FactoryOptionsError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc

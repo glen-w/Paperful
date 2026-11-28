@@ -12,7 +12,12 @@ from paperful import cli
 from paperful.config import Config, load_config
 from paperful.config_check import check_config
 from paperful.factory.cite_render import cited_keys, refs_from_records, render_styled
-from paperful.factory.collect import CollectHooks, collect
+from paperful.factory.collect import (
+    CollectHooks,
+    FactoryCollectError,
+    FactoryCollectInterrupt,
+    collect,
+)
 from paperful.factory.cursor import CURSOR_KEYS, create_run, load_cursor, write_cursor
 from paperful.factory.finish import (
     apply_claim_check,
@@ -206,6 +211,127 @@ def test_collect_eoi_refused(tmp_path: Path):
                 grey=lambda *_a, **_k: {"status": "skipped", "reason": "x", "rows": []},
             ),
         )
+
+
+def test_collect_biblio_year_and_exists_match(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path, factory_cap=5))
+    rows = [
+        {
+            "status": "exists",
+            "exists_match": {"item_key": "AAAAAAAA"},
+            "biblio": {"year": 2019},
+            "has_pdf": True,
+        },
+        {"status": "new", "created_key": "BBBBBBBB", "biblio": {"year": 2021}},
+    ]
+    hooks = CollectHooks(
+        snowball=lambda *_a, **_k: {"rows": rows},
+        grey=lambda *_a, **_k: {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+        },
+        run_pdfs=lambda *_a, **_k: {"ok": True},
+        gaps=lambda *_a, **_k: [],
+        rag_ingest=lambda *_a, **_k: None,
+    )
+    result = collect(
+        cfg, prompt="q", collection="Demo", factory_id="run-y", hooks=hooks
+    )
+    assert result.held == ["AAAAAAAA"]
+    assert result.new_parents == ["BBBBBBBB"]
+    assert result.year_min == 2019
+    assert result.year_max == 2021
+
+
+def test_collect_snowball_error_empty_collection(tmp_path: Path):
+    from paperful.snowball.command import SnowballError
+
+    cfg = _enable(_cfg(tmp_path))
+
+    def boom(*_a, **_k):
+        raise SnowballError("openalex budget")
+
+    with pytest.raises(FactoryCollectError, match="budget"):
+        collect(
+            cfg,
+            prompt="q",
+            collection="Demo",
+            factory_id="run-empty",
+            hooks=CollectHooks(
+                snowball=boom,
+                grey=lambda *_a, **_k: {
+                    "status": "skipped",
+                    "reason": "grey_search_skipped",
+                    "rows": [],
+                },
+                run_pdfs=lambda *_a, **_k: {"ok": True},
+                gaps=lambda *_a, **_k: [],
+                rag_ingest=lambda *_a, **_k: None,
+            ),
+        )
+
+
+def test_collect_snowball_error_with_held_proceeds(tmp_path: Path, monkeypatch):
+    from paperful.snowball.command import SnowballError
+
+    import paperful.factory.collect as collect_mod
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr(collect_mod, "_scope_keys", lambda *_a, **_k: {"AAAAAAAA"})
+
+    def boom(*_a, **_k):
+        raise SnowballError("openalex budget")
+
+    result = collect(
+        cfg,
+        prompt="q",
+        collection="Demo",
+        factory_id="run-held",
+        hooks=CollectHooks(
+            snowball=boom,
+            grey=lambda *_a, **_k: {
+                "status": "skipped",
+                "reason": "grey_search_skipped",
+                "rows": [],
+            },
+            run_pdfs=lambda *_a, **_k: {"ok": True},
+            gaps=lambda *_a, **_k: [],
+            rag_ingest=lambda *_a, **_k: None,
+        ),
+    )
+    assert "snowball_partial_or_skipped" in result.notes
+
+
+def test_collect_interrupt_records_cursor(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    payload = empty_cursor(factory_id="run-int", prompt="q", collection="Demo")
+    write_cursor(cfg, payload)
+
+    def boom(*_a, **_k):
+        raise KeyboardInterrupt
+
+    with pytest.raises(FactoryCollectInterrupt):
+        collect(
+            cfg,
+            prompt="q",
+            collection="Demo",
+            factory_id="run-int",
+            hooks=CollectHooks(
+                snowball=lambda *_a, **_k: {"rows": []},
+                grey=lambda *_a, **_k: {
+                    "status": "skipped",
+                    "reason": "grey_search_skipped",
+                    "rows": [],
+                },
+                run_pdfs=boom,
+                gaps=lambda *_a, **_k: [],
+                rag_ingest=lambda *_a, **_k: None,
+            ),
+        )
+    saved = load_cursor(cfg, "run-int")
+    assert saved["stage"] == "collect_run"
+    assert saved["status"] == "interrupted"
 
 
 def test_option_validator_drops_free_text_and_absence(tmp_path: Path):
