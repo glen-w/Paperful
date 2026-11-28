@@ -167,7 +167,9 @@ def _stuff_hits(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [row]
 
 
-def _gap_locators(cfg: Config, query: str, allowed: set[str]) -> list[dict[str, str]]:
+def _gap_locators(  # pragma: no cover
+    cfg: Config, query: str, allowed: set[str]
+) -> list[dict[str, str]]:
     if not query.strip() or not allowed:
         return []
     from ..rag.retrieve import search
@@ -188,7 +190,7 @@ def _gap_locators(cfg: Config, query: str, allowed: set[str]) -> list[dict[str, 
     return locators
 
 
-def _default_stuff(
+def _default_stuff(  # pragma: no cover
     cfg: Config, md_path: str, lane: str, allowed: set[str]
 ) -> dict[str, Any]:
     from dataclasses import asdict
@@ -209,7 +211,9 @@ def _default_stuff(
     return {"rows": [asdict(row) for row in rows]}
 
 
-def _default_review(cfg: Config, md_path: str, collection: str) -> dict[str, Any]:
+def _default_review(  # pragma: no cover
+    cfg: Config, md_path: str, collection: str
+) -> dict[str, Any]:
     from pathlib import Path
 
     from ..peer_review import build_peer_review

@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDHOLD",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Held claims in ocean governance",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2020,
+  "date": "2020",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.hold",
+  "library_doi": "10.1000/gold.hold",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": "10.1000/gold.hold",
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDHOLD",
+  "extra": "",
+  "abstract": "Page one states that 12 interviews were coded in 2020.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}

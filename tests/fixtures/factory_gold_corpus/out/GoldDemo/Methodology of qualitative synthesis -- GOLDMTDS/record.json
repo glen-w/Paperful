@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDMTDS",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Methodology of qualitative synthesis",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2018,
+  "date": "2018",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.methods",
+  "library_doi": "10.1000/gold.methods",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": "10.1000/gold.methods",
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDMTDS",
+  "extra": "",
+  "abstract": "Methodology section describes double coding of transcripts.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}

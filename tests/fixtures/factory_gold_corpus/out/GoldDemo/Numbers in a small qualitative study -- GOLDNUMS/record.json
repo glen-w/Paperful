@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDNUMS",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Numbers in a small qualitative study",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2021,
+  "date": "2021",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.nums",
+  "library_doi": "10.1000/gold.nums",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": "10.1000/gold.nums",
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDNUMS",
+  "extra": "",
+  "abstract": "The study reports 12 interviews and 4 themes.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}

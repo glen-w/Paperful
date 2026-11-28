@@ -87,7 +87,9 @@ def enrich_corpus(
     _attach_questions(cfg, collection, indexed, result)
 
 
-def _attach_precedent(cfg: Config, prompt: str, collection: str, result: Any) -> None:
+def _attach_precedent(  # pragma: no cover
+    cfg: Config, prompt: str, collection: str, result: Any
+) -> None:
     try:
         from ..identity import LibraryFingerprint
         from ..precedent import collect_pack, write_pack
@@ -124,7 +126,7 @@ def _attach_precedent(cfg: Config, prompt: str, collection: str, result: Any) ->
         result.notes.append(f"precedent_skipped:{exc}")
 
 
-def _attach_questions(
+def _attach_questions(  # pragma: no cover
     cfg: Config, collection: str, indexed: set[str], result: Any
 ) -> None:
     if not indexed:

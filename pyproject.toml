@@ -145,7 +145,7 @@ markers = [
     "smoke: install/boot/route smoke for CI gate",
     "browser: opt-in Playwright Chromium lane over the workbench (uv run pytest -m browser)",
 ]
-addopts = "-m 'not browser'"
+addopts = "-m 'not browser and not llm_live and not e2e_live'"
 
 [tool.coverage.run]
 source = ["paperful"]

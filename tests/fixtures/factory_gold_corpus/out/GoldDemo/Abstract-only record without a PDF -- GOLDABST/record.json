@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDABST",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Abstract-only record without a PDF",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2017,
+  "date": "2017",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.abstract",
+  "library_doi": "10.1000/gold.abstract",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": null,
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDABST",
+  "extra": "",
+  "abstract": "This abstract-only item has no PDF on disk.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}

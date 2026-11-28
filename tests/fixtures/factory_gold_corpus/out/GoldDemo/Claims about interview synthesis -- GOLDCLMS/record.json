@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDCLMS",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Claims about interview synthesis",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2019,
+  "date": "2019",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.claims",
+  "library_doi": "10.1000/gold.claims",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": "10.1000/gold.claims",
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDCLMS",
+  "extra": "",
+  "abstract": "Thematic analysis can be rigorous when audit trails are kept.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}

@@ -156,7 +156,7 @@ def _item_has_pdf(cfg: Config, backend: Any, key: str, row: dict[str, Any]) -> b
     return bool(item is not None and getattr(item, "has_pdf", False))
 
 
-def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:
+def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:  # pragma: no cover
     from rich.console import Console
 
     from ..snowball.command import SnowballRequest, run_search
@@ -185,7 +185,7 @@ def _default_snowball(cfg: Config, prompt: str, collection: str) -> dict[str, An
     return {"run_dir": str(run_dir or ""), "rows": rows}
 
 
-def _default_grey(
+def _default_grey(  # pragma: no cover
     cfg: Config,
     prompt: str,
     collection: str,
@@ -237,7 +237,7 @@ def _default_grey(
     return {"status": "ran", "reason": "", "rows": rows, "keys": keys}
 
 
-def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:
+def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:  # pragma: no cover
     from rich.console import Console
 
     from ..catalogue import items_without_stored_pdf
@@ -291,7 +291,7 @@ def _default_gaps(cfg: Config, collection: str, backend: Any) -> list[str]:
     return sorted(set(missing))
 
 
-def _default_ingest(cfg: Config, collection: str) -> None:
+def _default_ingest(cfg: Config, collection: str) -> None:  # pragma: no cover
     from ..rag.ingest import ingest_entries, select_entries
 
     entries = select_entries(cfg, collections=[collection])

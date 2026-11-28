@@ -62,7 +62,11 @@ def pytest_configure() -> None:
 
 def pytest_collection_modifyitems(items):
     for item in items:
-        if "grey_live" in item.keywords or "e2e_live" in item.keywords:
+        if (
+            "grey_live" in item.keywords
+            or "e2e_live" in item.keywords
+            or "llm_live" in item.keywords
+        ):
             item.add_marker(pytest.mark.enable_socket)
 
 
@@ -76,7 +80,11 @@ def _allow_testserver_host(monkeypatch):
 @pytest.fixture(autouse=True)
 def _stub_download_dns(monkeypatch, request):
     """Default suite never calls real DNS (fake-IP VPNs block reserved ranges)."""
-    if "grey_live" in request.keywords or "e2e_live" in request.keywords:
+    if (
+        "grey_live" in request.keywords
+        or "e2e_live" in request.keywords
+        or "llm_live" in request.keywords
+    ):
         return
     from paperful import download as dl
 

@@ -1,0 +1,46 @@
+{
+  "schema": "paperful.item.v1",
+  "item_key": "GOLDUNRD",
+  "item_type": "journalArticle",
+  "version": 1,
+  "date_added": "2020-01-01T00:00:00Z",
+  "date_modified": "2020-01-01T00:00:00Z",
+  "title": "Unread missing PDF",
+  "creators": [
+    {
+      "firstName": "Ada",
+      "lastName": "Gold"
+    }
+  ],
+  "year": 2016,
+  "date": "2016",
+  "publication_title": "Gold Journal",
+  "doi": "10.1000/gold.unread",
+  "library_doi": "10.1000/gold.unread",
+  "doi_source": "library",
+  "doi_verified": true,
+  "pdf_doi": null,
+  "arxiv_id": null,
+  "pmid": null,
+  "url": "https://example.org/GOLDUNRD",
+  "extra": "",
+  "abstract": "Listed as unread; no page cites allowed.",
+  "tags": [],
+  "relations": {},
+  "fields": {
+    "pages": "1-2",
+    "volume": "1"
+  },
+  "collections": [
+    {
+      "key": null,
+      "path": "GoldDemo"
+    }
+  ],
+  "collection_paths": [
+    "GoldDemo"
+  ],
+  "attachments": [],
+  "fetch": null,
+  "notes": []
+}
