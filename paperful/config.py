@@ -431,6 +431,29 @@ class Config:
     stuff_min_query_words: int = 4
     stuff_max_units: int = 200
     stuff_lane: str = "manuscript"  # manuscript | outline
+    # `paperful factory`: off until the operator sets enabled.
+    factory_enabled: bool = False
+    factory_cap: int = 100
+    factory_max_candidates: int | None = None
+    factory_auto_apply: bool = True
+    factory_preset: str = "oa"
+    factory_grey: str = "if_configured"
+    factory_hop_depth: int = 1
+    factory_per_hop_limit: int = 3
+    factory_per_hop_rank: str = "most-cited"
+    factory_options: int = 3
+    factory_write: bool = True
+    factory_cite_insert: str = "grounded"
+    factory_plots: bool = False
+    factory_gates: str = "option"
+    factory_hygiene: bool = True
+    factory_ai_model: str = "if_available"
+    factory_forensics: str = "if_available"
+    factory_critic: bool = True
+    factory_resume: bool = True
+    factory_style: str = ""
+    factory_csl: Path | None = None
+    factory_lanes: str = "full"
     searxng_base_url: str = ""
     # `paperful search` / Discover Web. CLI --max / --probe override when set.
     search_max: int = 20

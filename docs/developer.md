@@ -123,6 +123,7 @@ probe stored bytes the mirror folder lacks, and for `--apply`.
 | `authors_cmd.py` | `authors` after flags | `authors_report` |
 | `acronyms_cmd.py` | `acronyms` after flags | `acronyms` |
 | `all_cmd.py` | `all` chain + step dispatch after flags | Typer wrappers via `cli`; helpers via `cli_runtime` |
+| `factory_cmd.py` / `factory/` | `factory` pipeline after flags (`cursor`, collect, options, write, finish, cite_render) | in-process `run_*`; [developer-factory.md](developer-factory.md) |
 | `cli_runtime.py` | Connect, scope, progress, agent emit, source-list helpers. `_bind_scoped` / `_connect_scope` are the shared collection/year/type ladder used by command modules | `catalogue`, `library`, `scope`, `run_hooks` (not `cli`) |
 | `rag_cmd.py` | `rag ingest/status/search/questions/answered` after flags | rag, `cli_runtime` |
 | `sections_cmd.py` | `extract-sections` after flags | `sections.command`, grobid, llm |
@@ -146,7 +147,7 @@ probe stored bytes the mirror folder lacks, and for `--apply`.
 | `doctor.py` | `run_checks` orchestrates domain helpers (`_manager_checks`, `_disk_checks`, `_session_checks`, `_fetch_lane_checks`, `_tool_path_checks`, `_corpus_checks`) | config, optional live ping |
 | `doctor_cmd.py` / `collections_cmd.py` / `session_cmd.py` / `mirrors_cmd.py` / `pack_cmd.py` / `cache_cmd.py` | Operator verbs (doctor, collections, session/ezproxy/scholar, mirrors, pack, cache clean) | `cli_runtime`, domain modules |
 | `cli.py` | The Typer app tree and exits. Re-exports `cli_runtime` and `cli_bind` names | everything |
-| `cli_bind/` (`core`, `tidy`, `find`, `mirror`, `ask`, `snowball`, `watch`; `_shared` holds the option objects) | Command signatures, one module per verb family. A body is a call into its `*_cmd` module. Modules load in a fixed order so `--help` keeps its order | `cli`, the `*_cmd` modules |
+| `cli_bind/` (`core`, `tidy`, `find`, `mirror`, `ask`, `factory`, `snowball`, `watch`; `_shared` holds the option objects) | Command signatures, one module per verb family. A body is a call into its `*_cmd` module. Modules load in a fixed order so `--help` keeps its order | `cli`, the `*_cmd` modules |
 | `routing.py` | Per-item lanes; owns `SERIAL_SOURCES` (Sci-Hub and other serial phases) | `config`, `zot` |
 | `agent_json.py` | `--format json` envelope (`paperful.agent.json.v1`) and exit 3 | none |
 | `agent_ops.py` | Shared builders for CLI JSON and MCP (`gaps`, snowball dry-run / trends, `export`, refs-gap, ask) plus CLI `coverage_envelope` | `agent_json`, catalogue, rag, `export_build`, `pack_bib`, `snowball.trends`, `coverage` |
@@ -218,6 +219,7 @@ Tier policy (1.0 contract):
 | `paperful.coverage.pack.v1` | `state/coverage/<stamp>/pack.json` | `coverage` | T1 | `COVERAGE_PACK_KEYS`; `tests/fixtures/coverage_pack_v1/` |
 | `paperful.precedent.pack.v1` | `state/precedent/<stamp>/pack.json` | `precedent` | T1 | `PRECEDENT_PACK_KEYS`; `tests/fixtures/precedent_pack_v1/` |
 | `paperful.stuff.pack.v1` | `state/stuff/<id>/<stamp>/pack.json` | `stuff` | T1 | `STUFF_PACK_KEYS`; `tests/fixtures/stuff_pack_v1/` |
+| `paperful.factory.cursor.v1` | `state/factory/<id>/cursor.json` | `factory` | T2 | `CURSOR_KEYS`; `tests/fixtures/factory_cursor_v1/` |
 | `paperful.witness.v1` | optional `witness` on run reports | `witness` | T2 | additive; not in `RUN_REPORT_KEYS` |
 | `paperful.inbox.proposal.v1` | `state/inbox/proposals/*.json` | `inbox_match` | T1 | `INBOX_PROPOSAL_KEYS`; extra `route_*` keys allowed; `tests/fixtures/inbox_proposal_v1/` |
 | `paperful.sync.v1` | `out/_sync.json` | `sync` | T2 | — |

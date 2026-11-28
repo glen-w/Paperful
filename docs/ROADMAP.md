@@ -1474,6 +1474,11 @@ Do not start these until testers ask, or until the main lane is boring.
   (hygiene default, pack required), not this parked generator. A later
   **pattern** borrow (worklog / checklist / critic, still not a writer) is
   [Rewrite deepen](#rewrite-deepen-paperorchestra-patterns).
+  Contributor note: a local `paperful factory` verb exists behind
+  `[factory].enabled` (see [developer-factory.md](developer-factory.md)).
+  It is not public-facing copy. **Next priority:** a full testing strategy
+  (opt-in live Ollama dogfood, gold tiny corpus, structural `draft.md`
+  contract). Default CI stays fixture / fake-LLM only.
 - **Catalogue unification** (managers as equals).
 - **LibGen** (same opt-in bar as Sci-Hub if ever).
 - **CSL / Quarto export** — point people at Better BibTeX.

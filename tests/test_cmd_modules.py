@@ -10,6 +10,7 @@ import pytest
 
 from paperful import (
     all_cmd,
+    factory_cmd,
     attach_cmd,
     authorwatch_cmd,
     acronyms_cmd,
@@ -69,6 +70,8 @@ ENTRIES = [
     ("screen", screen_cmd, "run_screen", "screen_cmd"),
     ("peer_review", peer_review_cmd, "run_peer_review", "peer_review_cmd"),
     ("stuff_cmd", stuff_cmd, "run_stuff", "stuff_cmd"),
+    ("factory", factory_cmd, "run_factory", "factory_cmd"),
+    ("factory_continue", factory_cmd, "run_factory_continue", "factory_cmd"),
     ("peer_review_dismiss", peer_review_cmd, "run_dismiss", "peer_review_cmd"),
     ("rewrite", rewrite_cmd, "run_rewrite", "rewrite_cmd"),
     ("attach", attach_cmd, "run_attach", "attach_cmd"),

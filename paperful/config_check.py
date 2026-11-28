@@ -88,6 +88,7 @@ KNOWN_SECTIONS = frozenset(
         "peer_review",
         "rewrite",
         "stuff",
+        "factory",
         "precedent",
         "fix_metadata",
         "lint",
@@ -183,4 +184,20 @@ def check_config(path: Path | None = None) -> list[str]:
                 )
             elif key not in IMPLEMENTED_SOURCES:
                 issues.append(f"[metrics].sources unknown source {key!r}")
+    factory = raw.get("factory")
+    if isinstance(factory, dict):
+        from .config_tables import FACTORY_TOML_KEYS
+
+        for key in factory:
+            if key not in FACTORY_TOML_KEYS:
+                issues.append(f"[factory] unknown key {key!r}")
+        if factory.get("plots") is True:
+            issues.append("[factory].plots true is a config error")
+        cap = factory.get("cap")
+        if cap is not None:
+            try:
+                if int(cap) == 0:
+                    issues.append("[factory].cap 0 is a config error")
+            except (TypeError, ValueError):
+                issues.append("[factory].cap must be a positive integer")
     return issues

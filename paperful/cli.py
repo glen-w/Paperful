@@ -359,6 +359,16 @@ sr_app = typer.Typer(
     help="Systematic review protocol and screening (local; no scheduler).",
 )
 app.add_typer(sr_app, name="sr")
+factory_app = typer.Typer(
+    add_completion=False,
+    invoke_without_command=True,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    help=(
+        "Passage-bound working-paper draft from a prompt. Off until "
+        "[factory].enabled. Not a submission; a human has to revise it."
+    ).replace("[factory]", "factory"),
+)
+app.add_typer(factory_app, name="factory")
 
 # Canonical top-level verbs. tests/test_cli.py asserts this matches `paperful --help`.
 JOBS: dict[str, tuple[str, ...]] = {
@@ -409,6 +419,7 @@ JOBS: dict[str, tuple[str, ...]] = {
         "coverage",
         "precedent",
         "stuff",
+        "factory",
         "sr",
         "acronyms",
         "glossary",

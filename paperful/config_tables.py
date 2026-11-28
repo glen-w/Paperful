@@ -57,6 +57,7 @@ def apply_nested_tables(raw: dict[str, Any], cfg: "Config", source: Path) -> Non
     apply_metrics(raw, cfg)
     apply_precedent(raw, cfg)
     apply_stuff(raw, cfg)
+    apply_factory(raw, cfg)
     apply_ui(raw, cfg)
     apply_prompt_paths(cfg, source)
 
@@ -1088,6 +1089,137 @@ def apply_stuff(raw: dict[str, Any], cfg: "Config") -> None:
             ("min_query_words", "stuff_min_query_words", lambda v: max(1, int(v))),
             ("max_units", "stuff_max_units", lambda v: max(1, int(v))),
             ("lane", "stuff_lane", _stuff_lane),
+        ],
+    )
+
+
+FACTORY_TOML_KEYS = frozenset(
+    {
+        "enabled",
+        "cap",
+        "max_candidates",
+        "auto_apply",
+        "preset",
+        "grey",
+        "hop_depth",
+        "per_hop_limit",
+        "per_hop_rank",
+        "options",
+        "write",
+        "cite_insert",
+        "plots",
+        "gates",
+        "hygiene",
+        "ai_model",
+        "forensics",
+        "critic",
+        "resume",
+        "style",
+        "csl",
+        "lanes",
+    }
+)
+
+
+def _factory_gates(value: Any) -> str:
+    if isinstance(value, list):
+        parts = [str(v).strip().lower() for v in value if str(v).strip()]
+        return ",".join(parts) if parts else "option"
+    raw = str(value or "option").strip().lower() or "option"
+    allowed = {"option", "corpus", "outline", "claims", "all", "none"}
+    tokens = [p.strip() for p in raw.replace(" ", ",").split(",") if p.strip()]
+    for tok in tokens:
+        if tok not in allowed:
+            raise ValueError(
+                f"[factory].gates {value!r} must be option, corpus, outline, "
+                "claims, all, none, or a comma list of those"
+            )
+    return ",".join(tokens) if tokens else "option"
+
+
+def _factory_grey(value: Any) -> str:
+    raw = str(value or "if_configured").strip().lower() or "if_configured"
+    if raw not in ("if_configured", "off", "on"):
+        raise ValueError("[factory].grey must be if_configured, off, or on")
+    return raw
+
+
+def _factory_preset(value: Any) -> str:
+    raw = str(value or "oa").strip().lower() or "oa"
+    if raw not in ("oa", "eoi"):
+        raise ValueError("[factory].preset must be oa or eoi")
+    return raw
+
+
+def _factory_cite_insert(value: Any) -> str:
+    raw = str(value or "grounded").strip().lower() or "grounded"
+    if raw != "grounded":
+        raise ValueError("[factory].cite_insert must be grounded")
+    return raw
+
+
+def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
+    section = raw.get("factory")
+    if not isinstance(section, dict):
+        return
+    unknown = sorted(str(k) for k in section if k not in FACTORY_TOML_KEYS)
+    if unknown:
+        raise ValueError(f"[factory] unknown keys: {', '.join(unknown)}")
+    if section.get("plots") is True:
+        raise ValueError("[factory].plots true is a config error")
+    if "cap" in section and int(section["cap"]) == 0:
+        raise ValueError("[factory].cap 0 is a config error")
+    C = _mod()
+    C._apply_config_table(
+        section,
+        cfg,
+        [
+            ("enabled", "factory_enabled", bool),
+            ("cap", "factory_cap", lambda v: max(1, int(v))),
+            (
+                "max_candidates",
+                "factory_max_candidates",
+                lambda v: max(1, int(v)),
+            ),
+            ("auto_apply", "factory_auto_apply", bool),
+            ("preset", "factory_preset", _factory_preset),
+            ("grey", "factory_grey", _factory_grey),
+            ("hop_depth", "factory_hop_depth", lambda v: max(0, int(v))),
+            (
+                "per_hop_limit",
+                "factory_per_hop_limit",
+                lambda v: max(1, int(v)),
+            ),
+            (
+                "per_hop_rank",
+                "factory_per_hop_rank",
+                C.parse_per_hop_rank,
+            ),
+            ("options", "factory_options", lambda v: max(2, int(v))),
+            ("write", "factory_write", bool),
+            ("cite_insert", "factory_cite_insert", _factory_cite_insert),
+            ("plots", "factory_plots", bool),
+            ("gates", "factory_gates", _factory_gates),
+            ("hygiene", "factory_hygiene", bool),
+            (
+                "ai_model",
+                "factory_ai_model",
+                lambda v: str(v).strip().lower() or "if_available",
+            ),
+            (
+                "forensics",
+                "factory_forensics",
+                lambda v: str(v).strip().lower() or "if_available",
+            ),
+            ("critic", "factory_critic", bool),
+            ("resume", "factory_resume", bool),
+            ("style", "factory_style", lambda v: str(v).strip()),
+            (
+                "csl",
+                "factory_csl",
+                lambda v: Path(str(v)).expanduser() if str(v).strip() else None,
+            ),
+            ("lanes", "factory_lanes", lambda v: str(v).strip() or "full"),
         ],
     )
 

@@ -1,0 +1,240 @@
+"""Propose grounded options and validate locators against retrieval."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..config import Config
+from ..fsio import atomic_write_json, atomic_write_text
+from .schemas import (
+    ABSENCE_FORBIDDEN,
+    APPROACHES,
+    OPTION_SCHEMA,
+    SELECTION_SCHEMA,
+    factory_dir,
+    utc_now,
+)
+
+ProposeFn = Callable[[dict[str, Any]], list[dict[str, Any]]]
+RetrieveFn = Callable[[str, list[str]], list[dict[str, Any]]]
+
+
+class FactoryOptionsError(ValueError):
+    def __init__(self, message: str, *, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class OptionResult:
+    survivors: list[dict[str, Any]] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+    needs_human: bool = True
+
+
+_KEY_RE = re.compile(r"^[A-Z0-9]{8}$")
+
+
+def _has_absence_claim(text: str) -> bool:
+    low = (text or "").lower()
+    return any(phrase in low for phrase in ABSENCE_FORBIDDEN)
+
+
+def _section_keys(section: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    for raw in section.get("item_keys") or section.get("keys") or []:
+        key = str(raw).strip()
+        if key:
+            keys.append(key)
+    for loc in section.get("locators") or []:
+        if isinstance(loc, dict) and loc.get("item_key"):
+            keys.append(str(loc["item_key"]).strip())
+        elif isinstance(loc, str) and loc.strip():
+            keys.append(loc.strip().split()[0])
+    return keys
+
+
+def validate_option(
+    option: dict[str, Any],
+    *,
+    retrieved_keys: set[str],
+    methods_passages: bool,
+) -> str | None:
+    """Return a drop reason, or None if the option may be shown."""
+    approach = str(option.get("approach") or "review").strip().lower()
+    if approach not in APPROACHES:
+        return "unknown_approach"
+    if approach == "methods" and not methods_passages:
+        return "methods_without_passages"
+    blob = json.dumps(option, ensure_ascii=False)
+    if _has_absence_claim(blob):
+        return "absence_claim"
+    sections = list(option.get("sections") or [])
+    if not sections:
+        return "no_sections"
+    for section in sections:
+        keys = _section_keys(section)
+        if not keys:
+            return "section_without_passage"
+        for key in keys:
+            if key not in retrieved_keys:
+                return "free_text_key"
+            if not _KEY_RE.match(key) and len(key) < 4:
+                return "free_text_key"
+        if section.get("thin") and not keys:
+            return "section_without_passage"
+    return None
+
+
+def _normalize(option: dict[str, Any], index: int) -> dict[str, Any]:
+    sections_out = []
+    allowed: list[str] = []
+    for section in option.get("sections") or []:
+        keys = _section_keys(section)
+        locators = []
+        for loc in section.get("locators") or []:
+            if isinstance(loc, dict):
+                locators.append(
+                    {
+                        "item_key": str(loc.get("item_key") or ""),
+                        "pages": str(loc.get("pages") or loc.get("page") or "abstract"),
+                    }
+                )
+            else:
+                locators.append({"item_key": str(loc), "pages": "abstract"})
+        if not locators:
+            locators = [{"item_key": k, "pages": "abstract"} for k in keys]
+        allowed.extend(keys)
+        sections_out.append(
+            {
+                "heading": str(section.get("heading") or section.get("title") or ""),
+                "job": str(section.get("job") or ""),
+                "item_keys": keys,
+                "locators": locators,
+                "thin": bool(section.get("thin")) or not keys,
+            }
+        )
+    return {
+        "schema": OPTION_SCHEMA,
+        "option_id": int(option.get("option_id") or index),
+        "title": str(option.get("title") or f"Option {index}"),
+        "approach": str(option.get("approach") or "review").strip().lower(),
+        "question": str(option.get("question") or ""),
+        "sections": sections_out,
+        "will_not_claim": list(option.get("will_not_claim") or []),
+        "thin": any(s.get("thin") for s in sections_out),
+        "allowed_keys": sorted(set(allowed)),
+    }
+
+
+def propose_options(
+    cfg: Config,
+    *,
+    factory_id: str,
+    corpus: dict[str, Any],
+    retrieved_keys: set[str],
+    methods_passages: bool = False,
+    propose: ProposeFn | None = None,
+) -> OptionResult:
+    n = max(2, int(cfg.factory_options))
+    if propose is None:
+        raise FactoryOptionsError("factory options need a proposer (LLM or fixture)")
+    raw_list = propose(corpus) or []
+    survivors: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    dest = factory_dir(cfg, factory_id) / "options"
+    dest.mkdir(parents=True, exist_ok=True)
+    for i, raw in enumerate(raw_list, start=1):
+        if not isinstance(raw, dict):
+            dropped.append(f"{i}:not_object")
+            continue
+        reason = validate_option(
+            raw, retrieved_keys=retrieved_keys, methods_passages=methods_passages
+        )
+        if reason:
+            dropped.append(f"{i}:{reason}")
+            continue
+        option = _normalize(raw, i)
+        option_id = option["option_id"]
+        atomic_write_json(dest / f"{option_id}.json", option)
+        atomic_write_text(dest / f"{option_id}.md", render_option_md(option))
+        survivors.append(option)
+        if len(survivors) >= n:
+            break
+    return OptionResult(
+        survivors=survivors,
+        dropped=dropped,
+        needs_human=True,
+    )
+
+
+def render_option_md(option: dict[str, Any]) -> str:
+    lines = [
+        f"# {option.get('title')}",
+        "",
+        f"Approach: {option.get('approach')}",
+        "",
+        str(option.get("question") or ""),
+        "",
+        "## Sections",
+        "",
+    ]
+    for section in option.get("sections") or []:
+        lines.append(f"### {section.get('heading')}")
+        lines.append(str(section.get("job") or ""))
+        keys = ", ".join(section.get("item_keys") or [])
+        lines.append(f"Keys: {keys}")
+        lines.append("")
+    will_not = option.get("will_not_claim") or []
+    if will_not:
+        lines.append("## Will not claim")
+        lines.extend(f"- {row}" for row in will_not)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_selection(
+    cfg: Config,
+    *,
+    factory_id: str,
+    option: dict[str, Any],
+    fingerprint: str,
+    public_metadata_dois: list[str] | None = None,
+) -> Path:
+    dest = factory_dir(cfg, factory_id)
+    payload = {
+        "schema": SELECTION_SCHEMA,
+        "created_at": utc_now(),
+        "option_id": option["option_id"],
+        "file_hash": _file_hash(dest / "options" / f"{option['option_id']}.json"),
+        "allowed_keys": list(option.get("allowed_keys") or []),
+        "public_metadata_dois": list(public_metadata_dois or []),
+        "authorizes_prose": True,
+        "fingerprint": fingerprint,
+        "question": option.get("question"),
+        "approach": option.get("approach"),
+        "outline_revised": False,
+    }
+    path = dest / "selection.json"
+    atomic_write_json(path, payload)
+    return path
+
+
+def load_option(cfg: Config, factory_id: str, option_id: int) -> dict[str, Any]:
+    path = factory_dir(cfg, factory_id) / "options" / f"{option_id}.json"
+    if not path.is_file():
+        raise FactoryOptionsError(f"no option {option_id}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _file_hash(path: Path) -> str:
+    import hashlib
+
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]

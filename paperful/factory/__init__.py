@@ -1,0 +1,25 @@
+"""Passage-bound manuscript factory. Off until ``[factory].enabled``."""
+
+from __future__ import annotations
+
+from .schemas import (
+    BANNER,
+    CURSOR_KEYS,
+    CURSOR_SCHEMA,
+    OPTION_SCHEMA,
+    SELECTION_SCHEMA,
+    factory_dir,
+    factory_search_window,
+    parse_gates,
+)
+
+__all__ = [
+    "BANNER",
+    "CURSOR_KEYS",
+    "CURSOR_SCHEMA",
+    "OPTION_SCHEMA",
+    "SELECTION_SCHEMA",
+    "factory_dir",
+    "factory_search_window",
+    "parse_gates",
+]

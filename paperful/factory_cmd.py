@@ -1,0 +1,395 @@
+"""``paperful factory`` implementation (CLI parses flags only)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+
+from .config import Config
+from .factory.cite_render import render_styled
+from .factory.collect import CollectHooks, CollectResult, collect
+from .factory.cursor import (
+    FactoryCursorError,
+    create_run,
+    load_cursor,
+    set_stage,
+)
+from .factory.finish import finish_draft
+from .factory.options import (
+    FactoryOptionsError,
+    load_option,
+    propose_options,
+    write_selection,
+)
+from .factory.preflight import FactoryPreflightError, preflight
+from .factory.schemas import factory_dir, parse_gates
+from .factory.strengthen import strengthen_outline
+from .factory.write import write_draft
+from .runreport import write_command_report
+
+
+def run_factory(
+    console: Console,
+    *,
+    prompt: list[str],
+    collection: list[str],
+    config: Path | None,
+    fmt: str,
+    gates: str | None = None,
+    style: str | None = None,
+    csl: str | None = None,
+    option: int | None = None,
+    hooks: CollectHooks | None = None,
+    propose: Any = None,
+    retrieve: Any = None,
+    complete: Any = None,
+    finish_steps: dict | None = None,
+    records: dict | None = None,
+    cite_runner: Any = None,
+    retrieved_keys: set[str] | None = None,
+    methods_passages: bool = False,
+    unread: set[str] | None = None,
+    public_dois: list[str] | None = None,
+    backend: Any = None,
+) -> None:
+    from . import cli_runtime as cli_mod
+
+    text = " ".join(p for p in prompt if p and str(p).strip()).strip()
+    coll = (collection[0] if collection else "").strip()
+    cfg = cli_mod._cfg(config)
+    json_out = cli_mod._agent_json(fmt)
+    try:
+        preflight(cfg, collection=coll, prompt=text, gates=gates, style=style, csl=csl)
+    except FactoryPreflightError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
+
+    cursor = create_run(cfg, prompt=text, collection=coll)
+    factory_id = str(cursor["factory_id"])
+    gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
+    try:
+        cursor = set_stage(cfg, cursor, stage="collect")
+        result = collect(
+            cfg,
+            prompt=text,
+            collection=coll,
+            factory_id=factory_id,
+            backend=backend,
+            hooks=hooks or CollectHooks(),
+        )
+        cursor = set_stage(
+            cfg,
+            cursor,
+            stage="options",
+            fingerprint=result.fingerprint,
+            paths={"corpus": str(factory_dir(cfg, factory_id) / "corpus.json")},
+            skipped=result.grey_reason or None,
+        )
+        keys = retrieved_keys
+        if keys is None:
+            keys = set(result.held) | set(result.new_parents)
+        corpus = result.as_card()
+        proposed = propose_options(
+            cfg,
+            factory_id=factory_id,
+            corpus=corpus,
+            retrieved_keys=keys,
+            methods_passages=methods_passages,
+            propose=propose,
+        )
+    except FactoryOptionsError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
+
+    if len(proposed.survivors) < 2:
+        cursor = set_stage(
+            cfg,
+            cursor,
+            stage="needs_human",
+            status="needs_human",
+            note="fewer than two options survived the validator",
+        )
+        _report(cfg, factory_id, coll, cursor, result, extra={"options": 0})
+        console.print(
+            f"factory {factory_id}: needs_human (corpus card only; no draft)"
+        )
+        raise typer.Exit(0)
+
+    if "option" in gate_set and option is None:
+        cursor = set_stage(
+            cfg,
+            cursor,
+            stage="needs_human",
+            status="needs_human",
+            paths={"options": str(factory_dir(cfg, factory_id) / "options")},
+        )
+        _report(
+            cfg,
+            factory_id,
+            coll,
+            cursor,
+            result,
+            extra={"options": len(proposed.survivors)},
+        )
+        console.print(
+            f"factory {factory_id}: pick an option, then "
+            f"`paperful factory continue {factory_id} --option N`"
+        )
+        for opt in proposed.survivors:
+            console.print(
+                f"  {opt['option_id']}. {opt.get('title')} ({opt.get('approach')})"
+            )
+        if json_out:
+            from .agent_json import envelope
+
+            payload = envelope(
+                command="factory",
+                summary={"status": "needs_human", "options": len(proposed.survivors)},
+                items=proposed.survivors,
+                paths={"factory": str(factory_dir(cfg, factory_id))},
+                flags={"gates": sorted(gate_set)},
+                exit_code=0,
+            )
+            cli_mod._emit_agent(payload)
+        raise typer.Exit(0)
+
+    pick = option
+    if pick is None:
+        pick = int(proposed.survivors[0]["option_id"])
+    _continue_body(
+        console,
+        cfg,
+        factory_id=factory_id,
+        option_id=pick,
+        fmt=fmt,
+        style=style,
+        csl=csl,
+        retrieve=retrieve,
+        complete=complete,
+        finish_steps=finish_steps,
+        records=records,
+        cite_runner=cite_runner,
+        unread=unread,
+        public_dois=public_dois,
+        fingerprint=result.fingerprint,
+        json_out=json_out,
+    )
+
+
+def run_factory_continue(
+    console: Console,
+    *,
+    factory_id: str,
+    option: int,
+    config: Path | None,
+    fmt: str,
+    style: str | None = None,
+    csl: str | None = None,
+    retrieve: Any = None,
+    complete: Any = None,
+    finish_steps: dict | None = None,
+    records: dict | None = None,
+    cite_runner: Any = None,
+    unread: set[str] | None = None,
+    public_dois: list[str] | None = None,
+) -> None:
+    from . import cli_runtime as cli_mod
+
+    cfg = cli_mod._cfg(config)
+    json_out = cli_mod._agent_json(fmt)
+    try:
+        cursor = load_cursor(cfg, factory_id)
+    except FactoryCursorError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(1) from exc
+    _continue_body(
+        console,
+        cfg,
+        factory_id=factory_id,
+        option_id=option,
+        fmt=fmt,
+        style=style,
+        csl=csl,
+        retrieve=retrieve,
+        complete=complete,
+        finish_steps=finish_steps,
+        records=records,
+        cite_runner=cite_runner,
+        unread=unread,
+        public_dois=public_dois,
+        fingerprint=str(cursor.get("fingerprint") or ""),
+        json_out=json_out,
+    )
+
+
+def _continue_body(
+    console: Console,
+    cfg: Config,
+    *,
+    factory_id: str,
+    option_id: int,
+    fmt: str,
+    style: str | None,
+    csl: str | None,
+    retrieve: Any,
+    complete: Any,
+    finish_steps: dict | None,
+    records: dict | None,
+    cite_runner: Any,
+    unread: set[str] | None,
+    public_dois: list[str] | None,
+    fingerprint: str,
+    json_out: bool,
+) -> None:
+    from . import cli_runtime as cli_mod
+
+    try:
+        cursor = load_cursor(cfg, factory_id)
+        if fingerprint and cursor.get("fingerprint") and cursor["fingerprint"] != fingerprint:
+            console.print("[red]stale library fingerprint; refuse continue[/]")
+            raise typer.Exit(1)
+        option = load_option(cfg, factory_id, option_id)
+        write_selection(
+            cfg,
+            factory_id=factory_id,
+            option=option,
+            fingerprint=str(cursor.get("fingerprint") or fingerprint),
+            public_metadata_dois=public_dois,
+        )
+        cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
+        option = strengthen_outline(
+            cfg,
+            factory_id=factory_id,
+            option=option,
+            fingerprint=str(cursor.get("fingerprint") or fingerprint),
+        )
+        if not cfg.factory_write:
+            cursor = set_stage(cfg, cursor, stage="done", status="done")
+            raise typer.Exit(0)
+        if retrieve is None or complete is None:
+            console.print("[red]factory writer needs retrieve and complete hooks in this build[/]")
+            # Live path: still refuse rather than invent prose without a model.
+            from .llm import CompletionRequest, get_client
+
+            client = get_client(cfg)
+
+            def complete(prompt: str, _client=client) -> str:
+                return _client.complete(
+                    CompletionRequest(model=cfg.llm_model, prompt=prompt, json_mode=False)
+                )
+
+            retrieve = retrieve or _live_retrieve(cfg)
+
+        cursor = set_stage(cfg, cursor, stage="write")
+        written = write_draft(
+            cfg,
+            factory_id=factory_id,
+            option=option,
+            selection=_load_json(factory_dir(cfg, factory_id) / "selection.json"),
+            retrieve=retrieve,
+            complete=complete,
+            unread=unread,
+        )
+        cursor = set_stage(cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)})
+        if cfg.factory_hygiene:
+            finish_draft(
+                cfg,
+                factory_id=factory_id,
+                option=option,
+                selection=_load_json(factory_dir(cfg, factory_id) / "selection.json"),
+                steps=finish_steps,
+            )
+        cursor = set_stage(cfg, cursor, stage="cite")
+        render_styled(
+            cfg,
+            factory_id=factory_id,
+            records=records,
+            csl=csl or (str(cfg.factory_csl) if cfg.factory_csl else None),
+            style=style,
+            runner=cite_runner,
+        )
+        cursor = set_stage(cfg, cursor, stage="done", status="done")
+        _report(
+            cfg,
+            factory_id,
+            str(cursor.get("collection") or ""),
+            cursor,
+            None,
+            extra={"kept": written.kept, "dropped": written.dropped},
+        )
+        console.print(
+            f"factory {factory_id}: draft at {factory_dir(cfg, factory_id) / 'paper' / 'draft.md'}"
+        )
+        if json_out:
+            from .agent_json import envelope
+
+            payload = envelope(
+                command="factory",
+                summary={"status": "done", "factory_id": factory_id},
+                items=[],
+                paths={"factory": str(factory_dir(cfg, factory_id))},
+                flags={},
+                exit_code=0,
+            )
+            cli_mod._emit_agent(payload)
+    except FactoryOptionsError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
+    except FactoryCursorError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(1) from exc
+
+
+def _live_retrieve(cfg: Config) -> Any:
+    from .rag.retrieve import search
+
+    def _retrieve(query: str, keys: list[str]) -> list[dict[str, Any]]:
+        hits = search(cfg, query, keys=set(keys) if keys else None)
+        return [
+            {
+                "item_key": getattr(h, "item_key", ""),
+                "pages": str(getattr(h, "pages", "") or "abstract"),
+                "text": getattr(h, "text", "") or "",
+            }
+            for h in hits
+        ]
+
+    return _retrieve
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    import json
+
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _report(
+    cfg: Config,
+    factory_id: str,
+    collection: str,
+    cursor: dict[str, Any],
+    result: CollectResult | None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    summary = {
+        "factory_id": factory_id,
+        "status": cursor.get("status"),
+        "stage": cursor.get("stage"),
+    }
+    if extra:
+        summary.update(extra)
+    if result is not None:
+        summary.update(result.as_card()["counts"])
+    write_command_report(
+        cfg,
+        command="factory",
+        scope=collection or factory_id,
+        summary=summary,
+        items=[],
+        flags={"enabled": cfg.factory_enabled},
+        extra_paths={"factory": str(factory_dir(cfg, factory_id))},
+    )

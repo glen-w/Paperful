@@ -822,6 +822,16 @@ def _tool_path_checks() -> list[Check]:
                 "(https://github.com/exergyleizhou-ux/PaperGuard)",
             )
         )
+    if shutil.which("pandoc"):
+        checks.append(Check("pandoc", "green", "on PATH"))
+    else:
+        checks.append(
+            Check(
+                "pandoc",
+                "amber",
+                "missing — optional for factory citeproc (draft.styled.md)",
+            )
+        )
     return checks
 
 

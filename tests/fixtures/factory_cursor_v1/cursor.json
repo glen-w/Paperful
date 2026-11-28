@@ -1,0 +1,14 @@
+{
+  "schema": "paperful.factory.cursor.v1",
+  "factory_id": "20261128T000000Z-deadbeef",
+  "created_at": "2026-11-28T00:00:00+00:00",
+  "updated_at": "2026-11-28T00:00:00+00:00",
+  "stage": "preflight",
+  "status": "running",
+  "prompt": "What is known about X?",
+  "collection": "Factory/Demo",
+  "fingerprint": "",
+  "notes": [],
+  "paths": {},
+  "skipped": []
+}
