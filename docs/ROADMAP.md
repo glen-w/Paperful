@@ -422,6 +422,9 @@ question qualifies. A synthetic queue of fifty famous DOIs does not.
 **Non-goals.** Accounts and blinding, a PDF reader inside the
 workbench, robot exclusion, auto-exclude from a score, replacing
 Rayyan’s collaboration, pulling SR into `paperful all`.
+[`snowball screen`](#snowball-screen) is collection routing for research
+packs (stamp `keep` / overflow `-C` on a queue). It is not SR-5, not
+dual review, and must not become a default AI screener for `sr`.
 
 (after-17-topics)=
 ### OpenAlex topics as a product
@@ -1181,6 +1184,9 @@ any percentage in copy until it has been validated on real reviews.
 Systematic-review screening is the bigger bet, specified outside this lane
 ([After 1.7](#after-17-sr)). A review UI bolted onto the snowball queue
 stays parked; if a screen page is built, it hangs off Discover Advanced.
+Collection routing on a snowball queue (`snowball screen`: core folder vs
+periphery vs queue-only) is a **snowball-lane** verb, not a second annual
+bet and not `sr screen` — [`snowball screen`](#snowball-screen).
 The Discover citation map is the
 queue canvas (year × citations), not a corpus browser: Wave 1 hardened
 edges / Keep / offline D3; Wave 2 added triage, year scrubber, path,
@@ -2707,6 +2713,76 @@ Phases, in order. Each can stop without the next.
    Proposed packs only until `snowball packs promote`. Opt-in profile knob;
    not a substitute for OpenAlex caps or gates.
 
+(snowball-screen)=
+### `snowball screen` — file the queue without shrinking the search
+
+**Status:** planned. Not shipped. Not `sr screen`. Not a second systematic-review
+bet.
+
+**Issue.** Hop-0 `search` / `hybrid` (default `search_keywords = true`) unions
+OpenAlex full-text hits with works that only carry matching **keyword tags**.
+The queue is then ordered by **citation count** (`prioritize popular`), which
+is not topical relevance. Agents and `--gate auto` (especially with
+`--fetch-pdfs`) then create every unlabeled new parent. Symptom: tens of
+highly cited, off-topic items in a subcollection after one keyword pass.
+Turning the union off recovers precision and **drops recall on disk**. The
+product intent is the opposite: stay comprehensive in `candidates.jsonl`,
+then **route** before Zotero and before PDF fetch. User-facing pitfall:
+[Auto-admin](snowball.md#auto-admin-find-widely-write-narrowly).
+
+**Meta.**
+
+| | |
+| --- | --- |
+| Verb | `paperful snowball screen <run-id>` (MCP read-only twin later; writes stay CLI) |
+| Input | Existing `state/snowball/<run-id>/candidates.jsonl` plus an inclusion brief (folder-specific paragraph or profile) |
+| Output | Same queue, stamped: `keep`, optional `operator.collection` / tags / note. Summary counts. Never PDFs |
+| Default | Dry-run on the jsonl. `apply` / `--gate auto` unchanged and still explicit |
+| Honesty | Discover Keep/Skip stays hop triage. `sr` stays protocol include/exclude. This verb is **collection routing** |
+
+**Constraints (do not violate).**
+
+- Identify stays wide. Do not make `--no-search-keywords` the only fix, and do
+  not lower `max_candidates` as a substitute for routing.
+- Never fetch. Periphery / overflow parents, if created later, default
+  `fetch_pdfs = off`.
+- Never silent library writes. Screen edits the queue; `apply` or a writing
+  gate still creates.
+- Do not claim recall, dual review, or “AI screened this SR.” Do not auto-exclude
+  from an embedding score (that is SR-5, built to be killed).
+- Fail closed without `[llm]` on phase 2. Phase 1 must run with LLM off.
+- Witness: every stamp has a reason a person can read (`operator.note` or a
+  small `screen.json` beside the run).
+
+**Outline (tiers).**
+
+| Decision | Library | PDFs |
+| --- | --- | --- |
+| **In-scope** | Target `-C` on later apply | Operator chooses `run` / `fetch_pdfs` |
+| **Periphery** | Overflow collection the operator names (optional) | No default fetch |
+| **Out** | Stay on the queue only (`keep=false`) | None |
+
+**Phases.** Each can stop without the next.
+
+| Phase | Outcome | Writes library? |
+| --- | --- | --- |
+| **1 — Deterministic** | Stamp from signals already on the row: full-text search hit vs tag-only (`why`), `keyword_overlap`, hop overlap, optional year / `listed_in` / study-design already applied. Default: search hits (or search **and** tags) → in-scope; tag-only + high cite → periphery or out (config). Fixture: keyword-union queue with one celebrity tag-only row is not `keep=true` | No |
+| **2 — Decision model** | Opt-in behind `[llm].enabled`. Title + abstract + the folder brief. Same three tiers. Deterministic pre-filter still runs first; the model may promote a tag-only row with a written reason, never silently demote a search hit without a reason. No PDF text. Cap calls. Log model id | No |
+
+**Acceptance.**
+
+- Phase 1: unit fixture on a recorded `candidates.jsonl` (no network); counts
+  in `summary.json` or `screen.json`; `apply` still refuses until `keep=true`
+  (or auto, unchanged).
+- Phase 2: same fixture plus a stub LLM; with `[llm].enabled = false` the
+  command does not call a model and still emits phase-1 stamps.
+- Docs: one paragraph in [snowball auto-admin](snowball.md#auto-admin-find-widely-write-narrowly);
+  `sr-mode` and comparison Keep/Skip lines stay as hop triage / not dual review.
+
+**Non-goals.** Replacing Covidence/Rayyan/ASReview; a screening TUI;
+pulling this into `paperful all`; changing hop-0 `popular` default in the same
+cut; MCP `--apply`.
+
 ### Dedupe during snowball — ongoing prevention, not merge-after
 
 Snowball never runs `paperful dedupe` inside the crawl. **Ongoing** here means
@@ -2828,8 +2904,10 @@ as the **Large corpus from scratch** worked example under [Documentation
   resolver graph**, Maybe later §3); snowball keeps skip-only semantics.
 
 Still outside this lane: every paper by every cited author; a snowball step
-inside `paperful all`; a built-in scheduler; a review UI; systematic-review screening;
-Sci-Hub or Google Scholar as snowball sources. A public `discover` verb, ID
+inside `paperful all`; a built-in scheduler; a review UI; systematic-review
+screening (`sr` remains the SR bet — collection routing is planned
+[`snowball screen`](#snowball-screen), not that bet); Sci-Hub or Google Scholar
+as snowball sources. A public `discover` verb, ID
 router, PubMed/alphaXiv search adapters, and a CLI discover/grow/follow split
 are later literature-discovery waves (after hop-0 `--prioritize`) —
 [Discover surface](#literature-discovery-complement-waves). The Discover map

@@ -419,6 +419,56 @@ Example profile `keyword-library`: `gate = auto`, `fetch_pdfs = true` (fast),
 `target_collection` set. `keyword-scout` is the dry-run twin.
 `doi-refs-gated` is approve-batch. `orcid-ego-auto` creates metadata only.
 
+## Auto-admin: find widely, write narrowly
+
+Snowball is built to **not miss** papers: a dry-run queue can be wide. That is
+not the same as dumping every hit into a collection and fetching PDFs.
+
+Three jobs, in order:
+
+| Job | What it is | Default |
+| --- | --- | --- |
+| **Find** | Write `candidates.jsonl` | Dry-run. Nothing in Zotero |
+| **File** | Create parents (`--gate auto` or `apply`) | Off until you choose a collection |
+| **Fetch** | Download PDFs (`--fetch-pdfs` or `run`) | Off |
+
+`--gate auto` files **every unlabeled new row**. Combined with `--fetch-pdfs`,
+one keyword search can fill a folder with famous papers that only share a
+loose OpenAlex **keyword tag** with your query. Agents that snowball
+unattended hit this often: the first search looks “comprehensive,” then the
+subcollection is off-topic.
+
+**Why tags pull in celebrities.** `search` / `hybrid` (with
+`search_keywords` on, the default) unions two lists: OpenAlex full-text
+search, and works tagged with matching keyword slugs. The queue is then
+sorted by **citation count** (`--prioritize popular`), which is not topical
+relevance. A tag that is broader than your phrase — or a slug that means
+something else in another field — puts highly cited stragglers at the top.
+In the queue, those rows say `OpenAlex keywords …` in `why` and often have
+no full-text search hit.
+
+You can stay comprehensive **on disk** and still keep the library honest:
+
+1. First keyword pass: **`gate dry-run`**, `fetch_pdfs` off. Leave the wide
+   window. Optionally `--no-search-keywords` until you have seen which slugs
+   OpenAlex resolved (the run log prints them).
+2. Skim `digest.md` or `why`. Prefer rows that were **search hits** (or
+   search **and** tags). Treat tag-only, highly cited rows as maybe, not as
+   the core of the folder.
+3. Mark `keep=true` (Discover Keep, or edit the jsonl), then
+   `snowball apply -C "Your/Folder"`. Use `--gate auto` only on a **named
+   profile after** that dry-run, and set `[snowball].auto_apply_max` so a
+   flood cannot create unbounded parents (`0` means no cap).
+4. `paperful run -C` only on the subcollection you mean to read. Metadata
+   in some other folder, or left on the queue, is a bookmark — not a PDF
+   job.
+
+Tightening the **query** per folder still helps once you know the topic.
+Tightening **writes** is what stops the 40-parent surprise. A later
+`snowball screen` verb is meant to stamp that routing on the queue
+(deterministic rules first, optional model second) without becoming
+systematic-review dual screening — [ROADMAP](ROADMAP.md#snowball-screen).
+
 ## Stop rules
 
 The picture is [How a hop is cut](#how-a-hop-is-cut).
@@ -427,7 +477,7 @@ The picture is [How a hop is cut](#how-a-hop-is-cut).
 | --- | --- | --- |
 | `depth` | 0 for keyword, 1 for DOI / ORCID / collection | Hops from the seed. Soft ceiling 5 |
 | `direction` | `refs+keywords` | `refs`, `cites`, `both`, `keywords`, `similar`, or combinations such as `refs+similar` and `refs+cites+keywords`. `both` stays references plus cited-by. `similar` is one ranked hop (shared references, plus Semantic Scholar recommendations), not a deeper crawl. Set `refs` to drop the keyword hop |
-| `search_keywords` | `true` | On `search` / `hybrid`, also pull works tagged with matching OpenAlex keywords (union with full-text hits). `--no-search-keywords` or `false` keeps full-text only |
+| `search_keywords` | `true` | On `search` / `hybrid`, also pull works tagged with matching OpenAlex keywords (union with full-text hits). `--no-search-keywords` or `false` keeps full-text only. With `--gate auto` this is the usual off-topic flood — [Auto-admin](#auto-admin-find-widely-write-narrowly) |
 | `keyword_limit` | 3 | How many of a work's OpenAlex keywords to expand (and how many tag slugs search resolves). Integer 1–5. `all` and `0` are errors. 5 uses every keyword OpenAlex stored (at most five) |
 | `keyword_hop_limit` | 50 | Works kept per seed on the keyword side. A positive integer. `all` and `0` are errors. A keyword filter is an open query, so it never pages without a cap. Citation `per_hop_limit = all` still applies on a mixed run |
 | `keyword_min_score` | 0 | Drop seed keywords below this similarity. 0 keeps whatever OpenAlex already assigned |
@@ -931,7 +981,7 @@ and watch/compare badges when you open Discover with `?watch_name=` or
 
 - A hosted discovery service or corpus-scale OpenAlex browser (Explore is one seed + hops, not the whole public graph)
 - A built-in scheduler or cron helper (call `watch run` yourself), or a snowball step inside `paperful all`
-- A dedicated screening TUI. Discover Keep/Skip and **Next hop** are the reviewer when a stopping rule is on
+- A dedicated screening TUI. Discover Keep/Skip and **Next hop** are the reviewer when a stopping rule is on. Planned `snowball screen` is collection routing on an existing queue (not Covidence / `sr screen`) — [ROADMAP](ROADMAP.md#snowball-screen)
 - Sci-Hub or Scholar as ways to discover works
 - Pulling every publication of every cited author, until an explicit capped switch exists
 

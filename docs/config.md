@@ -366,6 +366,7 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[stuff].max_units` | `200` | Cap on searched claims; overflow rows skip as `over_cap` |
 | `[stuff].lane` | `manuscript` | `manuscript` (sentences) or `outline` (sections). CLI `--lane` overrides |
 | `[snowball].default_tags` | `()` | Extra tags on snowball `--gate auto` / `apply` creates, with `--tag` and `from-<seed-slug>` |
+| `[snowball].search_keywords` | `true` | On `search` / `hybrid`, union OpenAlex keyword-tag matches with full-text hits. `--no-search-keywords` keeps full-text only. Tag-only + `--prioritize popular` + `--gate auto` is the usual off-topic flood — [auto-admin](snowball.md#auto-admin-find-widely-write-narrowly) |
 | `[snowball].prioritize` | `popular` | Hop-0 **search** / hybrid order: `popular` (citation count), `recency` (newest first), `historical` (oldest first). CLI `--prioritize`. OpenAlex `sort=` and the queue score; not topical relevance. Neighbour hops still use overlap rank. See [snowball](snowball.md) |
 | `[snowball].study_designs` | `()` | OpenAlex study design filter (`rct`, `meta-analysis`, …). CLI `--study-design`. See [snowball stop rules](snowball.md#stop-rules) |
 | `[snowball].listed_in` | `()` | OpenAlex trusted journal lists (`doaj`, `medline`, `jufo-3`, …). CLI `--listed-in`. Family aliases `cwts`, `jufo`, `norway`, `ki-jl`, `jpps`, `abdc`. Membership is not a quality score. See [snowball stop rules](snowball.md#stop-rules) |
@@ -379,7 +380,7 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[snowball].orcid_public_works` | `false` | After resolving seed DOIs, also pull that ORCID’s public-works list. Prefer `false` unless you intend a full-author crawl. |
 | `[snowball].orcid_author_works` | `false` | OpenAlex `author.orcid:` full bibliography. Requires a seed paper on that ORCID; use with low `--per-hop-limit`. |
 | `[snowball].hop_min_overlap` | `1` | Drop hop ≥ 1 keyword neighbours with no ref/keyword/seed overlap unless `[snowball]` or the run sets an inherited `cites_query` (keyword seeds at depth ≥ 1 default to filtering refs/cites with the seed query). |
-| `[snowball].auto_apply_max` | `0` | With `--gate auto`, refuse apply when more than this many **new** rows would be created (`0` = no cap). Use for batch safety (e.g. `50`). |
+| `[snowball].auto_apply_max` | `0` | With `--gate auto`, refuse apply when more than this many **new** rows would be created (`0` = no cap). Use for batch safety (e.g. `50`). See [auto-admin](snowball.md#auto-admin-find-widely-write-narrowly) |
 | `[snowball].author_site_preflight` | `false` | Co-author graph + proposed `state/author-packs/`. Promote before `author_site` fetch. Corpus frequency without a snowball run is `paperful authors -C … --apply` |
 | `[authorwatch]` | — | Not parsed. Caps are `authorwatch run --max-authors` / `--per-author-limit`. `doctor` ambers lists with people and no ORCID/OpenAlex id. No social scrape |
 | `[searxng].base_url` | `""` | SearXNG JSON endpoint for `paperful search` / Discover Web and author-site remainder discovery, or `SEARXNG_BASE_URL`. Never a default `run` source. Exit 2 from `search` when unset. [Web grey search](grey-search.md), [Twenty and SearXNG](#twenty-and-searxng) |

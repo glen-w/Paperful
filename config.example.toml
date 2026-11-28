@@ -430,6 +430,9 @@ concurrency = 2
 # keyword_hop_limit is a positive integer (all is refused; a keyword is an open query).
 # search_keywords (default true) unions OpenAlex keyword-tag matches into search/hybrid
 # hit lists. Set search_keywords = false (or --no-search-keywords) for full-text only.
+# Tag-only hits plus gate auto (and fetch_pdfs) fill a folder with famous off-topic
+# works — docs/snowball.md#auto-admin-find-widely-write-narrowly. Leave the queue
+# wide; do not auto-create until you have screened.
 # Works with no topic have no keywords (the share is unmeasured since OpenAlex
 # reassigned topics in Oct 2026). Those seeds are reported at the start of a
 # keyword hop and skipped on that side.
