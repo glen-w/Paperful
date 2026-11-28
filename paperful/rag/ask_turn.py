@@ -106,4 +106,5 @@ def run_ask_turn(
         "focus": focus_name,
         "ask_mode": reply.ask_mode,
         "evidence": reply.evidence,
+        "trace": reply.trace(),
     }

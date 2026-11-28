@@ -18,7 +18,6 @@ from paperful.claim_check import (
 )
 from paperful.peer_review_extract import ExtractedDoc
 
-
 LONG = (
     "Area-based management tools in areas beyond national jurisdiction "
     "need a clear legal warrant from the Agreement."
@@ -173,3 +172,7 @@ def test_cli_claim_check_empty_index(tmp_path, cfg, monkeypatch):
     assert res.exit_code == 1
     out = (res.stdout or "") + (res.output or "")
     assert "empty" in out.lower()
+
+
+def test_claim_check_pack_keys_exclude_ask_trace():
+    assert "trace" not in CLAIM_CHECK_PACK_KEYS

@@ -1072,6 +1072,7 @@ def _ask_once(
     quiet: bool = False,
     focus: str | None = None,
     prompt_path: str | None = None,
+    show_trace: bool = False,
     **retrieval: Any,
 ) -> dict[str, Any]:
     """Answer one question on the terminal and return it for the run report."""
@@ -1115,7 +1116,23 @@ def _ask_once(
                     markup=False,
                     highlight=False,
                 )
+        from .rag.trace import format_trace_detail, format_trace_line
+
+        trace = reply.trace()
+        console.print(
+            format_trace_line(trace),
+            markup=False,
+            highlight=False,
+            style="dim",
+        )
+        if show_trace:
+            detail = format_trace_detail(trace)
+            if detail:
+                console.print("[bold]Trace[/]")
+                for line in detail:
+                    console.print(line, markup=False, highlight=False)
     cited = reply.cited()
+    trace = reply.trace()
     return {
         "question": question,
         "answer": reply.text,
@@ -1131,6 +1148,7 @@ def _ask_once(
         ],
         "ask_mode": getattr(reply, "ask_mode", "simple"),
         "evidence": getattr(reply, "evidence", {}) or {},
+        "trace": trace,
     }
 
 

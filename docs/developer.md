@@ -258,6 +258,7 @@ Tier policy (1.0 contract):
 | `paperful.htmlpdf.proposal.v1` | `state/htmlpdf/proposals/` | `sources.htmlpdf` | T2 | — |
 | `paperful.synthesis.v1` | synthesize sidecar | `synthesize` | T2 | — |
 | `paperful.ask_batch.v1` | `state/ask-batch/<stamp>/` | `rag.batch` | T2 | — |
+| `paperful.ask.trace.v1` | nested on Ask items in `state/runs/<stamp>-ask.json` and `--format json` | `rag.trace` | T2 | Frozen keys: `schema`, `ask_mode`, `retrieve_as`, `retrieved`, `context`, `cited`, `unused`, `dropped`. Hit rows: `item_key`, `chunk_index`, `score`, `pages`, `source`. Context rows: `marker`, `item_key`, `pages`. No passage text. Optional advanced counts (`candidates`, `kept`, `retried`, `cite_hops_skipped`). Golden under `tests/fixtures/ask_trace_v1/` |
 | `paperful.rag.thread.v1` | `state/rag/threads/*.json` | `rag.thread` | T2 | — |
 | `paperful.rag.questions.v1` | `state/rag/questions/` | `rag.questions` | T2 | — |
 | `paperful.sections.v1` | `state/sections/<key>.json` | `extract-sections` | T2 | Required: `schema`, `item_key`, `title`, `year`, `source`, `fields`, `missing`. Optional: `sections`, `engine` (`grobid`\|`rule`), `pdf_sha256`, `notes` (scan skip / GROBID failure). Each `fields.<name>`: `text`, `provenance` (`rule`\|`grobid`\|`llm`), optional `heading`, `pages` |

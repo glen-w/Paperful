@@ -73,6 +73,30 @@
     </ul>
   </div>
   {% endif %}
+  {% if last_result.trace %}
+  <p class="counts">Trace: retrieved {{ last_result.trace.retrieved|length }}, in context {{ last_result.trace.context|length }}, cited {{ last_result.trace.cited|length }}, unused {{ last_result.trace.unused|length }}, dropped {{ last_result.trace.dropped|length }}</p>
+  {% if last_result.trace.unused or last_result.trace.dropped %}
+  <details>
+    <summary>Unused and dropped hits</summary>
+    {% if last_result.trace.unused %}
+    <p>Unused (in context, not cited)</p>
+    <ul>
+    {% for row in last_result.trace.unused %}
+      <li>[{{ row.marker }}] {{ row.item_key }}{% if row.pages %} {{ row.pages | join(", ") }}{% endif %}</li>
+    {% endfor %}
+    </ul>
+    {% endif %}
+    {% if last_result.trace.dropped %}
+    <p>Dropped (not in context)</p>
+    <ul>
+    {% for row in last_result.trace.dropped %}
+      <li>{{ row.item_key }}{% if row.pages %} {{ row.pages }}{% endif %} #{{ row.chunk_index }}</li>
+    {% endfor %}
+    </ul>
+    {% endif %}
+  </details>
+  {% endif %}
+  {% endif %}
   <form method="post" action="/ask" enctype="multipart/form-data" class="form-stack">
     <input type="hidden" name="thread_id" value="{{ active_thread_id or '' }}">
     <div class="field-group">

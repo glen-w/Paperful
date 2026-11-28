@@ -299,7 +299,7 @@ outline section. Writes `state/stuff/` (`pack.md` / `pack.json`). Needs
 
 **Stays CLI** (no GUI control): `session login`, `doctor --guide`, mid-run
 EZProxy re-login, snowball `approve-each`, `collections add`, Sci-Hub source
-toggles; Ask TTY multi-turn, `--show-context`, named run profiles,
+toggles; Ask TTY multi-turn, `--show-context`, `--show-trace`, named run profiles,
 `ask --claim-check`, `paperful evidence`, and `summarize --receipts`
 (Briefs summarize does not turn receipts on).
 `paperful all` / named run configs stay [workflows](workflows.md).

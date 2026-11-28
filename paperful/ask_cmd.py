@@ -33,6 +33,7 @@ def run_ask(
     to_dest: str | None,
     no_stream: bool,
     show_context: bool,
+    show_trace: bool = False,
     thread: str | None,
     profile: str | None,
     run_config: Path | None,
@@ -299,6 +300,7 @@ def run_ask(
                 ledger=ledger,
                 quiet=json_out,
                 ask_mode=mode,
+                show_trace=show_trace and not json_out,
             )
             row["retrieve_as"] = retrieve_as
             row["focus"] = focus_name

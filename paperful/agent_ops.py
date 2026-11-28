@@ -531,6 +531,7 @@ def run_ask(
                     ],
                     "ask_mode": reply.ask_mode,
                     "evidence": reply.evidence,
+                    "trace": reply.trace(),
                 }
             ],
             flags={"read_only": True, "ask_mode": mode},

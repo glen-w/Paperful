@@ -320,6 +320,11 @@ def ask(
     show_context: bool = typer.Option(
         False, "--show-context", help="List the passages the answer is built from."
     ),
+    show_trace: bool = typer.Option(
+        False,
+        "--show-trace",
+        help="List retrieved / unused / dropped hits (no passage text).",
+    ),
     thread: str | None = typer.Option(
         None,
         "--thread",
@@ -353,6 +358,7 @@ def ask(
         to_dest=_typer_enum_value(to),
         no_stream=no_stream,
         show_context=show_context,
+        show_trace=show_trace,
         thread=thread,
         profile=profile,
         run_config=run_config,

@@ -70,8 +70,8 @@ def test_advanced_headers_and_cite_current_only():
             summary="Krill graze algae under ice.",
         )
     ]
-    simple, _ = build_context(hits, 10_000)
-    adv, _ = build_context(hits, 10_000, extra_headers=True, prefer_summary=True)
+    simple, _, _ = build_context(hits, 10_000)
+    adv, _, _ = build_context(hits, 10_000, extra_headers=True, prefer_summary=True)
     assert "Polar Biology" not in simple
     assert "doi:10.1/krill" in adv
     assert "journalArticle" in adv

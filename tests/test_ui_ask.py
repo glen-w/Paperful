@@ -130,6 +130,38 @@ def test_index_ask_enqueues_and_writes_thread(tmp_path, monkeypatch):
                 }
             ],
             "focus": kw.get("focus") or "default",
+            "trace": {
+                "schema": "paperful.ask.trace.v1",
+                "ask_mode": "simple",
+                "retrieve_as": kw["question"],
+                "retrieved": [
+                    {
+                        "item_key": "ABCD1234",
+                        "chunk_index": 0,
+                        "score": 0.9,
+                        "pages": "p. 1",
+                        "source": "pdf",
+                    }
+                ],
+                "context": [
+                    {
+                        "marker": "S1",
+                        "item_key": "ABCD1234",
+                        "pages": ["1"],
+                    }
+                ],
+                "cited": ["S1"],
+                "unused": [],
+                "dropped": [
+                    {
+                        "item_key": "ZZZZ9999",
+                        "chunk_index": 0,
+                        "score": 0.1,
+                        "pages": "p. 9",
+                        "source": "pdf",
+                    }
+                ],
+            },
         }
 
     jobs.ask_turn_fn = fake
@@ -163,6 +195,9 @@ def test_index_ask_enqueues_and_writes_thread(tmp_path, monkeypatch):
         page = client.get(f"/ask?thread={thread_id}")
         assert "Answer [S1]." in page.text
         assert "ABCD1234" in page.text
+        assert "Trace: retrieved 1" in page.text
+        assert "ZZZZ9999" in page.text
+        assert "Unused and dropped hits" in page.text
         assert "ocean/BBNJ" in page.text
         alias = client.get(f"/index?thread={thread_id}", follow_redirects=False)
         assert alias.status_code == 303

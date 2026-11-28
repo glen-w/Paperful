@@ -50,6 +50,8 @@ class AnswerStream:
         *,
         ask_mode: str = "simple",
         evidence: dict[str, Any] | None = None,
+        retrieved: list[Hit] | None = None,
+        retrieve_as: str = "",
     ):
         self._pieces = iter(pieces)
         self.hits = hits
@@ -57,6 +59,8 @@ class AnswerStream:
         self.text = ""
         self.ask_mode = ask_mode
         self.evidence = evidence or {}
+        self.retrieved = list(retrieved) if retrieved is not None else list(hits)
+        self.retrieve_as = retrieve_as
 
     def __iter__(self) -> Iterator[str]:
         for piece in self._pieces:
@@ -73,6 +77,20 @@ class AnswerStream:
         """Sources the answer cited, in the order it first cited them."""
         by_marker = {source.marker: source for source in self.sources}
         return [by_marker[m] for m in cited_markers(self.text) if m in by_marker]
+
+    def trace(self) -> dict[str, Any]:
+        """Retrieve → context → cited record. Call after ``read()``."""
+        from .trace import build_trace
+
+        return build_trace(
+            retrieve_as=self.retrieve_as,
+            ask_mode=self.ask_mode,
+            retrieved=self.retrieved,
+            context_hits=self.hits,
+            sources=self.sources,
+            cited=self.cited(),
+            evidence=self.evidence,
+        )
 
     def turns(self, question: str) -> tuple[dict[str, str], dict[str, str]]:
         """This exchange as two history entries for a follow-up ``answer`` call."""
@@ -176,16 +194,26 @@ def _stream(
     cite_current_only: bool,
     ask_mode: str,
     evidence: dict[str, Any],
+    retrieved: list[Hit] | None = None,
+    retrieve_as: str = "",
 ) -> AnswerStream:
+    retrieved_hits = list(retrieved) if retrieved is not None else list(hits)
     if not hits:
-        return AnswerStream([NO_HITS], [], [], ask_mode=ask_mode, evidence=evidence)
-    context, sources = build_context(
+        return AnswerStream(
+            [NO_HITS],
+            [],
+            [],
+            ask_mode=ask_mode,
+            evidence=evidence,
+            retrieved=retrieved_hits,
+            retrieve_as=retrieve_as,
+        )
+    context, sources, used_hits = build_context(
         hits,
         cfg.rag_max_context_chars,
         extra_headers=extra_headers,
         prefer_summary=prefer_summary,
     )
-    used = {source.item_key for source in sources}
     messages = build_messages(
         question,
         context,
@@ -202,10 +230,12 @@ def _stream(
     )
     return AnswerStream(
         client.chat_stream(request),
-        [hit for hit in hits if hit.item_key in used],
+        used_hits,
         sources,
         ask_mode=ask_mode,
         evidence=evidence,
+        retrieved=retrieved_hits,
+        retrieve_as=retrieve_as,
     )
 
 
@@ -230,7 +260,7 @@ def _answer_simple(
         cfg, query, k=k, keys=keys, embedder=embedder, index=index, ledger=ledger
     )
     if not hits:
-        return AnswerStream([NO_HITS], [], [], ask_mode="simple")
+        return AnswerStream([NO_HITS], [], [], ask_mode="simple", retrieve_as=query)
     client = client or get_client(cfg)
     return _stream(
         cfg,
@@ -246,6 +276,8 @@ def _answer_simple(
         cite_current_only=False,
         ask_mode="simple",
         evidence={},
+        retrieved=hits,
+        retrieve_as=query,
     )
 
 
@@ -360,6 +392,8 @@ def _answer_advanced(
             cite_current_only=bool(prior),
             ask_mode="advanced",
             evidence=evidence,
+            retrieved=candidates,
+            retrieve_as=query,
         )
     attempt = 0
     used_query = query
@@ -376,6 +410,8 @@ def _answer_advanced(
             cite_current_only=bool(prior),
             ask_mode="advanced",
             evidence=evidence,
+            retrieved=candidates,
+            retrieve_as=used_query,
         )
         text = reply.read()
         attempt += 1
@@ -386,6 +422,8 @@ def _answer_advanced(
                 reply.sources,
                 ask_mode="advanced",
                 evidence=evidence,
+                retrieved=reply.retrieved,
+                retrieve_as=reply.retrieve_as,
             )
         from .thread import rewrite_query
 
@@ -397,6 +435,8 @@ def _answer_advanced(
                 reply.sources,
                 ask_mode="advanced",
                 evidence=evidence,
+                retrieved=reply.retrieved,
+                retrieve_as=reply.retrieve_as,
             )
         used_query = nxt
         fresh, candidates, skipped = _gather(
@@ -417,6 +457,8 @@ def _answer_advanced(
                 reply.sources,
                 ask_mode="advanced",
                 evidence=evidence,
+                retrieved=reply.retrieved,
+                retrieve_as=reply.retrieve_as,
             )
         kept = fresh
         evidence = {

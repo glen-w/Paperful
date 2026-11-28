@@ -72,8 +72,9 @@ def test_build_context_gives_one_marker_per_paper():
             "AAAA1111", "Second passage.", page_start=9, page_end=9, section="Results"
         ),
     ]
-    context, sources = build_context(hits, max_chars=10_000)
+    context, sources, used = build_context(hits, max_chars=10_000)
     assert [s.marker for s in sources] == ["S1", "S2"]
+    assert len(used) == 3
     assert sources[0].pages == ["pp. 3-4", "p. 9"]
     blocks = context.split("\n\n")
     assert blocks[0] == "[S1] Chen (2019), Krill in winter, pp. 3-4\nFirst passage."
@@ -86,11 +87,13 @@ def test_build_context_gives_one_marker_per_paper():
 
 def test_build_context_stops_at_the_budget_but_keeps_the_first():
     hits = [_hit("AAAA1111", "x" * 500), _hit("BBBB2222", "y" * 500)]
-    context, sources = build_context(hits, max_chars=600)
+    context, sources, used = build_context(hits, max_chars=600)
     assert "y" * 500 not in context and [s.item_key for s in sources] == ["AAAA1111"]
-    context, sources = build_context(hits, max_chars=10)
+    assert [h.item_key for h in used] == ["AAAA1111"]
+    context, sources, used = build_context(hits, max_chars=10)
     assert "x" * 500 in context and len(sources) == 1
-    assert build_context([], 100) == ("", [])
+    assert [h.item_key for h in used] == ["AAAA1111"]
+    assert build_context([], 100) == ("", [], [])
 
 
 def test_build_messages_puts_history_between_rules_and_question():

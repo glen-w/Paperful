@@ -1,0 +1,39 @@
+{
+  "schema": "paperful.ask.trace.v1",
+  "ask_mode": "simple",
+  "retrieve_as": "What do krill eat?",
+  "retrieved": [
+    {
+      "item_key": "AAAA1111",
+      "chunk_index": 0,
+      "score": 0.9,
+      "pages": "pp. 3-4",
+      "source": "pdf"
+    },
+    {
+      "item_key": "BBBB2222",
+      "chunk_index": 0,
+      "score": 0.5,
+      "pages": "p. 1",
+      "source": "pdf"
+    }
+  ],
+  "context": [
+    {
+      "marker": "S1",
+      "item_key": "AAAA1111",
+      "pages": ["pp. 3-4"]
+    }
+  ],
+  "cited": ["S1"],
+  "unused": [],
+  "dropped": [
+    {
+      "item_key": "BBBB2222",
+      "chunk_index": 0,
+      "score": 0.5,
+      "pages": "p. 1",
+      "source": "pdf"
+    }
+  ]
+}

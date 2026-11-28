@@ -203,14 +203,15 @@ def build_context(
     *,
     extra_headers: bool = False,
     prefer_summary: bool = False,
-) -> tuple[str, list[Source]]:
-    """Excerpt block for the prompt, and the sources it draws on.
+) -> tuple[str, list[Source], list[Hit]]:
+    """Excerpt block for the prompt, the sources it draws on, and used hits.
 
     One marker per paper, numbered in order of first appearance. Excerpts are
     added best-first until ``max_chars``; the first one is always kept.
     """
     sources: dict[str, Source] = {}
     blocks: list[str] = []
+    used_hits: list[Hit] = []
     used = 0
     for hit in hits:
         source = sources.get(hit.item_key)
@@ -233,8 +234,9 @@ def build_context(
         if hit.pages and hit.pages not in fresh.pages:
             fresh.pages.append(hit.pages)
         blocks.append(block)
+        used_hits.append(hit)
         used += len(block) + 2
-    return "\n\n".join(blocks), list(sources.values())
+    return "\n\n".join(blocks), list(sources.values()), used_hits
 
 
 def build_messages(

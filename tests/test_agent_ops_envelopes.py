@@ -141,6 +141,18 @@ def test_run_ask_success(cfg, monkeypatch):
         def cited(self):
             return []
 
+        def trace(self):
+            return {
+                "schema": "paperful.ask.trace.v1",
+                "ask_mode": "simple",
+                "retrieve_as": "What do krill eat?",
+                "retrieved": [],
+                "context": [],
+                "cited": [],
+                "unused": [],
+                "dropped": [],
+            }
+
         sources = [SimpleNamespace(marker="1", item_key="K", title="T")]
         ask_mode = "simple"
         evidence = []

@@ -254,6 +254,7 @@ uv run paperful rag search "environmental impact assessment thresholds" -C ocean
 uv run paperful ask "What does the BBNJ Agreement require for EIAs?" -C ocean/BBNJ
 uv run paperful ask "…" --ask-mode advanced
 uv run paperful ask "…" --show-context     # also list the passages used
+uv run paperful ask "…" --show-trace       # retrieved / unused / dropped hits (no passage text)
 uv run paperful ask "…" --top-k 20         # passages sent to the model (default [rag].top_k)
 uv run paperful rag search "…" --top-k 20  # hits to print
 uv run paperful ask "…" --format json      # one paperful.agent.json.v1 object (implies --no-stream)
@@ -279,6 +280,15 @@ multi-question loop). Agents that can shell out should prefer that over
 Sources
 [S1] Gjøsæter (1973). The food of the myctophid fish … pp. 1-2, p. 7. [2WZ8G7GW]
 ```
+
+Each answer also prints a one-line **trace**: how many passages were
+retrieved, how many entered the prompt, which markers were cited, which
+stayed unused, and how many were dropped (char budget or advanced
+filter). `--show-trace` lists those hits by item key, pages, and score.
+The same object is stored on the Ask run item as `paperful.ask.trace.v1`
+(and on `--format json`). It records production lineage. It is not a
+truth verdict. Full excerpts stay on `--show-context`. Claim-check is
+the sentence-vs-index pack, not this trace.
 
 ### Claim-check
 
@@ -367,8 +377,10 @@ Heading synonyms ship in the tree; merge publisher-specific titles from
 **Ask** is on the default nav. With `[rag]` and `[llm]` on, that page runs
 threaded Ask. A **Mode** select (`simple` / `advanced`) starts at
 `[rag].ask_mode`; changing it is this run only and is not written back to
-config. After an advanced answer the page shows how many passages were scored
-and how many were kept. Batch Ask is on the same page when Advanced is on
+config. After an answer the page shows a retrieve / in-context / cited
+counts line, with unused and dropped item keys in a details block. After an
+advanced answer it also shows how many passages were scored and how many were
+kept. Batch Ask is on the same page when Advanced is on
 (same Mode select). With an empty index, Ask shows an **Ingest first** panel
 (**Dry-run ingest** / **Ingest**) and warns when the embedding or answer
 model is remote. A **Focus** select and **New thread** link sit above the
@@ -385,7 +397,7 @@ prompts on Ask/batch, in order:
 
 Batch packs list under `state/ask-batch/`; answered packs under
 `state/rq-answered/` (`pack.md`). Routes: [gui.md](gui.md). CLI still owns TTY
-multi-turn, `--show-context`, named run profiles, `ask --claim-check`, and
+multi-turn, `--show-context`, `--show-trace`, named run profiles, `ask --claim-check`, and
 `paperful all`. Claim-check is not on `/ask` (stage 1 is the pack on disk).
 
 Answers are only as good as the passages found. The model is told to answer

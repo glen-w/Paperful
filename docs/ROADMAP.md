@@ -1486,6 +1486,12 @@ Do not start these until testers ask, or until the main lane is boring.
   [Finish the ledger](#after-17-ledger-finish)). Default stays off.
 - **Mendeley / EndNote “supported”** — promote only after a single call
   for testers gets replies. [Seeking testers](#mendeley-and-endnote-seeking-testers).
+- **Ontology runtime / GraphRAG platform** (TrustGraph-shaped: RDF/OWL
+  extraction, PROV-O named graphs, SHACL-AF query policy) — possible later
+  sidecar if testers need portable triples and governed GraphRAG. Not a
+  replacement for LanceDB Ask. Not on the [live order](#after-17-order).
+  Grounding for Ask stays the local index, `ask --claim-check`, and the
+  Ask retrieval trace. Do not vendor the platform to audit answers.
 
 Repo hygiene (not a product feature): splitting this file into decisions
 plus `docs/backlog/` stays available if the map gets unwieldy; it is not a
@@ -2214,7 +2220,9 @@ as `[summarize].model`, `[browser_agent].model`, `[rag].model`).
 answers without citations; auto-mutating parent metadata from Q&A output;
 scheduling nightly “ask everything” jobs without an explicit operator command;
 Edison Literature / PaperQA over a vendor corpus (Ask stays the local index;
-their client is complementary — [Hosted AI scientists](#after-110-edison-scientific)).
+their client is complementary — [Hosted AI scientists](#after-110-edison-scientific));
+do not vendor an ontology runtime or GraphRAG platform to audit Ask
+([Parked](#after-110-parked)).
 
 **Consumer fit:** extends **Reading & knowledge** (below) and complements
 `summarize` / `synthesize` — summaries stay the human-readable layer; RAG stays
@@ -3119,7 +3127,8 @@ Larger product bets. Park until the ledger and core loop justify them.
    lists](#author-watch-lists-later-people-you-follow--their-papers) (shipped;
    saved social HTML/CSV import; live scrape still out). **[Run
    witness](#run-witness-shipped-trust-thicken)** (shipped) ties batches to
-   config/model/index for reproducibility.    Post-1.1 buffet remaining:
+   config/model/index for reproducibility. An ontology runtime / GraphRAG
+   platform stays [parked](#after-110-parked), not a priority.    Post-1.1 buffet remaining:
    grounded living briefs, and Edison-shaped conflicting-evidence / review
    layouts over **held** PDFs (receipts, claim-check, and `evidence` are
    CLI-shipped) —

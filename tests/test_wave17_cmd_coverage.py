@@ -847,6 +847,16 @@ def test_ask_turn_happy_and_guards(cfg, monkeypatch):
         evidence=[],
         read=lambda: None,
         cited=lambda: [source],
+        trace=lambda: {
+            "schema": "paperful.ask.trace.v1",
+            "ask_mode": "simple",
+            "retrieve_as": "What?",
+            "retrieved": [],
+            "context": [],
+            "cited": ["[1]"],
+            "unused": [],
+            "dropped": [],
+        },
     )
     monkeypatch.setattr(ask_turn, "answer", lambda *a, **k: reply)
     out = ask_turn.run_ask_turn(

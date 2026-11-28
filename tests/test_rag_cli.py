@@ -300,6 +300,10 @@ def test_ask_streams_an_answer_and_lists_cited_sources(mirror):
     assert item["question"] == "What do krill eat?" and item["cited"] == ["S1"]
     assert item["answer"] == "Krill eat algae [S1]."
     assert item.get("ask_mode", "simple") == "simple"
+    trace = item["trace"]
+    assert trace["schema"] == "paperful.ask.trace.v1"
+    assert trace["cited"] == ["S1"]
+    assert "Trace: retrieved" in out
 
 
 def test_ask_mode_advanced_records_on_the_run(mirror):
@@ -327,6 +331,34 @@ def test_ask_no_stream_and_show_context(mirror):
         < out.index("Krill eat algae [S1].")
         < out.index("Sources")
     )
+
+
+def test_ask_json_includes_trace(mirror):
+    _ingest(mirror)
+    res = _run(
+        ["ask", "What do krill eat?", "--format", "json", "--no-stream"],
+        mirror["config"],
+    )
+    assert res.exit_code == 0, res.stdout
+    payload = json.loads(res.stdout)
+    trace = payload["items"][0]["trace"]
+    assert trace["schema"] == "paperful.ask.trace.v1"
+    assert trace["cited"] == ["S1"]
+    assert "Krill swarm" not in json.dumps(trace)
+
+
+def test_ask_show_trace_lists_hits_without_passage_text(mirror):
+    _ingest(mirror)
+    res = _run(
+        ["ask", "krill?", "--no-stream", "--show-trace", "-k", "2"], mirror["config"]
+    )
+    out = plain_text(res.stdout)
+    assert res.exit_code == 0, out
+    assert "Trace:" in out
+    assert "Retrieved" in out
+    assert "In context" in out
+    assert "Krill swarm under the winter sea ice" not in out
+    assert "#0" in out
 
 
 def test_ask_lists_retrieved_sources_when_none_were_cited(mirror):
