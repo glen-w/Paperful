@@ -1476,9 +1476,9 @@ Do not start these until testers ask, or until the main lane is boring.
   [Rewrite deepen](#rewrite-deepen-paperorchestra-patterns).
   Contributor note: a local `paperful factory` verb exists behind
   `[factory].enabled` (see `docs/developer-factory.md`).
-  It is not public-facing copy. **Next priority:** a full testing strategy
-  (opt-in live Ollama dogfood, gold tiny corpus, structural `draft.md`
-  contract). Default CI stays fixture / fake-LLM only.
+  It is not public-facing copy. Offline gold-corpus contract tests, opt-in
+  live Ollama (`PAPERFUL_LIVE_LLM=1`), and opt-in E2E (`PAPERFUL_E2E=1`)
+  live on `local/factory`. Default CI stays fixture / fake-LLM only.
 - **Catalogue unification** (managers as equals).
 - **LibGen** (same opt-in bar as Sci-Hub if ever).
 - **CSL / Quarto export** — point people at Better BibTeX.
