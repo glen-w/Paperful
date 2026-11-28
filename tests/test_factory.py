@@ -70,6 +70,14 @@ def test_config_check_plots_and_cap(tmp_path: Path):
     assert any("cap 0" in i for i in issues)
 
 
+def test_config_check_negative_cap_and_eoi_preset(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    path.write_text('email = "t@example.org"\n[factory]\ncap = -1\npreset = "eoi"\n')
+    issues = check_config(path)
+    assert any("cap 0" in i for i in issues)
+    assert any("preset eoi" in i for i in issues)
+
+
 def test_load_config_rejects_plots(tmp_path: Path):
     path = tmp_path / "config.toml"
     path.write_text('email = "t@example.org"\n[factory]\nplots = true\n')
@@ -122,6 +130,42 @@ def test_cli_factory_disabled(tmp_path: Path):
     assert "enabled is false" in (res.stdout or "")
 
 
+def test_cli_factory_positional_prompt(tmp_path: Path):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        f'email = "t@example.org"\nout_dir = "{tmp_path / "out"}"\n'
+        f'state_dir = "{tmp_path / "state"}"\n'
+    )
+    res = runner.invoke(
+        cli.app,
+        ["factory", "ocean", "governance", "--collection", "Demo", "-c", str(cfg_file)],
+    )
+    assert res.exit_code == 1, res.stdout
+    assert "enabled is false" in (res.stdout or "")
+
+
+def test_cli_factory_unknown_flag_rejected(tmp_path: Path):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        f'email = "t@example.org"\nout_dir = "{tmp_path / "out"}"\n'
+        f'state_dir = "{tmp_path / "state"}"\n'
+    )
+    res = runner.invoke(
+        cli.app,
+        [
+            "factory",
+            "--prompt",
+            "a prompt",
+            "--collection",
+            "Demo",
+            "--dry-run",
+            "-c",
+            str(cfg_file),
+        ],
+    )
+    assert res.exit_code == 2, res.stdout
+
+
 def test_collect_cap_and_grey_skip(tmp_path: Path):
     cfg = _enable(_cfg(tmp_path, factory_cap=2))
     rows = [
@@ -132,14 +176,16 @@ def test_collect_cap_and_grey_skip(tmp_path: Path):
     ]
     hooks = CollectHooks(
         snowball=lambda *_a, **_k: {"rows": rows},
-        grey=lambda *_a, **_k: {"status": "skipped", "reason": "grey_search_skipped", "rows": []},
+        grey=lambda *_a, **_k: {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+        },
         run_pdfs=lambda *_a, **_k: {"ok": True},
         gaps=lambda *_a, **_k: ["EEEEEEEE"],
         rag_ingest=lambda *_a, **_k: None,
     )
-    result = collect(
-        cfg, prompt="q", collection="Demo", factory_id="run1", hooks=hooks
-    )
+    result = collect(cfg, prompt="q", collection="Demo", factory_id="run1", hooks=hooks)
     assert result.held == ["AAAAAAAA"]
     assert result.new_parents == ["BBBBBBBB", "CCCCCCCC"]
     assert "DDDDDDDD" not in result.new_parents
@@ -403,14 +449,26 @@ def test_tell_loop_reverts_broken_markers():
     original = "A claim [@AAAAAAAA, p. 1]"
     edited = "A claim without a marker."
     assert not tell_loop_keep(
-        original, edited, binoculars_before=0.2, binoculars_after=0.1, new_unsupported=False
+        original,
+        edited,
+        binoculars_before=0.2,
+        binoculars_after=0.1,
+        new_unsupported=False,
     )
     kept = "A claim [@AAAAAAAA, p. 1] cleaned."
     assert tell_loop_keep(
-        original, kept, binoculars_before=0.4, binoculars_after=0.3, new_unsupported=False
+        original,
+        kept,
+        binoculars_before=0.4,
+        binoculars_after=0.3,
+        new_unsupported=False,
     )
     assert not tell_loop_keep(
-        original, kept, binoculars_before=0.2, binoculars_after=0.9, new_unsupported=False
+        original,
+        kept,
+        binoculars_before=0.2,
+        binoculars_after=0.9,
+        new_unsupported=False,
     )
 
 

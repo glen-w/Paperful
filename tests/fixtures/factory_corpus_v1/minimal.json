@@ -1,0 +1,20 @@
+{
+  "schema": "paperful.factory.corpus.v1",
+  "created_at": "2026-11-28T00:00:00+00:00",
+  "collection": "Factory/Demo",
+  "held_pdfs": ["AAAAAAAA"],
+  "held_no_file": [],
+  "new_parents": ["BBBBBBBB"],
+  "missing_pdfs": [],
+  "year_span": [2020, 2021],
+  "grey": "skipped",
+  "grey_reason": "grey_search_skipped",
+  "fingerprint": "abc",
+  "notes": [],
+  "counts": {
+    "held_pdfs": 1,
+    "held_no_file": 0,
+    "new_parents": 1,
+    "missing_pdfs": 0
+  }
+}

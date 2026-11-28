@@ -16,6 +16,7 @@ _SKIP_STEMS = frozenset(
         "index",
         # Dedicated page, linked from the guide, kept out of the sidebar.
         "scihub",
+        "developer-factory",
         # Maintainer dogfood; listed in docs/conf.py exclude_patterns.
         "bbnj-author-lanes",
         "e2e-nba",

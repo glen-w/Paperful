@@ -284,6 +284,19 @@ class _SearchGroup(TyperGroup):
         return super().resolve_command(ctx, ["run", *args])
 
 
+class _FactoryGroup(TyperGroup):
+    """`paperful factory PROMPT -C PATH` stays a run; `factory continue` is the resume verb."""
+
+    def resolve_command(  # type: ignore[override]
+        self, ctx: typer.Context, args: list[str]
+    ):
+        args = list(args or [])
+        names = set(self.list_commands(ctx))
+        if args and args[0] in names:
+            return super().resolve_command(ctx, args)
+        return super().resolve_command(ctx, ["run", *args])
+
+
 search_app = typer.Typer(
     cls=_SearchGroup,
     add_completion=False,
@@ -360,13 +373,14 @@ sr_app = typer.Typer(
 )
 app.add_typer(sr_app, name="sr")
 factory_app = typer.Typer(
+    cls=_FactoryGroup,
     add_completion=False,
-    invoke_without_command=True,
+    no_args_is_help=False,
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     help=(
         "Passage-bound working-paper draft from a prompt. Off until "
-        "[factory].enabled. Not a submission; a human has to revise it."
-    ).replace("[factory]", "factory"),
+        "\\[factory].enabled. Not a submission; a human has to revise it."
+    ),
 )
 app.add_typer(factory_app, name="factory")
 

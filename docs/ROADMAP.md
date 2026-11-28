@@ -1475,7 +1475,7 @@ Do not start these until testers ask, or until the main lane is boring.
   **pattern** borrow (worklog / checklist / critic, still not a writer) is
   [Rewrite deepen](#rewrite-deepen-paperorchestra-patterns).
   Contributor note: a local `paperful factory` verb exists behind
-  `[factory].enabled` (see [developer-factory.md](developer-factory.md)).
+  `[factory].enabled` (see `docs/developer-factory.md`).
   It is not public-facing copy. **Next priority:** a full testing strategy
   (opt-in live Ollama dogfood, gold tiny corpus, structural `draft.md`
   contract). Default CI stays fixture / fake-LLM only.

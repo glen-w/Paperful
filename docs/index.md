@@ -48,7 +48,6 @@ dedupe
 config
 architecture
 developer
-developer-factory
 quiet-mirror
 TERMS
 releases

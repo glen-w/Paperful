@@ -122,9 +122,18 @@ def _default_grey(cfg: Config, prompt: str, collection: str) -> dict[str, Any]:
             probe=False,
         )
     except SearchError as exc:
-        return {"status": "skipped", "reason": str(exc) or "grey_search_skipped", "rows": []}
+        return {
+            "status": "skipped",
+            "reason": str(exc) or "grey_search_skipped",
+            "rows": [],
+        }
     rows = list(bundle.get("candidates") or [])
-    return {"status": "ran", "reason": "", "rows": rows, "apply": cfg.factory_auto_apply}
+    return {
+        "status": "ran",
+        "reason": "",
+        "rows": rows,
+        "apply": cfg.factory_auto_apply,
+    }
 
 
 def _default_run(cfg: Config, collection: str) -> dict[str, Any]:
@@ -160,7 +169,9 @@ def _split_rows(
         except (TypeError, ValueError):
             pass
         status = str(row.get("status") or row.get("kind") or "").lower()
-        key = str(row.get("item_key") or row.get("exists_match", {}).get("item_key") or "")
+        key = str(
+            row.get("item_key") or row.get("exists_match", {}).get("item_key") or ""
+        )
         if status in {"exists", "held"} and key:
             if pdf_for_key(cfg.out_dir, key) or row.get("has_pdf"):
                 held.append(key)
@@ -204,18 +215,16 @@ def collect(
     rows = list(pack.get("rows") or [])
 
     grey_fn = hooks.grey if hooks.grey is not None else _default_grey
-    grey_pack = grey_fn(cfg, prompt, collection) if grey_fn else {
-        "status": "skipped",
-        "reason": "grey_search_skipped",
-        "rows": [],
-    }
+    grey_pack = grey_fn(cfg, prompt, collection)
     grey_status = str(grey_pack.get("status") or "skipped")
     grey_reason = str(grey_pack.get("reason") or "")
     if grey_status == "ran":
         extra = list(grey_pack.get("rows") or [])
-        remaining = max(0, int(cfg.factory_cap) - sum(
-            1 for r in rows if str(r.get("status") or "").lower() == "new"
-        ))
+        remaining = max(
+            0,
+            int(cfg.factory_cap)
+            - sum(1 for r in rows if str(r.get("status") or "").lower() == "new"),
+        )
         for row in extra:
             if remaining <= 0:
                 break

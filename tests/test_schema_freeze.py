@@ -73,6 +73,16 @@ from paperful.sr.screen import (
     append_screen_decision,
     load_screen_ledger,
 )
+from paperful.factory.schemas import (
+    CORPUS_KEYS,
+    CORPUS_SCHEMA,
+    CURSOR_KEYS,
+    CURSOR_SCHEMA,
+    OPTION_KEYS,
+    OPTION_SCHEMA,
+    SELECTION_KEYS,
+    SELECTION_SCHEMA,
+)
 from tests.conftest import make_item
 
 FIX = Path(__file__).parent / "fixtures"
@@ -443,3 +453,55 @@ def test_metrics_v1_keys_match_golden():
     assert pack["schema"] == PACK_SCHEMA
     assert ROW_KEYS <= row.keys()
     assert PACK_KEYS <= pack.keys()
+
+
+def test_factory_cursor_v1_keys_match_golden():
+    keys = json.loads(
+        (FIX / "factory_cursor_v1" / "keys.json").read_text(encoding="utf-8")
+    )
+    assert keys == sorted(CURSOR_KEYS)
+    golden = json.loads(
+        (FIX / "factory_cursor_v1" / "cursor.json").read_text(encoding="utf-8")
+    )
+    assert golden["schema"] == CURSOR_SCHEMA
+    assert CURSOR_KEYS <= golden.keys()
+    assert set(golden) == CURSOR_KEYS
+
+
+def test_factory_corpus_v1_keys_match_golden():
+    keys = json.loads(
+        (FIX / "factory_corpus_v1" / "keys.json").read_text(encoding="utf-8")
+    )
+    assert keys == sorted(CORPUS_KEYS)
+    golden = json.loads(
+        (FIX / "factory_corpus_v1" / "minimal.json").read_text(encoding="utf-8")
+    )
+    assert golden["schema"] == CORPUS_SCHEMA
+    assert CORPUS_KEYS <= golden.keys()
+    assert set(golden) == CORPUS_KEYS
+
+
+def test_factory_option_v1_keys_match_golden():
+    keys = json.loads(
+        (FIX / "factory_option_v1" / "keys.json").read_text(encoding="utf-8")
+    )
+    assert keys == sorted(OPTION_KEYS)
+    golden = json.loads(
+        (FIX / "factory_option_v1" / "minimal.json").read_text(encoding="utf-8")
+    )
+    assert golden["schema"] == OPTION_SCHEMA
+    assert OPTION_KEYS <= golden.keys()
+    assert set(golden) == OPTION_KEYS
+
+
+def test_factory_selection_v1_keys_match_golden():
+    keys = json.loads(
+        (FIX / "factory_selection_v1" / "keys.json").read_text(encoding="utf-8")
+    )
+    assert keys == sorted(SELECTION_KEYS)
+    golden = json.loads(
+        (FIX / "factory_selection_v1" / "minimal.json").read_text(encoding="utf-8")
+    )
+    assert golden["schema"] == SELECTION_SCHEMA
+    assert SELECTION_KEYS <= golden.keys()
+    assert set(golden) == SELECTION_KEYS

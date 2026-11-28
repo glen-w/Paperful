@@ -1,4 +1,4 @@
-"""Signatures: factory and factory continue."""
+"""Signatures: factory run and factory continue."""
 
 from __future__ import annotations
 
@@ -6,20 +6,20 @@ from pathlib import Path
 
 import typer
 
-from paperful.cli import factory_app, console
+from paperful.cli import console, factory_app
 from paperful.cli_bind._shared import AgentFormatOpt, ConfigOpt
 
 
-@factory_app.callback(
-    invoke_without_command=True,
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-)
+@factory_app.command("run")
 def factory(
-    ctx: typer.Context,
+    prompt_words: list[str] | None = typer.Argument(
+        None,
+        help="Working-paper prompt words. Quote phrases. Optional when --prompt is set.",
+    ),
     prompt: str | None = typer.Option(
         None,
         "--prompt",
-        help="Plain-language prompt. Extra words after factory also count.",
+        help="Plain-language prompt.",
     ),
     collection: list[str] = typer.Option(
         [],
@@ -48,14 +48,12 @@ def factory(
     fmt: str = AgentFormatOpt,
 ) -> None:
     """Draft a working paper from held passages. Not a submission."""
-    if ctx.resilient_parsing or ctx.invoked_subcommand:
-        return
     from paperful.factory_cmd import run_factory
 
-    words = []
+    words: list[str] = []
     if prompt:
         words.append(prompt)
-    words.extend(str(a) for a in (ctx.args or []) if str(a).strip())
+    words.extend(str(a) for a in (prompt_words or []) if str(a).strip())
     run_factory(
         console,
         prompt=words,

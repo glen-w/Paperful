@@ -1,0 +1,19 @@
+{
+  "schema": "paperful.factory.option.v1",
+  "option_id": 1,
+  "title": "Review of X",
+  "approach": "review",
+  "question": "What is known about X?",
+  "sections": [
+    {
+      "heading": "Background",
+      "job": "Locate the claim in held PDFs.",
+      "item_keys": ["AAAAAAAA"],
+      "locators": [{"item_key": "AAAAAAAA", "pages": "12"}],
+      "thin": false
+    }
+  ],
+  "will_not_claim": ["Nobody has studied X."],
+  "thin": false,
+  "allowed_keys": ["AAAAAAAA"]
+}

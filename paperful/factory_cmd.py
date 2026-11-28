@@ -114,9 +114,7 @@ def run_factory(
             note="fewer than two options survived the validator",
         )
         _report(cfg, factory_id, coll, cursor, result, extra={"options": 0})
-        console.print(
-            f"factory {factory_id}: needs_human (corpus card only; no draft)"
-        )
+        console.print(f"factory {factory_id}: needs_human (corpus card only; no draft)")
         raise typer.Exit(0)
 
     if "option" in gate_set and option is None:
@@ -154,7 +152,7 @@ def run_factory(
                 flags={"gates": sorted(gate_set)},
                 exit_code=0,
             )
-            cli_mod._emit_agent(payload)
+            cli_mod._emit_agent(payload, json_out=True, human=lambda: None)
         raise typer.Exit(0)
 
     pick = option
@@ -249,7 +247,11 @@ def _continue_body(
 
     try:
         cursor = load_cursor(cfg, factory_id)
-        if fingerprint and cursor.get("fingerprint") and cursor["fingerprint"] != fingerprint:
+        if (
+            fingerprint
+            and cursor.get("fingerprint")
+            and cursor["fingerprint"] != fingerprint
+        ):
             console.print("[red]stale library fingerprint; refuse continue[/]")
             raise typer.Exit(1)
         option = load_option(cfg, factory_id, option_id)
@@ -271,7 +273,9 @@ def _continue_body(
             cursor = set_stage(cfg, cursor, stage="done", status="done")
             raise typer.Exit(0)
         if retrieve is None or complete is None:
-            console.print("[red]factory writer needs retrieve and complete hooks in this build[/]")
+            console.print(
+                "[red]factory writer needs retrieve and complete hooks in this build[/]"
+            )
             # Live path: still refuse rather than invent prose without a model.
             from .llm import CompletionRequest, get_client
 
@@ -279,7 +283,9 @@ def _continue_body(
 
             def complete(prompt: str, _client=client) -> str:
                 return _client.complete(
-                    CompletionRequest(model=cfg.llm_model, prompt=prompt, json_mode=False)
+                    CompletionRequest(
+                        model=cfg.llm_model, prompt=prompt, json_mode=False
+                    )
                 )
 
             retrieve = retrieve or _live_retrieve(cfg)
@@ -294,7 +300,9 @@ def _continue_body(
             complete=complete,
             unread=unread,
         )
-        cursor = set_stage(cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)})
+        cursor = set_stage(
+            cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)}
+        )
         if cfg.factory_hygiene:
             finish_draft(
                 cfg,
@@ -335,7 +343,7 @@ def _continue_body(
                 flags={},
                 exit_code=0,
             )
-            cli_mod._emit_agent(payload)
+            cli_mod._emit_agent(payload, json_out=True, human=lambda: None)
     except FactoryOptionsError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc

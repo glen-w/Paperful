@@ -1,0 +1,15 @@
+[
+  "collection",
+  "counts",
+  "created_at",
+  "fingerprint",
+  "grey",
+  "grey_reason",
+  "held_no_file",
+  "held_pdfs",
+  "missing_pdfs",
+  "new_parents",
+  "notes",
+  "schema",
+  "year_span"
+]

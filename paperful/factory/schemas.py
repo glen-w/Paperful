@@ -28,6 +28,51 @@ CURSOR_KEYS = frozenset(
         "skipped",
     }
 )
+CORPUS_KEYS = frozenset(
+    {
+        "schema",
+        "created_at",
+        "collection",
+        "held_pdfs",
+        "held_no_file",
+        "new_parents",
+        "missing_pdfs",
+        "year_span",
+        "grey",
+        "grey_reason",
+        "fingerprint",
+        "notes",
+        "counts",
+    }
+)
+OPTION_KEYS = frozenset(
+    {
+        "schema",
+        "option_id",
+        "title",
+        "approach",
+        "question",
+        "sections",
+        "will_not_claim",
+        "thin",
+        "allowed_keys",
+    }
+)
+SELECTION_KEYS = frozenset(
+    {
+        "schema",
+        "created_at",
+        "option_id",
+        "file_hash",
+        "allowed_keys",
+        "public_metadata_dois",
+        "authorizes_prose",
+        "fingerprint",
+        "question",
+        "approach",
+        "outline_revised",
+    }
+)
 
 STAGES = (
     "preflight",

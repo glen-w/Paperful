@@ -467,7 +467,7 @@ Tightening the **query** per folder still helps once you know the topic.
 Tightening **writes** is what stops the 40-parent surprise. A later
 `snowball screen` verb is meant to stamp that routing on the queue
 (deterministic rules first, optional model second) without becoming
-systematic-review dual screening — [ROADMAP](ROADMAP.md#snowball-screen).
+systematic-review dual screening — [ROADMAP](ROADMAP.md).
 
 ## Stop rules
 
@@ -981,7 +981,7 @@ and watch/compare badges when you open Discover with `?watch_name=` or
 
 - A hosted discovery service or corpus-scale OpenAlex browser (Explore is one seed + hops, not the whole public graph)
 - A built-in scheduler or cron helper (call `watch run` yourself), or a snowball step inside `paperful all`
-- A dedicated screening TUI. Discover Keep/Skip and **Next hop** are the reviewer when a stopping rule is on. Planned `snowball screen` is collection routing on an existing queue (not Covidence / `sr screen`) — [ROADMAP](ROADMAP.md#snowball-screen)
+- A dedicated screening TUI. Discover Keep/Skip and **Next hop** are the reviewer when a stopping rule is on. Planned `snowball screen` is collection routing on an existing queue (not Covidence / `sr screen`) — [ROADMAP](ROADMAP.md)
 - Sci-Hub or Scholar as ways to discover works
 - Pulling every publication of every cited author, until an explicit capped switch exists
 

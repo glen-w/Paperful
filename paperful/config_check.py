@@ -196,8 +196,13 @@ def check_config(path: Path | None = None) -> list[str]:
         cap = factory.get("cap")
         if cap is not None:
             try:
-                if int(cap) == 0:
+                if int(cap) <= 0:
                     issues.append("[factory].cap 0 is a config error")
             except (TypeError, ValueError):
                 issues.append("[factory].cap must be a positive integer")
+        preset = str(factory.get("preset") or "").strip().lower()
+        if preset == "eoi":
+            issues.append(
+                "[factory].preset eoi is a config error (EOI is not a factory preset)"
+            )
     return issues

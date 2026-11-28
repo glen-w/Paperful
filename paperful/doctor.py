@@ -192,6 +192,12 @@ def remediation_text(
             "apt install ocrmypdf tesseract-ocr-eng). "
             "Then: paperful ocr -C … --apply"
         )
+    if check.name == "pandoc":
+        return (
+            "Install Pandoc for optional factory citeproc "
+            "(brew install pandoc / see https://pandoc.org). "
+            "Missing Pandoc skips draft.styled.md; the canonical [@key] draft still ships."
+        )
     if check.name == "vale":
         return (
             "Install Vale for optional peer-review house-style lint "

@@ -49,6 +49,7 @@ exclude_patterns = [
     "bbnj-author-lanes.md",
     "e2e-nba.md",
     "e2e-stack.md",
+    "developer-factory.md",
 ]
 
 source_suffix = {
