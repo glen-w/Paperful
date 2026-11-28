@@ -17,14 +17,23 @@ RetrieveFn = Callable[[str, list[str]], list[dict[str, Any]]]
 CompleteFn = Callable[[str], str]
 
 MARKER_RE = re.compile(
-    r"\[@(?P<key>[^,\]]+)(?:,\s*(?:p\.\s*)?(?P<loc>\d+|abstract))?\]",
+    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*-\s*\d+)?|abstract|body))?\]",
     re.I,
 )
 SENTENCE_MARKER_RE = re.compile(
-    r"\[@(?P<key>[^,\]]+)(?:,\s*(?:p\.\s*)?(?P<loc>\d+|abstract))?\]\s*[.?!]?\s*$",
+    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*-\s*\d+)?|abstract|body))?\]\s*[.?!]?\s*$",
     re.I,
 )
+LATEX_CITE_RE = re.compile(r"\\cite\{", re.I)
 DOI_RE = re.compile(r"10\.\d{4,}/[^\s]+")
+
+
+class FactoryWriteError(ValueError):
+    def __init__(self, message: str, *, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
 def split_draft_sentences(text: str) -> list[str]:
     """Split sentences without treating ``p. 12`` as a boundary."""
     protected = re.sub(r"\bp\.\s+", "p·", text or "")
@@ -85,25 +94,41 @@ def filter_sentence(
     public_dois: set[str],
     unread: set[str],
     retrieved_keys: set[str],
+    hay: str = "",
 ) -> tuple[str | None, str | None]:
     text = (sentence or "").strip()
     if not text:
         return None, None
+    if LATEX_CITE_RE.search(text):
+        return None, "latex_cite"
     match = SENTENCE_MARKER_RE.search(text)
     if not match:
         return None, "no_marker"
-    key = match.group("key").strip()
-    loc = (match.group("loc") or "abstract").strip().lower()
-    if key not in retrieved_keys:
-        return None, "marker_not_retrieved"
-    if not locator_ok(
-        key, loc, allowed=allowed, public_dois=public_dois, unread=unread
-    ):
-        if loc != "abstract" and key in unread:
-            return None, "unread_page_cite"
-        if key in public_dois:
-            return None, "public_metadata_page_cite"
-        return None, "marker_outside_allowed"
+    markers = list(MARKER_RE.finditer(text))
+    if not markers:
+        return None, "no_marker"
+    cites: list[tuple[str, str]] = []
+    for found in markers:
+        key = found.group("key").strip()
+        loc = (found.group("loc") or "abstract").strip().lower()
+        loc = loc.replace(" ", "")
+        if key not in retrieved_keys:
+            return None, "marker_not_retrieved"
+        if not locator_ok(
+            key, loc, allowed=allowed, public_dois=public_dois, unread=unread
+        ):
+            if loc not in {"abstract", "body"} and key in unread:
+                return None, "unread_page_cite"
+            if key in public_dois:
+                return None, "public_metadata_page_cite"
+            return None, "marker_outside_allowed"
+        cites.append((key, loc))
+    if hay:
+        from ..rewrite_grounding import numbers_ok
+
+        stripped = MARKER_RE.sub("", text)
+        if not numbers_ok(stripped, hay):
+            return None, "invented_number"
     return text, None
 
 
@@ -116,6 +141,7 @@ def write_draft(
     retrieve: RetrieveFn,
     complete: CompleteFn,
     unread: set[str] | None = None,
+    records: dict[str, Any] | None = None,
 ) -> WriteResult:
     dest = factory_dir(cfg, factory_id) / "paper"
     dest.mkdir(parents=True, exist_ok=True)
@@ -138,7 +164,32 @@ def write_draft(
         heading = str(section.get("heading") or "Section")
         keys = [str(k) for k in section.get("item_keys") or []]
         passages = retrieve(str(section.get("job") or heading), keys)
-        retrieved_keys = {str(p.get("item_key") or "") for p in passages if p.get("item_key")}
+        retrieved_keys = {
+            str(p.get("item_key") or "") for p in passages if p.get("item_key")
+        }
+        section_allowed = {k: set(v) for k, v in allowed.items()}
+        for passage in passages:
+            pkey = str(passage.get("item_key") or "")
+            allowed_keys = set(
+                selection.get("allowed_keys") or option.get("allowed_keys") or keys
+            )
+            if pkey not in allowed_keys:
+                continue
+            if pkey in unread_keys or pkey in public:
+                continue
+            pages = str(passage.get("pages") or "abstract").strip().lower()
+            if pkey:
+                section_allowed.setdefault(pkey, set()).add(pages)
+                if pages.startswith("p."):
+                    section_allowed[pkey].add(pages.replace("p.", "").strip())
+        hay = " ".join(
+            str(p.get("text") or "")
+            + " "
+            + str(
+                (records or {}).get(str(p.get("item_key") or ""), {}).get("year") or ""
+            )
+            for p in passages
+        )
         if not retrieved_keys:
             dropped_lines.append(f"## {heading}")
             dropped_lines.append("omitted: no retrieved passage")
@@ -152,10 +203,11 @@ def write_draft(
         for sentence in split_draft_sentences(body):
             kept, reason = filter_sentence(
                 sentence,
-                allowed=allowed,
+                allowed=section_allowed,
                 public_dois=public,
                 unread=unread_keys,
                 retrieved_keys=retrieved_keys,
+                hay=hay,
             )
             if kept is None:
                 drop_n += 1
@@ -174,13 +226,12 @@ def write_draft(
             kept_lines.append(kept)
             kept_n += 1
             section_kept = True
-            match = MARKER_RE.search(kept)
-            if match:
+            for found in MARKER_RE.finditer(kept):
                 cites.append(
                     {
-                        "item_key": match.group("key").strip(),
-                        "citekey": match.group("key").strip(),
-                        "pages": (match.group("loc") or "abstract").strip().lower(),
+                        "item_key": found.group("key").strip(),
+                        "citekey": found.group("key").strip(),
+                        "pages": (found.group("loc") or "abstract").strip().lower(),
                     }
                 )
         if not section_kept:
@@ -198,11 +249,24 @@ def write_draft(
             kept_lines.append("")
             prior.append(heading)
 
+    if kept_n == 0:
+        notes = dest / "notes.md"
+        atomic_write_text(
+            notes,
+            (notes.read_text(encoding="utf-8") if notes.is_file() else "")
+            + "empty draft: zero kept sentences\n",
+        )
+        atomic_write_text(
+            dest / "dropped.md",
+            ("\n".join(dropped_lines).rstrip() + "\n") if dropped_lines else "",
+        )
+        raise FactoryWriteError("empty draft; refuse hollow paper")
+
     not_read = sorted(public | unread_keys)
     kept_lines.append("## References")
     kept_lines.append("")
     for cite in _unique_cites(cites):
-        kept_lines.append(f"- {cite['citekey']} ({cite['item_key']}, {cite['pages']})")
+        kept_lines.append(_reference_line(cfg, cite["item_key"], records))
     if not_read:
         kept_lines.append("")
         kept_lines.append("## Not read")
@@ -234,6 +298,31 @@ def write_draft(
         dropped=drop_n,
         cites=_unique_cites(cites),
     )
+
+
+def _reference_line(cfg: Config, key: str, records: dict[str, Any] | None) -> str:
+    rec: dict[str, Any] = {}
+    if records and key in records:
+        rec = dict(records[key] or {})
+    else:
+        try:
+            from ..mirror import load_record
+
+            rec = load_record(cfg.out_dir, key) or {}
+        except Exception:
+            rec = {}
+    title = str(rec.get("title") or key)
+    year = rec.get("year") or ""
+    doi = rec.get("doi") or ""
+    creators = rec.get("creators") or []
+    author = key
+    if isinstance(creators, list) and creators:
+        first = creators[0] if isinstance(creators[0], dict) else {}
+        author = str(first.get("lastName") or first.get("name") or key)
+    elif rec.get("first_author"):
+        author = str(rec["first_author"])
+    extra = f" DOI: {doi}" if doi else ""
+    return f"- {author} ({year}). {title}.{extra} [{key}]"
 
 
 def _unique_cites(rows: list[dict[str, str]]) -> list[dict[str, str]]:

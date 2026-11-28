@@ -35,7 +35,7 @@ from .factory.options import (
 from .factory.preflight import FactoryPreflightError, preflight
 from .factory.schemas import factory_dir, parse_gates
 from .factory.strengthen import strengthen_outline
-from .factory.write import write_draft
+from .factory.write import FactoryWriteError, write_draft
 from .runreport import write_command_report
 
 
@@ -335,20 +335,29 @@ def _continue_body(
             cursor = set_stage(cfg, cursor, stage="done", status="done")
             raise typer.Exit(0)
         if retrieve is None or complete is None:
-            console.print(
-                "[red]factory writer needs retrieve and complete hooks in this build[/]"
-            )
-            # Live path: still refuse rather than invent prose without a model.
-            from .llm import CompletionRequest, get_client
+            from .llm import get_client
+            from .llm.client import ChatRequest, chat, ctx_tokens_for
+            from .peer_review_llm import strip_fences
 
             client = get_client(cfg)
 
             def complete(prompt: str, _client=client) -> str:
-                return _client.complete(
-                    CompletionRequest(
-                        model=cfg.llm_model, prompt=prompt, json_mode=False
-                    )
+                import re
+
+                request = ChatRequest(
+                    model=cfg.llm_model,
+                    messages=({"role": "user", "content": prompt},),
+                    timeout_seconds=float(cfg.llm_timeout_s or 120),
+                    temperature=0.2,
+                    json_mode=False,
+                    think=False,
+                    num_ctx=ctx_tokens_for(
+                        prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+                    ),
                 )
+                raw = chat(_client, request)
+                raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S)
+                return strip_fences(raw)
 
             retrieve = retrieve or _live_retrieve(cfg)
 
@@ -361,6 +370,7 @@ def _continue_body(
             retrieve=retrieve,
             complete=complete,
             unread=unread,
+            records=records,
         )
         cursor = set_stage(
             cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)}
@@ -412,6 +422,9 @@ def _continue_body(
     except FactoryCursorError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(1) from exc
+    except FactoryWriteError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(exc.code) from exc
 
 
 def _live_retrieve(cfg: Config) -> Any:
@@ -419,14 +432,21 @@ def _live_retrieve(cfg: Config) -> Any:
 
     def _retrieve(query: str, keys: list[str]) -> list[dict[str, Any]]:
         hits = search(cfg, query, keys=set(keys) if keys else None)
-        return [
-            {
-                "item_key": getattr(h, "item_key", ""),
-                "pages": str(getattr(h, "pages", "") or "abstract"),
-                "text": getattr(h, "text", "") or "",
-            }
-            for h in hits
-        ]
+        rows: list[dict[str, Any]] = []
+        for h in hits:
+            source = str(getattr(h, "source", "") or "")
+            pages = str(getattr(h, "pages", "") or "").strip()
+            if not pages:
+                pages = "abstract" if source == "abstract" else "body"
+            rows.append(
+                {
+                    "item_key": getattr(h, "item_key", ""),
+                    "pages": pages,
+                    "source": source,
+                    "text": getattr(h, "text", "") or "",
+                }
+            )
+        return rows
 
     return _retrieve
 

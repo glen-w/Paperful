@@ -32,17 +32,23 @@ def strengthen_outline(
     approach = option.get("approach")
     notes: list[str] = []
 
-    stuff_pack = {}
+    stuff_pack: dict[str, Any] = {}
     if stuff is not None:
         stuff_pack = stuff(cfg, str(md_path), "outline") or {}
-        for row in stuff_pack.get("rows") or []:
-            key = str(row.get("item_key") or "")
+    else:
+        try:
+            stuff_pack = _default_stuff(cfg, str(md_path), "outline", allowed)
+        except Exception:
+            stuff_pack = {}
+    for row in stuff_pack.get("rows") or []:
+        heading = str(row.get("heading") or row.get("quote") or "")
+        for hit in _stuff_hits(row):
+            key = str(hit.get("item_key") or "")
             if key and key not in allowed:
                 continue
-            quote = str(row.get("passage") or row.get("quote") or "").strip()
+            quote = str(hit.get("passage") or hit.get("quote") or "").strip()
             if not quote:
                 continue
-            heading = str(row.get("heading") or row.get("quote") or "")
             for section in option.get("sections") or []:
                 if heading and heading not in str(section.get("heading") or ""):
                     continue
@@ -50,7 +56,7 @@ def strengthen_outline(
                 locators.append(
                     {
                         "item_key": key,
-                        "pages": str(row.get("pages") or "abstract"),
+                        "pages": str(hit.get("pages") or "abstract"),
                     }
                 )
                 section["locators"] = locators
@@ -60,15 +66,26 @@ def strengthen_outline(
                 section["item_keys"] = keys
                 break
 
-    review_pack = {}
+    review_pack: dict[str, Any] = {}
     if review is not None:
         review_pack = review(cfg, str(md_path)) or {}
+    else:
+        try:
+            review_pack = _default_review(cfg, str(md_path), "")
+        except Exception:
+            review_pack = {}
     findings = list(review_pack.get("findings") or [])
     sections = list(option.get("sections") or [])
     for finding in findings:
         code = str(finding.get("code") or "")
         if code == "outline_gap":
             locators = list(finding.get("locators") or [])
+            if not locators:
+                locators = _gap_locators(
+                    cfg,
+                    str(finding.get("detail") or finding.get("quote") or ""),
+                    allowed,
+                )
             passage_keys = [
                 str(loc.get("item_key") or "")
                 for loc in locators
@@ -79,7 +96,9 @@ def strengthen_outline(
                     f"outline_gap without a passage: {finding.get('quote') or finding.get('message') or 'unnamed'}"
                 )
                 continue
-            heading = str(finding.get("heading") or finding.get("quote") or "Added section")
+            heading = str(
+                finding.get("heading") or finding.get("quote") or "Added section"
+            )
             if any(s.get("heading") == heading for s in sections):
                 continue
             sections.append(
@@ -111,8 +130,16 @@ def strengthen_outline(
     dest.mkdir(parents=True, exist_ok=True)
     atomic_write_json(dest / "options" / f"{option_id}.json", option)
     atomic_write_text(dest / "options" / f"{option_id}.md", render_option_md(option))
+    existing: dict[str, Any] = {}
+    sel_path = dest / "selection.json"
+    if sel_path.is_file():
+        existing = load_selection(sel_path)
     path = write_selection(
-        cfg, factory_id=factory_id, option=option, fingerprint=fingerprint
+        cfg,
+        factory_id=factory_id,
+        option=option,
+        fingerprint=fingerprint,
+        public_metadata_dois=list(existing.get("public_metadata_dois") or []),
     )
     selection = load_selection(path)
     selection["outline_revised"] = True
@@ -124,9 +151,77 @@ def strengthen_outline(
 
         npath = Path(notes_path) if notes_path else dest / "paper" / "notes.md"
         npath.parent.mkdir(parents=True, exist_ok=True)
-        existing = npath.read_text(encoding="utf-8") if npath.is_file() else ""
-        atomic_write_text(npath, existing + "\n".join(notes) + "\n")
+        prior_notes = npath.read_text(encoding="utf-8") if npath.is_file() else ""
+        atomic_write_text(npath, prior_notes + "\n".join(notes) + "\n")
     return option
+
+
+def _stuff_hits(row: dict[str, Any]) -> list[dict[str, Any]]:
+    hits = row.get("hits")
+    if isinstance(hits, list) and hits:
+        out: list[dict[str, Any]] = []
+        for hit in hits:
+            if isinstance(hit, dict):
+                out.append(hit)
+        return out
+    return [row]
+
+
+def _gap_locators(cfg: Config, query: str, allowed: set[str]) -> list[dict[str, str]]:
+    if not query.strip() or not allowed:
+        return []
+    from ..rag.retrieve import search
+
+    hits = search(cfg, query, keys=allowed)
+    locators: list[dict[str, str]] = []
+    for hit in hits:
+        text = str(getattr(hit, "text", "") or "")
+        key = str(getattr(hit, "item_key", "") or "")
+        if not text or key not in allowed:
+            continue
+        locators.append(
+            {
+                "item_key": key,
+                "pages": str(getattr(hit, "pages", "") or "abstract"),
+            }
+        )
+    return locators
+
+
+def _default_stuff(
+    cfg: Config, md_path: str, lane: str, allowed: set[str]
+) -> dict[str, Any]:
+    from dataclasses import asdict
+    from pathlib import Path
+
+    from ..peer_review_extract import ExtractedDoc
+    from ..stuff import collect_pack, resolve_k
+
+    text = Path(md_path).read_text(encoding="utf-8")
+    doc = ExtractedDoc(
+        text=text,
+        format="md",
+        paragraphs=[p for p in text.split("\n\n") if p.strip()],
+    )
+    rows, _skips, _ledger = collect_pack(
+        cfg, doc, lane=lane, k=resolve_k(cfg, None), keys=allowed or None
+    )
+    return {"rows": [asdict(row) for row in rows]}
+
+
+def _default_review(cfg: Config, md_path: str, collection: str) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ..peer_review import build_peer_review
+
+    return build_peer_review(
+        cfg,
+        file_path=Path(md_path),
+        collections=[collection] if collection else None,
+        lanes=("outline",),
+        use_llm=False,
+        use_ai_model=False,
+    )
 
 
 def load_selection(path: Any) -> dict[str, Any]:

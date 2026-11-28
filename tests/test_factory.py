@@ -29,7 +29,7 @@ from paperful.factory.options import propose_options, validate_option, write_sel
 from paperful.factory.preflight import FactoryPreflightError, preflight
 from paperful.factory.schemas import BANNER, CURSOR_SCHEMA, empty_cursor
 from paperful.factory.strengthen import strengthen_outline
-from paperful.factory.write import filter_sentence, write_draft
+from paperful.factory.write import FactoryWriteError, filter_sentence, write_draft
 
 FIX = Path(__file__).parent / "fixtures" / "factory_cursor_v1" / "cursor.json"
 runner = CliRunner()
@@ -557,6 +557,39 @@ def test_filter_sentence_honesty():
         retrieved_keys={"CCCCCCCC"},
     )
     assert reason == "unread_page_cite"
+    dropped, reason = filter_sentence(
+        "Smuggle [@AAAAAAAA, p. 1] and [@FAKEKEY1, p. 2].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert reason == "marker_not_retrieved"
+    kept_span, reason = filter_sentence(
+        "Span [@AAAAAAAA, pp. 1-2].",
+        allowed={"AAAAAAAA": {"1-2", "pp. 1-2", "1"}},
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert kept_span and reason is None
+    dropped, reason = filter_sentence(
+        r"LaTeX \cite{AAAAAAAA} leftover.",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert reason == "latex_cite"
+    dropped, reason = filter_sentence(
+        "There were 999 victims [@AAAAAAAA, p. 1]",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+        hay="held passage 2020",
+    )
+    assert reason == "invented_number"
 
 
 def test_write_draft_drops_unmarked(tmp_path: Path):
@@ -613,17 +646,19 @@ def test_empty_retrieve_omits_section(tmp_path: Path):
         ],
         "allowed_keys": ["AAAAAAAA"],
     }
-    result = write_draft(
-        cfg,
-        factory_id="run1",
-        option=option,
-        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
-        retrieve=lambda *_a, **_k: [],
-        complete=lambda _p: "Invented [@AAAAAAAA, abstract]",
-    )
-    draft = result.draft_path.read_text(encoding="utf-8")
-    assert "## Thin" not in draft
-    assert "no retrieved passage" in result.dropped_path.read_text(encoding="utf-8")
+    with pytest.raises(FactoryWriteError, match="empty draft"):
+        write_draft(
+            cfg,
+            factory_id="run1",
+            option=option,
+            selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+            retrieve=lambda *_a, **_k: [],
+            complete=lambda _p: "Invented [@AAAAAAAA, abstract]",
+        )
+    dropped = (
+        tmp_path / "state" / "factory" / "run1" / "paper" / "dropped.md"
+    ).read_text(encoding="utf-8")
+    assert "no retrieved passage" in dropped
 
 
 def test_stuff_similarity_without_quote_not_inserted():
