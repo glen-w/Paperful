@@ -866,8 +866,13 @@ def _graph_depth(cfg: Config, request: SnowballRequest) -> int:
 def _live_tally(console: Console) -> Tally:
     """Minute log on a captured console. A live bar when the user is at a terminal."""
     tally = Tally(lambda message: console.print(message))
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return tally
     file = getattr(console, "file", None)
-    if bool(getattr(file, "isatty", lambda: False)()):
+    live = os.environ.get("PAPERFUL_E2E") == "1" or bool(
+        getattr(file, "isatty", lambda: False)()
+    )
+    if live:
         bar = item_progress(console)
         bar.start()
         tally.bind_bar(bar, bar.add_task("snowball", total=None))

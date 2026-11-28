@@ -35,10 +35,78 @@ class FactoryWriteError(ValueError):
 
 
 def split_draft_sentences(text: str) -> list[str]:
-    """Split sentences without treating ``p. 12`` as a boundary."""
-    protected = re.sub(r"\bp\.\s+", "p·", text or "")
+    """Split sentences without treating ``p. 12`` / ``pp. 2-3`` as a boundary."""
+    blobs: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        blobs.append(match.group(0))
+        return f"\x00{len(blobs) - 1}\x00"
+
+    protected = MARKER_RE.sub(_stash, text or "")
+    protected = re.sub(r"\bpp?\.", lambda m: m.group(0).replace(".", "·"), protected)
     parts = re.split(r"(?<=[.?!])\s+", protected)
-    return [p.replace("p·", "p. ").strip() for p in parts if p.strip()]
+    out: list[str] = []
+    for part in parts:
+        restored = re.sub(r"\x00(\d+)\x00", lambda m: blobs[int(m.group(1))], part)
+        restored = restored.replace("pp·", "pp.").replace("p·", "p.")
+        restored = restored.strip()
+        if restored:
+            out.append(restored)
+    return out
+
+
+def _page_token(raw: str) -> str:
+    token = (raw or "").strip().lower().replace(" ", "")
+    return re.sub(r"^pp?\.", "", token)
+
+
+def _one_edit(left: str, right: str) -> bool:
+    if left == right:
+        return False
+    if abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right, strict=True)) == 1
+    short, long = (left, right) if len(left) < len(right) else (right, left)
+    i = j = diffs = 0
+    while i < len(short) and j < len(long):
+        if short[i] == long[j]:
+            i += 1
+            j += 1
+            continue
+        diffs += 1
+        if diffs > 1:
+            return False
+        j += 1
+    return diffs + (len(long) - j) == 1
+
+
+def resolve_citekey(key: str, retrieved_keys: set[str]) -> str | None:
+    """Exact retrieved key, or the unique retrieved key one edit away."""
+    key = (key or "").strip()
+    if not key:
+        return None
+    if key in retrieved_keys:
+        return key
+    hits = [
+        cand
+        for cand in retrieved_keys
+        if cand and (cand.lower() == key.lower() or _one_edit(key, cand))
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def rewrite_near_keys(text: str, retrieved_keys: set[str]) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        raw = match.group("key")
+        resolved = resolve_citekey(raw, retrieved_keys)
+        if not resolved or resolved == raw:
+            return match.group(0)
+        return match.group(0).replace(raw, resolved, 1)
+
+    return MARKER_RE.sub(_repl, text or "")
 
 
 @dataclass
@@ -76,15 +144,16 @@ def locator_ok(
     key = key.strip()
     loc = (loc or "abstract").strip().lower()
     if key in unread:
-        return False
+        return loc in {"abstract", "body", ""}
     if key in public_dois:
         return False
     pages = allowed.get(key)
     if not pages:
         return False
-    if loc == "abstract":
+    if loc in {"abstract", "body", ""}:
         return "abstract" in pages or loc in pages
-    return loc in pages or any(loc == p.replace("p.", "").strip() for p in pages)
+    want = _page_token(loc)
+    return any(want == _page_token(p) or loc == p.strip().lower() for p in pages)
 
 
 def filter_sentence(
@@ -96,7 +165,7 @@ def filter_sentence(
     retrieved_keys: set[str],
     hay: str = "",
 ) -> tuple[str | None, str | None]:
-    text = (sentence or "").strip()
+    text = rewrite_near_keys((sentence or "").strip(), retrieved_keys)
     if not text:
         return None, None
     if LATEX_CITE_RE.search(text):
@@ -112,8 +181,10 @@ def filter_sentence(
         key = found.group("key").strip()
         loc = (found.group("loc") or "abstract").strip().lower()
         loc = loc.replace(" ", "")
-        if key not in retrieved_keys:
+        resolved = resolve_citekey(key, retrieved_keys)
+        if not resolved:
             return None, "marker_not_retrieved"
+        key = resolved
         if not locator_ok(
             key, loc, allowed=allowed, public_dois=public_dois, unread=unread
         ):
@@ -162,7 +233,11 @@ def write_draft(
 
     for section in option.get("sections") or []:
         heading = str(section.get("heading") or "Section")
-        keys = [str(k) for k in section.get("item_keys") or []]
+        keys = [
+            str(k)
+            for k in section.get("item_keys") or []
+            if str(k) not in unread_keys and str(k) not in public
+        ]
         passages = retrieve(str(section.get("job") or heading), keys)
         retrieved_keys = {
             str(p.get("item_key") or "") for p in passages if p.get("item_key")
@@ -180,8 +255,9 @@ def write_draft(
             pages = str(passage.get("pages") or "abstract").strip().lower()
             if pkey:
                 section_allowed.setdefault(pkey, set()).add(pages)
-                if pages.startswith("p."):
-                    section_allowed[pkey].add(pages.replace("p.", "").strip())
+                token = _page_token(pages)
+                if token:
+                    section_allowed[pkey].add(token)
         hay = " ".join(
             str(p.get("text") or "")
             + " "
@@ -265,7 +341,7 @@ def write_draft(
     not_read = sorted(public | unread_keys)
     kept_lines.append("## References")
     kept_lines.append("")
-    for cite in _unique_cites(cites):
+    for cite in _unique_cites(cites, by_key=True):
         kept_lines.append(_reference_line(cfg, cite["item_key"], records))
     if not_read:
         kept_lines.append("")
@@ -325,11 +401,14 @@ def _reference_line(cfg: Config, key: str, records: dict[str, Any] | None) -> st
     return f"- {author} ({year}). {title}.{extra} [{key}]"
 
 
-def _unique_cites(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+def _unique_cites(
+    rows: list[dict[str, str]], *, by_key: bool = False
+) -> list[dict[str, str]]:
     seen: set[tuple[str, str]] = set()
     out: list[dict[str, str]] = []
     for row in rows:
-        key = (row.get("item_key") or "", row.get("pages") or "")
+        item = row.get("item_key") or ""
+        key = (item, "") if by_key else (item, row.get("pages") or "")
         if key in seen:
             continue
         seen.add(key)
@@ -351,10 +430,14 @@ def _section_prompt(
     passages: list[dict[str, Any]],
     prior: list[str],
 ) -> str:
+    keys = sorted(
+        {str(row.get("item_key") or "") for row in passages if row.get("item_key")}
+    )
     lines = [
         "Write this section from the passages only.",
         "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract].",
-        "Do not invent numbers, DOIs, or keys.",
+        "Copy KEY characters exactly. Do not invent numbers, DOIs, or keys.",
+        f"Allowed keys: {', '.join(keys)}",
         f"Heading: {heading}",
         f"Job: {section.get('job') or ''}",
     ]

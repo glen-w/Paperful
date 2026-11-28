@@ -88,15 +88,31 @@ def apply_claim_check(
     return "\n".join(kept) + ("\n" if kept else "")
 
 
+def _usable_quote(quote: str) -> bool:
+    text = (quote or "").strip()
+    if len(text) < 40 or len(text) > 280:
+        return False
+    if text.endswith("…") or text.endswith("..."):
+        return False
+    low = text.lower()
+    if "conflicts of interest" in low or "compliance with ethical" in low:
+        return False
+    if "the views expressed are those of the authors" in low:
+        return False
+    return True
+
+
 def grounded_stuff_insert(
     text: str,
     rows: list[dict[str, Any]],
     *,
     allowed_keys: set[str],
     k: int | None = None,
+    unread: set[str] | None = None,
 ) -> str:
     extras: list[str] = []
     cap = max(1, int(k or 8))
+    unread = set(unread or [])
     for row in rows:
         raw_hits = row.get("hits")
         hits: list[Any] = raw_hits if isinstance(raw_hits, list) and raw_hits else [row]
@@ -107,7 +123,9 @@ def grounded_stuff_insert(
             key = str(hit.get("item_key") or row.get("item_key") or "").strip()
             quote = str(hit.get("passage") or hit.get("quote") or heading_quote).strip()
             pages = str(hit.get("pages") or row.get("pages") or "abstract").strip()
-            if not key or key not in allowed_keys or not quote:
+            if not key or key not in allowed_keys or key in unread:
+                continue
+            if not _usable_quote(quote):
                 continue
             if quote in text:
                 continue
@@ -174,12 +192,23 @@ def finish_draft(
     dropped_path = paper / "dropped.md"
     skipped: list[str] = []
     notes: list[str] = []
+    unread: set[str] = set()
+    card = paper.parent / "corpus.json"
+    if card.is_file():
+        try:
+            import json
+
+            unread = set(
+                json.loads(card.read_text(encoding="utf-8")).get("held_no_file") or []
+            )
+        except Exception:
+            unread = set()
+    allowed = set(selection.get("allowed_keys") or option.get("allowed_keys") or [])
     ctx = {
         "option": option,
         "selection": selection,
-        "allowed_keys": set(
-            selection.get("allowed_keys") or option.get("allowed_keys") or []
-        ),
+        "allowed_keys": allowed - unread,
+        "unread": unread,
         "notes_path": notes_path,
         "dropped_path": dropped_path,
     }
@@ -240,6 +269,10 @@ def finish_draft(
             paused = True
             break
     if not paused:
+        from .schemas import BANNER
+
+        if BANNER not in text:
+            text = f"<!-- {BANNER} -->\n\n" + text.lstrip()
         atomic_write_text(source, text)
     if skipped:
         extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
@@ -292,19 +325,23 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             format="md",
             paragraphs=[p for p in text.split("\n\n") if p.strip()],
         )
-        rows, _skips, _ledger = collect_pack(
-            cfg,
-            doc,
-            lane="manuscript",
-            k=resolve_k(cfg, None),
-            keys=ctx.get("allowed_keys") or None,
-        )
+        from ..cli_runtime import _spinner
+
+        with _spinner("Stuff"):
+            rows, _skips, _ledger = collect_pack(
+                cfg,
+                doc,
+                lane="manuscript",
+                k=resolve_k(cfg, None),
+                keys=ctx.get("allowed_keys") or None,
+            )
         packed = [asdict(row) for row in rows]
         updated = grounded_stuff_insert(
             text,
             packed,
             allowed_keys=set(ctx.get("allowed_keys") or []),
             k=resolve_k(cfg, None),
+            unread=set(ctx.get("unread") or []),
         )
         return {"text": updated}
 
@@ -394,14 +431,18 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         use_for = cfg.factory_forensics != "off" and bool(sh.which("paperguard"))
         if not use_for:
             skipped.append("forensics_unavailable")
-        pack = build_peer_review(
-            cfg,
-            file_path=working,
-            lanes=(),
-            use_vale=use_vale,
-            use_ai_model=use_ai,
-            use_forensics=use_for,
-        )
+        from ..cli_runtime import _spinner
+
+        with _spinner("Peer review") as spin:
+            pack = build_peer_review(
+                cfg,
+                file_path=working,
+                lanes=(),
+                use_vale=use_vale,
+                use_ai_model=use_ai,
+                use_forensics=use_for,
+                on_status=spin,
+            )
         findings = [
             f
             for f in (pack.get("findings") or [])
@@ -527,7 +568,10 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                     frozen, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
                 ),
             )
-            raw = chat(client, request)
+            from ..cli_runtime import _spinner
+
+            with _spinner("Thinking…"):
+                raw = chat(client, request)
         except Exception as exc:
             return {"skipped": f"coherence_unavailable:{exc}"}
         if not freeze_preserved(
@@ -585,7 +629,10 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                         prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
                     ),
                 )
-                raw = chat(client, request)
+                from ..cli_runtime import _spinner
+
+                with _spinner("Thinking…"):
+                    raw = chat(client, request)
             except Exception:
                 break
             edited = thaw(raw or "", mapping)

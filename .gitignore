@@ -45,3 +45,4 @@ styles/*
 # Local measurement lists for unshipped Vale packs
 research/iddri-ocean-blogs/
 .claude/
+scripts/enccat_scihub_ezproxy_runs.py

@@ -42,11 +42,10 @@ def main(argv: list[str] | None = None) -> int:
     overlay_config(cfg, model=args.model, dest=overlay, cap=args.cap, style="apa")
     if args.mode == "seeded":
         _seed_held(cfg, source=args.seed_collection, dest=coll, limit=args.seed_limit)
+    paperful = str(Path(sys.executable).parent / "paperful")
     prompt = args.topic.replace("-", " ")
     cmd = [
-        sys.executable,
-        "-m",
-        "paperful",
+        paperful,
         "factory",
         prompt,
         "-C",
@@ -56,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         "--gates",
         "option",
     ]
+    print("e2e factory:", " ".join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=str(ROOT), check=False)  # noqa: S603
     if proc.returncode not in (0, None):
         return int(proc.returncode or 1)
@@ -64,9 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no factory cursor written", file=sys.stderr)
         return 1
     cont = [
-        sys.executable,
-        "-m",
-        "paperful",
+        paperful,
         "factory",
         "continue",
         factory_id,
@@ -77,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         "--config",
         str(overlay),
     ]
+    print("e2e factory continue:", " ".join(cont), flush=True)
     proc = subprocess.run(cont, cwd=str(ROOT), check=False)  # noqa: S603
     run_dir = factory_dir(cfg, factory_id)
     problems = verify_factory_output(run_dir)

@@ -56,7 +56,57 @@ def _section_keys(section: dict[str, Any]) -> list[str]:
             keys.append(str(loc["item_key"]).strip())
         elif isinstance(loc, str) and loc.strip():
             keys.append(loc.strip().split()[0])
-    return keys
+    return list(dict.fromkeys(keys))
+
+
+def cover_passages(
+    retrieve_fn: RetrieveFn,
+    prompt: str,
+    keys: list[str],
+    *,
+    cap: int = 24,
+    per_key: int = 2,
+) -> list[dict[str, Any]]:
+    """Round-robin hits across keys so one paper cannot fill the proposer window."""
+    pool = [k for k in keys if k]
+    if not pool:
+        return []
+    buckets: dict[str, list[dict[str, Any]]] = {k: [] for k in pool}
+    order: list[str] = []
+
+    def _take(hits: list[dict[str, Any]]) -> None:
+        for hit in hits:
+            key = str(hit.get("item_key") or "").strip()
+            if key not in buckets:
+                continue
+            if len(buckets[key]) >= per_key:
+                continue
+            buckets[key].append(hit)
+            if key not in order:
+                order.append(key)
+
+    _take(list(retrieve_fn(prompt, pool) or []))
+    for key in pool:
+        if len(order) >= cap:
+            break
+        if buckets[key]:
+            continue
+        _take(list(retrieve_fn(prompt, [key]) or []))
+    out: list[dict[str, Any]] = []
+    depth = 0
+    while len(out) < cap:
+        progressed = False
+        for key in order:
+            bucket = buckets[key]
+            if depth < len(bucket):
+                out.append(bucket[depth])
+                progressed = True
+                if len(out) >= cap:
+                    break
+        if not progressed:
+            break
+        depth += 1
+    return out
 
 
 def validate_option(
@@ -65,6 +115,8 @@ def validate_option(
     retrieved_keys: set[str],
     methods_passages: bool,
     locator_index: dict[str, set[str]] | None = None,
+    held_pdfs: set[str] | None = None,
+    unread: set[str] | None = None,
 ) -> str | None:
     """Return a drop reason, or None if the option may be shown."""
     approach = str(option.get("approach") or "review").strip().lower()
@@ -104,25 +156,41 @@ def validate_option(
                 return "section_without_passage"
         if section.get("thin") and not keys:
             return "section_without_passage"
+    unread_set = set(unread or [])
+    held = set(held_pdfs or ())
+    pool = (held & retrieved_keys) if held else (retrieved_keys - unread_set)
+    used = {k for section in sections for k in _section_keys(section)}
+    used_held = used & pool if pool else used
+    if len(pool) >= 4 and len(used_held) < min(4, len(pool)):
+        return "thin_keyset"
     return None
 
 
-def _normalize(option: dict[str, Any], index: int) -> dict[str, Any]:
+def _normalize(
+    option: dict[str, Any],
+    index: int,
+    *,
+    unread: set[str] | None = None,
+) -> dict[str, Any]:
+    unread = set(unread or [])
     sections_out = []
     allowed: list[str] = []
     for section in option.get("sections") or []:
         keys = _section_keys(section)
+        held_only = [k for k in keys if k not in unread]
+        if held_only:
+            keys = held_only
         locators = []
         for loc in section.get("locators") or []:
             if isinstance(loc, dict):
-                locators.append(
-                    {
-                        "item_key": str(loc.get("item_key") or ""),
-                        "pages": str(loc.get("pages") or loc.get("page") or "abstract"),
-                    }
-                )
+                item_key = str(loc.get("item_key") or "")
+                pages = str(loc.get("pages") or loc.get("page") or "abstract")
             else:
-                locators.append({"item_key": str(loc), "pages": "abstract"})
+                item_key = str(loc)
+                pages = "abstract"
+            if item_key in unread:
+                continue
+            locators.append({"item_key": item_key, "pages": pages})
         if not locators:
             locators = [{"item_key": k, "pages": "abstract"} for k in keys]
         allowed.extend(keys)
@@ -160,21 +228,36 @@ def default_proposer(
         from ..llm.client import ChatRequest, ctx_tokens_for
         from ..peer_review_llm import chat_with_json_retry, parse_llm_json
 
-        passages = retrieve_fn(prompt, sorted(retrieved_keys))[:24]
+        unread = set(corpus.get("held_no_file") or [])
+        held = [k for k in sorted(retrieved_keys) if k not in unread]
+        pool = held or sorted(retrieved_keys)
+        passages = cover_passages(retrieve_fn, prompt, pool)
         lines = []
         for hit in passages:
             lines.append(
                 f"- {hit.get('item_key')} {hit.get('pages') or 'abstract'}: "
                 f"{str(hit.get('text') or hit.get('passage') or '')[:400]}"
             )
+        listed = ", ".join(
+            sorted(
+                {str(h.get("item_key") or "") for h in passages if h.get("item_key")}
+            )
+        )
+        n_keys = max(
+            1,
+            len({str(h.get("item_key") or "") for h in passages if h.get("item_key")}),
+        )
+        spread = min(4, n_keys)
         user = (
             "Propose 2-4 working-paper options as JSON "
             '{"options":[{"option_id":1,"title":"...","approach":"review|argument|'
             'methods|policy","question":"...","sections":[{"heading":"...","job":"...",'
             '"item_keys":["KEY8CHR"],"locators":[{"item_key":"KEY8CHR","pages":"p. N"}]}],'
             '"will_not_claim":["..."]}]}. Use only listed keys and locators. '
+            f"Each option must use at least {spread} distinct listed keys across "
+            "3 or more sections. Do not rest a whole option on one paper. "
             "No absence claims.\n\nPrompt:\n"
-            f"{prompt}\n\nPassages:\n" + "\n".join(lines)
+            f"{prompt}\n\nListed keys: {listed}\n\nPassages:\n" + "\n".join(lines)
         )
         blob = json.dumps(corpus.get("counts") or {}, ensure_ascii=False) + user
         client = get_client(cfg)
@@ -230,16 +313,24 @@ def propose_options(
         if not isinstance(raw, dict):
             dropped.append(f"{i}:not_object")
             continue
+        unread = set(corpus.get("held_no_file") or []) | set(
+            corpus.get("public_metadata_dois") or []
+        )
+        held_pdfs = {
+            str(k).strip() for k in (corpus.get("held_pdfs") or []) if str(k).strip()
+        }
         reason = validate_option(
             raw,
             retrieved_keys=retrieved_keys,
             methods_passages=methods_passages,
             locator_index=locator_index,
+            held_pdfs=held_pdfs or None,
+            unread=unread,
         )
         if reason:
             dropped.append(f"{i}:{reason}")
             continue
-        option = _normalize(raw, i)
+        option = _normalize(raw, i, unread=unread)
         option_id = option["option_id"]
         atomic_write_json(dest / f"{option_id}.json", option)
         atomic_write_text(dest / f"{option_id}.md", render_option_md(option))

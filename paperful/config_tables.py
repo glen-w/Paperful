@@ -1117,6 +1117,8 @@ FACTORY_TOML_KEYS = frozenset(
         "style",
         "csl",
         "lanes",
+        "query_distill",
+        "query_max",
     }
 )
 
@@ -1155,6 +1157,13 @@ def _factory_cite_insert(value: Any) -> str:
     raw = str(value or "grounded").strip().lower() or "grounded"
     if raw != "grounded":
         raise ValueError("[factory].cite_insert must be grounded")
+    return raw
+
+
+def _factory_query_distill(value: Any) -> str:
+    raw = str(value or "auto").strip().lower() or "auto"
+    if raw not in ("auto", "on", "off"):
+        raise ValueError("[factory].query_distill must be auto, on, or off")
     return raw
 
 
@@ -1220,6 +1229,12 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
                 lambda v: Path(str(v)).expanduser() if str(v).strip() else None,
             ),
             ("lanes", "factory_lanes", lambda v: str(v).strip() or "full"),
+            ("query_distill", "factory_query_distill", _factory_query_distill),
+            (
+                "query_max",
+                "factory_query_max",
+                lambda v: max(1, min(8, int(v))),
+            ),
         ],
     )
 

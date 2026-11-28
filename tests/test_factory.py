@@ -29,7 +29,12 @@ from paperful.factory.options import propose_options, validate_option, write_sel
 from paperful.factory.preflight import FactoryPreflightError, preflight
 from paperful.factory.schemas import BANNER, CURSOR_SCHEMA, empty_cursor, parse_gates
 from paperful.factory.strengthen import strengthen_outline
-from paperful.factory.write import FactoryWriteError, filter_sentence, write_draft
+from paperful.factory.write import (
+    FactoryWriteError,
+    filter_sentence,
+    split_draft_sentences,
+    write_draft,
+)
 
 FIX = Path(__file__).parent / "fixtures" / "factory_cursor_v1" / "cursor.json"
 runner = CliRunner()
@@ -340,6 +345,61 @@ def test_collect_interrupt_records_cursor(tmp_path: Path):
     assert saved["status"] == "interrupted"
 
 
+def test_collect_grey_ran_merges_keys(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path, factory_cap=5))
+    result = collect(
+        cfg,
+        prompt="q",
+        collection="Demo",
+        factory_id="run-grey",
+        hooks=CollectHooks(
+            snowball=lambda *_a, **_k: {
+                "rows": [
+                    {
+                        "status": "exists",
+                        "item_key": "AAAAAAAA",
+                        "has_pdf": True,
+                        "year": 2020,
+                    }
+                ]
+            },
+            grey=lambda *_a, **_k: {
+                "status": "ran",
+                "reason": "",
+                "rows": [{"status": "new", "created_key": "GREYKEY1", "year": 2021}],
+                "keys": ["GREYKEY1", "GREYKEY2"],
+            },
+            run_pdfs=lambda *_a, **_k: {"ok": True},
+            gaps=lambda *_a, **_k: [],
+            rag_ingest=lambda *_a, **_k: None,
+        ),
+    )
+    assert "GREYKEY1" in result.new_parents
+    assert "GREYKEY2" in result.new_parents
+    assert result.grey == "ran"
+
+
+def test_cursor_corrupt_and_missing(tmp_path: Path):
+    from paperful.factory.cursor import FactoryCursorError
+
+    cfg = _cfg(tmp_path)
+    with pytest.raises(FactoryCursorError, match="missing factory_id"):
+        write_cursor(cfg, {"schema": "paperful.factory.cursor.v1"})
+    with pytest.raises(FactoryCursorError, match="no factory run"):
+        load_cursor(cfg, "missing")
+    dest = tmp_path / "state" / "factory" / "bad" / "cursor.json"
+    dest.parent.mkdir(parents=True)
+    dest.write_text("{not json", encoding="utf-8")
+    with pytest.raises(FactoryCursorError, match="corrupt"):
+        load_cursor(cfg, "bad")
+    dest.write_text("[]", encoding="utf-8")
+    with pytest.raises(FactoryCursorError, match="corrupt"):
+        load_cursor(cfg, "bad")
+    dest.write_text(json.dumps({"factory_id": "bad", "schema": "x"}), encoding="utf-8")
+    with pytest.raises(FactoryCursorError, match="missing keys"):
+        load_cursor(cfg, "bad")
+
+
 def test_option_validator_drops_free_text_and_absence(tmp_path: Path):
     retrieved = {"AAAAAAAA"}
     bad_key = {
@@ -360,6 +420,20 @@ def test_option_validator_drops_free_text_and_absence(tmp_path: Path):
     assert (
         validate_option(methods, retrieved_keys=retrieved, methods_passages=False)
         == "methods_without_passages"
+    )
+    skinny = {
+        "approach": "review",
+        "sections": [{"item_keys": ["AAAAAAAA"], "locators": []}],
+    }
+    fat = {"AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD"}
+    assert (
+        validate_option(
+            skinny,
+            retrieved_keys=fat,
+            methods_passages=False,
+            held_pdfs=fat,
+        )
+        == "thin_keyset"
     )
     assert validate_option(
         bad_key, retrieved_keys=retrieved, methods_passages=False
@@ -438,6 +512,59 @@ def test_continue_without_option_exits_2(tmp_path: Path, monkeypatch):
             fmt="text",
         )
     assert exc.value.exit_code == 2
+
+
+def test_continue_missing_factory_id(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory_continue
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    with pytest.raises(typer.Exit) as exc:
+        run_factory_continue(
+            Console(),
+            factory_id="missing-run",
+            option=1,
+            config=None,
+            fmt="text",
+        )
+    assert exc.value.exit_code == 1
+
+
+def test_run_factory_fewer_than_two_options(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+
+    def propose(_corpus):
+        return [_two_options()[0]]
+
+    with pytest.raises(typer.Exit) as exc:
+        run_factory(
+            Console(),
+            prompt=["ocean"],
+            collection=["Demo"],
+            config=None,
+            fmt="text",
+            gates="none",
+            hooks=_collect_hooks(),
+            propose=propose,
+            retrieved_keys={"AAAAAAAA"},
+            methods_passages=True,
+        )
+    assert exc.value.exit_code == 0
+    factory_id = next((tmp_path / "state" / "factory").iterdir()).name
+    cursor = load_cursor(cfg, factory_id)
+    assert cursor["status"] == "needs_human"
+    assert not (
+        tmp_path / "state" / "factory" / factory_id / "paper" / "draft.md"
+    ).is_file()
 
 
 def test_continue_refuses_stale_live_fingerprint(tmp_path: Path):
@@ -668,6 +795,41 @@ def test_filter_sentence_honesty():
         hay="held passage 2020",
     )
     assert reason == "invented_number"
+    remapped, reason = filter_sentence(
+        "A claim [@HGIS4W4Y, p. 2]",
+        allowed={"HQIS4W4Y": {"p. 2", "2"}},
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"HQIS4W4Y"},
+    )
+    assert reason is None
+    assert remapped is not None and "[@HQIS4W4Y, p. 2]" in remapped
+    dropped, reason = filter_sentence(
+        "Wrong paper [@BBBBBBBB, p. 1]",
+        allowed={"AAAAAAAA": {"1"}},
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert reason == "marker_not_retrieved"
+    abstract_ok, reason = filter_sentence(
+        "Abstract only [@NOFILE01, abstract]",
+        allowed={"NOFILE01": {"abstract"}},
+        public_dois=set(),
+        unread={"NOFILE01"},
+        retrieved_keys={"NOFILE01"},
+    )
+    assert abstract_ok and reason is None
+
+
+def test_split_draft_sentences_keeps_pp_markers():
+    parts = split_draft_sentences(
+        "Saturation [@JWMX464V, pp. 2-3]. Next sentence [@HQIS4W4Y, p. 2]."
+    )
+    assert parts == [
+        "Saturation [@JWMX464V, pp. 2-3].",
+        "Next sentence [@HQIS4W4Y, p. 2].",
+    ]
 
 
 def test_write_draft_drops_unmarked(tmp_path: Path):
@@ -707,6 +869,123 @@ def test_write_draft_drops_unmarked(tmp_path: Path):
     assert "[@AAAAAAAA, p. 1]" in draft
     assert "Unmarked hallucination" in dropped
     assert "Unmarked hallucination" not in draft
+
+
+def test_write_draft_remaps_typo_citekey(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["HQIS4W4Y"],
+                "locators": [{"item_key": "HQIS4W4Y", "pages": "p. 2"}],
+            }
+        ],
+        "allowed_keys": ["HQIS4W4Y"],
+    }
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "HQIS4W4Y", "pages": "p. 2", "text": "held passage"}]
+
+    def complete(_prompt):
+        return "Methods differ [@HGIS4W4Y, p. 2]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-typo",
+        option=option,
+        selection={"allowed_keys": ["HQIS4W4Y"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert "[@HQIS4W4Y, p. 2]" in draft
+    assert "HGIS4W4Y" not in draft
+
+
+def test_write_draft_drops_invented_doi(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+    selection = {"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []}
+
+    def retrieve(_q, _keys):
+        return [
+            {
+                "item_key": "AAAAAAAA",
+                "pages": "1",
+                "text": "held passage 10.9999 corpus",
+            }
+        ]
+
+    def complete(_prompt):
+        return (
+            "Held fact [@AAAAAAAA, p. 1]. See also 10.9999/invented [@AAAAAAAA, p. 1]."
+        )
+
+    result = write_draft(
+        cfg,
+        factory_id="run-doi",
+        option=option,
+        selection=selection,
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    dropped = result.dropped_path.read_text(encoding="utf-8")
+    assert "Held fact" in draft
+    assert "10.9999/invented" not in draft
+    assert "invented_doi" in dropped
+
+
+def test_write_draft_lists_unread(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "held passage"}]
+
+    def complete(_prompt):
+        return "Supported fact [@AAAAAAAA, p. 1]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-unread",
+        option=option,
+        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+        unread={"UNREADKY"},
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert "## Not read" in draft
+    assert "- UNREADKY" in draft
 
 
 def test_empty_retrieve_omits_section(tmp_path: Path):
@@ -749,11 +1028,42 @@ def test_stuff_similarity_without_quote_not_inserted():
     assert out == text
     out = grounded_stuff_insert(
         text,
-        [{"item_key": "AAAAAAAA", "passage": "quoted span", "pages": "2"}],
+        [
+            {
+                "item_key": "AAAAAAAA",
+                "passage": "Quoted span that is long enough to count as a usable sentence.",
+                "pages": "2",
+            }
+        ],
         allowed_keys={"AAAAAAAA"},
     )
-    assert "quoted span" in out
+    assert "Quoted span that is long enough" in out
     assert "[@AAAAAAAA, p. 2]" in out
+    dumped = grounded_stuff_insert(
+        text,
+        [
+            {
+                "item_key": "AAAAAAAA",
+                "passage": "CJ is partly funded by NIHR …",
+                "pages": "12-13",
+            }
+        ],
+        allowed_keys={"AAAAAAAA"},
+    )
+    assert dumped == text
+    unread_hit = grounded_stuff_insert(
+        text,
+        [
+            {
+                "item_key": "NOFILE01",
+                "passage": "A complete unread sentence that would otherwise look citable.",
+                "pages": "2",
+            }
+        ],
+        allowed_keys={"NOFILE01"},
+        unread={"NOFILE01"},
+    )
+    assert unread_hit == text
 
 
 def test_claim_check_moves_unsupported(tmp_path: Path):
@@ -842,6 +1152,22 @@ def test_cite_render_refuses_url_style(tmp_path: Path):
         csl="https://zotero.org/styles/apa",
     )
     assert result.skipped == "style_url_refused"
+
+
+def test_cite_render_no_style_and_bad_year(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    cfg.factory_style = ""
+    paper = tmp_path / "state" / "factory" / "run-csl" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text("Hello [@AAAAAAAA, abstract]\n", encoding="utf-8")
+    records = {
+        "AAAAAAAA": {"title": "Held", "year": "nope"},
+        "BBBBBBBB": {"title": "Uncited", "year": 2019},
+    }
+    refs = refs_from_records(records, ["AAAAAAAA"])
+    assert refs[0]["issued"] == {}
+    result = render_styled(cfg, factory_id="run-csl", records=records, style=None)
+    assert result.skipped == "no_style"
 
 
 def test_cursor_roundtrip(tmp_path: Path):
@@ -1025,6 +1351,35 @@ def test_finish_stop_after_claim_check(tmp_path: Path):
     assert "claims" in work.read_text(encoding="utf-8")
     assert "claims" not in (paper / "draft.md").read_text(encoding="utf-8")
     assert result.draft_path == work
+
+
+def test_finish_skip_until_screen(tmp_path: Path):
+    from paperful.factory.finish import finish_draft
+    from paperful.factory.schemas import BANNER
+
+    paper = tmp_path / "state" / "factory" / "run-skip" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\nKeep [@AAAAAAAA, abstract].\n",
+        encoding="utf-8",
+    )
+    cfg = _enable(_cfg(tmp_path))
+
+    def claim_check(_cfg, _working, _ctx):
+        raise AssertionError("claim_check should be skipped")
+
+    def screen(_cfg, working, _ctx):
+        return {"text": working.read_text(encoding="utf-8") + "\n<!-- screened -->\n"}
+
+    result = finish_draft(
+        cfg,
+        factory_id="run-skip",
+        option={"option_id": 1, "allowed_keys": ["AAAAAAAA"]},
+        selection={"allowed_keys": ["AAAAAAAA"]},
+        steps={"claim_check": claim_check, "screen": screen},
+        skip_until="screen",
+    )
+    assert "screened" in result.draft_path.read_text(encoding="utf-8")
 
 
 def test_default_finish_steps_run_offline(tmp_path: Path):

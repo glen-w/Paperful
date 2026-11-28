@@ -9,7 +9,7 @@ The implementation lives on the local branch `local/factory`. Do not push it as 
 ## Clock
 
 1. Preflight: `[factory]`, `[snowball]`, `[rag]`, `[llm]` already on. `-C` required (created if missing). `eoi` refused. `plots = true` and `cap = 0` are config errors.
-2. Collect: snowball from the prompt (`depth` 1, `per_hop_limit` 3, `most-cited`), SearXNG grey if configured (skip recorded), auto-create new parents up to `cap`, OA `run`, `gaps`, `rag ingest`. Corpus card at `state/factory/<id>/corpus.json`.
+2. Collect: distill the prompt into short OpenAlex queries (`[factory].query_distill`, default `auto`; artifact `queries.json`), then one snowball crawl per query with shared `cap` and `cites_query=core` (`depth` 1, `per_hop_limit` 3, `most-cited`), SearXNG grey on those queries if configured (skip recorded), auto-create new parents up to `cap`, OA `run`, `gaps`, `rag ingest`. Corpus card at `state/factory/<id>/corpus.json`.
 3. Options: three grounded framings (`review` / `argument` / `methods` / `policy`). Validator drops free-text keys, absence claims, and methods without method passages. Fewer than two survivors → `needs_human`, no draft.
 4. Default gate: stop for `paperful factory continue <id> --option N`. `--gates all` also pauses after corpus, outline revise, and claim-check. `--gates none` auto-picks the first survivor.
 5. Strengthen: stuff + outline-lane review on the plan. Question and approach stay frozen. Gaps without a passage go to `notes.md`.
@@ -22,6 +22,7 @@ The implementation lives on the local branch `local/factory`. Do not push it as 
 | File | Schema |
 | --- | --- |
 | `state/factory/<id>/cursor.json` | `paperful.factory.cursor.v1` |
+| `state/factory/<id>/queries.json` | `paperful.factory.queries.v1` |
 | `state/factory/<id>/corpus.json` | `paperful.factory.corpus.v1` |
 | `state/factory/<id>/options/<n>.json` | `paperful.factory.option.v1` |
 | `state/factory/<id>/selection.json` | `paperful.factory.selection.v1` |

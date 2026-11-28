@@ -109,6 +109,7 @@ def run_factory(
     try:
         if not skip_collect:
             cursor = set_stage(cfg, cursor, stage="collect")
+            console.print(f"factory {factory_id}: collect {coll}")
             result = collect(
                 cfg,
                 prompt=text,
@@ -123,7 +124,10 @@ def run_factory(
             cursor,
             stage="options",
             fingerprint=result.fingerprint,
-            paths={"corpus": str(factory_dir(cfg, factory_id) / "corpus.json")},
+            paths={
+                "corpus": str(factory_dir(cfg, factory_id) / "corpus.json"),
+                "queries": str(factory_dir(cfg, factory_id) / "queries.json"),
+            },
             skipped=result.grey_reason or None,
         )
         cursor["gates"] = sorted(gate_set)
@@ -153,21 +157,27 @@ def run_factory(
                 keys = indexed_keys(cfg, coll)
             except Exception:
                 keys = set()
-            if not keys:
-                keys = set(result.held) | set(result.new_parents)
-                keys |= set(result.indexed_keys or [])
+            held = set(result.held or [])
+            unread = set(result.held_no_file or [])
+            if held:
+                keys = (keys & held) or held
+            elif not keys:
+                keys = set(result.new_parents) | set(result.indexed_keys or [])
+            keys -= unread
         methods = methods_passages or bool(result.methods_passages)
         corpus = result.as_card()
-        proposed = propose_options(
-            cfg,
-            factory_id=factory_id,
-            corpus=corpus,
-            retrieved_keys=keys,
-            methods_passages=methods,
-            propose=propose,
-            retrieve_fn=retrieve or _live_retrieve(cfg),
-            prompt=text,
-        )
+        console.print(f"factory {factory_id}: options")
+        with cli_mod._spinner("Thinking…"):
+            proposed = propose_options(
+                cfg,
+                factory_id=factory_id,
+                corpus=corpus,
+                retrieved_keys=keys,
+                methods_passages=methods,
+                propose=propose,
+                retrieve_fn=retrieve or _live_retrieve(cfg),
+                prompt=text,
+            )
     except FactoryCollectInterrupt as exc:
         console.print(f"[yellow]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
@@ -383,6 +393,7 @@ def _continue_body(
         skip_strengthen = resume_after in {"outline", "claims"}
         if not skip_strengthen:
             cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
+            console.print(f"factory {factory_id}: strengthen")
             option = strengthen_outline(
                 cfg,
                 factory_id=factory_id,
@@ -422,6 +433,11 @@ def _continue_body(
             )
         else:
             cursor = set_stage(cfg, cursor, stage="write")
+            console.print(f"factory {factory_id}: write")
+            if unread is None:
+                card_path = factory_dir(cfg, factory_id) / "corpus.json"
+                if card_path.is_file():
+                    unread = set(_load_json(card_path).get("held_no_file") or [])
             written = write_draft(
                 cfg,
                 factory_id=factory_id,
@@ -442,6 +458,7 @@ def _continue_body(
                 else None
             )
             skip = "screen" if resume_after == "claims" else None
+            console.print(f"factory {factory_id}: finish")
             finished = finish_draft(
                 cfg,
                 factory_id=factory_id,
@@ -469,6 +486,7 @@ def _continue_body(
                 raise typer.Exit(0)
             del finished
         cursor = set_stage(cfg, cursor, stage="cite")
+        console.print(f"factory {factory_id}: cite")
         render_styled(
             cfg,
             factory_id=factory_id,
@@ -533,7 +551,10 @@ def _live_complete(cfg: Config) -> Any:  # pragma: no cover
                 prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
             ),
         )
-        raw = chat(_client, request)
+        from .cli_runtime import _spinner
+
+        with _spinner("Thinking…"):
+            raw = chat(_client, request)
         raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S)
         return strip_fences(raw)
 

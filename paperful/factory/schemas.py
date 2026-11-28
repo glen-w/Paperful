@@ -11,6 +11,7 @@ CURSOR_SCHEMA = "paperful.factory.cursor.v1"
 OPTION_SCHEMA = "paperful.factory.option.v1"
 SELECTION_SCHEMA = "paperful.factory.selection.v1"
 CORPUS_SCHEMA = "paperful.factory.corpus.v1"
+QUERIES_SCHEMA = "paperful.factory.queries.v1"
 
 CURSOR_KEYS = frozenset(
     {

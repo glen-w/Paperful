@@ -23,7 +23,12 @@ from paperful.factory.finish import (
     default_finish_steps,
     tell_loop_keep,
 )
-from paperful.factory.options import FactoryOptionsError, load_option, validate_option
+from paperful.factory.options import (
+    FactoryOptionsError,
+    load_option,
+    propose_options,
+    validate_option,
+)
 from paperful.factory.preflight import FactoryPreflightError, preflight
 from paperful.factory.schemas import factory_search_window, parse_gates
 from tests.test_factory import _cfg, _enable
@@ -117,6 +122,52 @@ def test_validate_option_drop_reasons():
         )
         == "section_without_passage"
     )
+
+
+def test_cover_passages_round_robins_keys():
+    from paperful.factory.options import cover_passages
+
+    def retrieve(_q, keys):
+        rows = []
+        for key in keys:
+            rows.extend(
+                [
+                    {"item_key": key, "pages": "p. 1", "text": f"{key}-a"},
+                    {"item_key": key, "pages": "p. 2", "text": f"{key}-b"},
+                    {"item_key": key, "pages": "p. 3", "text": f"{key}-c"},
+                ]
+            )
+        return rows
+
+    hits = cover_passages(
+        retrieve, "q", ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"], cap=6, per_key=2
+    )
+    keys = [h["item_key"] for h in hits]
+    assert keys.count("AAAAAAAA") == 2
+    assert set(keys) == {"AAAAAAAA", "BBBBBBBB", "CCCCCCCC"}
+
+
+def test_propose_options_coerces_unread_page_locators(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    result = propose_options(
+        cfg,
+        factory_id="run-unread-loc",
+        corpus={"held_no_file": ["NOFILE01"], "held_pdfs": ["AAAAAAAA"]},
+        retrieved_keys={"AAAAAAAA", "NOFILE01"},
+        propose=lambda _c: [
+            {
+                "approach": "review",
+                "sections": [
+                    {
+                        "item_keys": ["NOFILE01"],
+                        "locators": [{"item_key": "NOFILE01", "pages": "p. 9"}],
+                    }
+                ],
+            }
+        ],
+    )
+    assert result.survivors
+    assert result.survivors[0]["sections"][0]["locators"][0]["pages"] == "abstract"
 
 
 def test_load_option_missing(tmp_path: Path):

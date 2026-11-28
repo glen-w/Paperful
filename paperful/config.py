@@ -454,6 +454,8 @@ class Config:
     factory_style: str = ""
     factory_csl: Path | None = None
     factory_lanes: str = "full"
+    factory_query_distill: str = "auto"  # auto | on | off
+    factory_query_max: int = 6
     searxng_base_url: str = ""
     # `paperful search` / Discover Web. CLI --max / --probe override when set.
     search_max: int = 20

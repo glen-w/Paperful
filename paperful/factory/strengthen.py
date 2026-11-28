@@ -216,16 +216,19 @@ def _default_review(  # pragma: no cover
 ) -> dict[str, Any]:
     from pathlib import Path
 
+    from ..cli_runtime import _spinner
     from ..peer_review import build_peer_review
 
-    return build_peer_review(
-        cfg,
-        file_path=Path(md_path),
-        collections=[collection] if collection else None,
-        lanes=("outline",),
-        use_llm=False,
-        use_ai_model=False,
-    )
+    with _spinner("Peer review") as spin:
+        return build_peer_review(
+            cfg,
+            file_path=Path(md_path),
+            collections=[collection] if collection else None,
+            lanes=("outline",),
+            use_llm=False,
+            use_ai_model=False,
+            on_status=spin,
+        )
 
 
 def load_selection(path: Any) -> dict[str, Any]:
