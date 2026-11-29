@@ -492,6 +492,13 @@ concurrency = 2
 # max_units = 200
 # lane = "manuscript"      # manuscript | outline
 
+# Per-cite support vs the cited work's held pages (or ingested abstract stub).
+# TRACE numbers/units always run. Optional NLI is not a better grep of the PDF:
+# it scores paraphrase of a held abstract, same-nouns-opposite-verb, and
+# unrelated topic words. Never fetches Crossref/OpenAlex abstracts.
+# [cite_support]
+# nli = false              # even if paperful[cite-nli] is installed
+
 # [snowball]
 # enabled = false
 # max_candidates = 200     # all keeps every new+exists row

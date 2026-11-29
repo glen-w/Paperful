@@ -12,7 +12,15 @@ from ..config import Config
 from ..fsio import atomic_write_json
 from ..mirror import pdf_for_key
 from .queries import QueryPack, distill_queries
-from .schemas import CORPUS_SCHEMA, factory_dir, factory_search_window, utc_now
+from .schemas import (
+    CORPUS_SCHEMA,
+    admit_canonical,
+    factory_dir,
+    factory_search_window,
+    parse_admit,
+    sources_for_admit,
+    utc_now,
+)
 
 
 def _factory_console():
@@ -74,6 +82,9 @@ class CollectResult:
     year_max: int | None = None
     grey: str = "skipped"
     grey_reason: str = ""
+    admit: str = "oa"
+    fetch_sources: list[str] = field(default_factory=list)
+    held_by_label: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     fingerprint: str = ""
     indexed_keys: list[str] = field(default_factory=list)
@@ -95,6 +106,8 @@ class CollectResult:
             "year_span": [self.year_min, self.year_max],
             "grey": self.grey,
             "grey_reason": self.grey_reason,
+            "admit": self.admit,
+            "fetch_sources": list(self.fetch_sources),
             "fingerprint": self.fingerprint,
             "notes": list(self.notes),
             "counts": {
@@ -102,6 +115,7 @@ class CollectResult:
                 "held_no_file": len(self.held_no_file),
                 "new_parents": len(self.new_parents),
                 "missing_pdfs": len(self.missing_pdfs),
+                "held_by_label": dict(self.held_by_label),
             },
             "indexed_keys": list(self.indexed_keys),
             "methods_passages": self.methods_passages,
@@ -126,9 +140,72 @@ def result_from_card(card: dict[str, Any]) -> CollectResult:
         year_max=int(year_max) if year_max is not None else None,
         grey=str(card.get("grey") or "skipped"),
         grey_reason=str(card.get("grey_reason") or ""),
+        admit=str(card.get("admit") or "oa"),
+        fetch_sources=list(card.get("fetch_sources") or []),
+        held_by_label=dict((card.get("counts") or {}).get("held_by_label") or {}),
         notes=list(card.get("notes") or []),
         fingerprint=str(card.get("fingerprint") or ""),
     )
+
+
+def _held_by_label(cfg: Config, keys: list[str]) -> dict[str, int]:
+    from ..fetch_wins import load_wins, wins_path
+    from ..provenance import provenance_label
+
+    wanted = {str(k) for k in keys if k}
+    if not wanted:
+        return {}
+    counts: dict[str, int] = {}
+    seen: set[str] = set()
+    for row in load_wins(wins_path(cfg)):
+        key = str(row.get("item_key") or "")
+        if key not in wanted or key in seen:
+            continue
+        seen.add(key)
+        label = provenance_label(
+            str(row.get("source") or ""),
+            playbook=str(row.get("playbook") or "") or None,
+        )
+        family = label.split(":", 1)[0] if ":" in label else (label or "web")
+        counts[family] = counts.get(family, 0) + 1
+    return counts
+
+
+def _admit_fetch_meta(cfg: Config) -> tuple[str, list[str], list[str]]:
+    """Canonical admit string, intended fetch list, extra notes."""
+    from ..cli_runtime import _source_list
+    from ..routing import with_author_site_lane, with_serpapi_lane
+
+    admit_set = parse_admit(cfg.factory_admit)
+    label = admit_canonical(admit_set)
+    names, enable_scihub = sources_for_admit(admit_set)
+    listed = _source_list(cfg, ",".join(names), enable_scihub)
+    listed = with_author_site_lane(cfg, with_serpapi_lane(cfg, listed))
+    notes: list[str] = []
+    if "campus" in admit_set and not (cfg.ezproxy_base or "").strip():
+        notes.append("ezproxy_skipped")
+    if "author_site" in admit_set:
+        from ..twenty import author_site_lane_wanted
+
+        if not author_site_lane_wanted(cfg):
+            notes.append("author_site_unconfigured")
+    if "scholar" in admit_set and "scholar" not in listed:
+        notes.append("scholar_unconfigured")
+    if "scihub" in admit_set and "scihub" not in listed:
+        notes.append("scihub_unconfigured")
+    return label, listed, notes
+
+
+def _refuse_bare_eoi(cfg: Config) -> None:
+    preset = (cfg.factory_preset or "oa").strip().lower()
+    if preset != "eoi":
+        return
+    admit_set = parse_admit(cfg.factory_admit)
+    if "campus" not in admit_set:
+        raise FactoryCollectError(
+            "[factory].preset eoi needs campus admit (admit campus or all) "
+            "and is refused unattended without it"
+        )
 
 
 def _scope_keys(backend: Any, collection: str) -> set[str]:
@@ -208,6 +285,58 @@ def _merge_candidate_rows(
     return merged
 
 
+def _newest_snowball_run_dir(cfg: Config) -> Path | None:
+    root = cfg.state_dir / "snowball"
+    if not root.is_dir():
+        return None
+    best: Path | None = None
+    best_mtime = -1.0
+    for child in root.iterdir():
+        if not child.is_dir():
+            continue
+        cand = child / "candidates.jsonl"
+        if not cand.is_file():
+            continue
+        mtime = cand.stat().st_mtime
+        if mtime > best_mtime:
+            best_mtime = mtime
+            best = child
+    return best
+
+
+def _merge_scope_into_held(
+    cfg: Config,
+    backend: Any,
+    collection: str,
+    held: list[str],
+    held_no_file: list[str],
+    years: list[int],
+) -> tuple[list[str], list[str], list[int]]:
+    if held or held_no_file or backend is None:
+        return held, held_no_file, years
+    from ..scope import load_scope
+
+    try:
+        scoped = load_scope(backend, collections=[collection])
+    except Exception:
+        return held, held_no_file, years
+    for item in scoped.items:
+        key = str(getattr(item, "key", "") or "")
+        if not key:
+            continue
+        y = getattr(item, "year", None)
+        if y is not None:
+            try:
+                years.append(int(y))
+            except (TypeError, ValueError):
+                pass
+        if _item_has_pdf(cfg, backend, key, {}):
+            held.append(key)
+        else:
+            held_no_file.append(key)
+    return held, held_no_file, years
+
+
 def _load_candidates(run_dir: Any) -> list[dict[str, Any]]:
     path = Path(run_dir) / "candidates.jsonl" if run_dir else None
     if not path or not path.is_file():
@@ -234,7 +363,7 @@ def _count_new_parents(rows: list[dict[str, Any]]) -> int:
 def _run_multi_snowball(
     cfg: Config, pack: QueryPack, collection: str
 ) -> dict[str, Any]:
-    from ..snowball.command import SnowballRequest, run_search
+    from ..snowball.command import SnowballRequest, SnowballError, run_search
 
     queries = [q for q in (pack.queries or []) if str(q).strip()]
     if not queries:
@@ -267,8 +396,14 @@ def _run_multi_snowball(
             dedupe_after="off",
             cites_query=core,
         )
-        result = run_search(cfg, query, request, console=console)
-        run_dir = getattr(result, "run_dir", None)
+        try:
+            result = run_search(cfg, query, request, console=console)
+        except SnowballError as exc:
+            console.print(f"[yellow]{exc}[/]")
+            result = None
+        run_dir = getattr(result, "run_dir", None) if result is not None else None
+        if not run_dir:
+            run_dir = _newest_snowball_run_dir(cfg)
         if run_dir:
             run_dirs.append(str(run_dir))
         rows = _load_candidates(run_dir)
@@ -352,7 +487,7 @@ def _default_grey(
 
 def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:  # pragma: no cover
     from ..catalogue import items_without_stored_pdf
-    from ..cli_runtime import _flush, _source_list
+    from ..cli_runtime import _flush
     from ..pipeline import Pipeline
     from ..routing import with_camofox_lane, with_recover_lane
     from ..scope import load_scope
@@ -364,7 +499,7 @@ def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]: 
     lacking = items_without_stored_pdf(scoped)
     manifest = Manifest(cfg.manifest_path)
     todo = [it for it in lacking if manifest.should_process(it.key, False)]
-    sources = _source_list(cfg, None, False, preset="oa")
+    _admit, sources, _notes = _admit_fetch_meta(cfg)
     sources = with_recover_lane(cfg, sources, during_run=False)
     sources = with_camofox_lane(cfg, sources, during_run=False)
     from .. import cli_runtime as cli_mod
@@ -495,6 +630,108 @@ def _needs_library(hooks: CollectHooks, backend: Any) -> bool:
     )
 
 
+def collect_library(
+    cfg: Config,
+    *,
+    prompt: str,
+    collection: str,
+    factory_id: str,
+    backend: Any = None,
+    hooks: CollectHooks | None = None,
+) -> CollectResult:
+    """Build a corpus card from items already in the collection (no crawl or PDF fetch)."""
+    hooks = hooks or CollectHooks()
+    notes: list[str] = ["library_only"]
+    _refuse_bare_eoi(cfg)
+    if _needs_library(hooks, backend):
+        from ..catalogue import open_library
+        from ..cli_runtime import _spinner
+        from ..library import mirrored
+
+        with _spinner("Connecting to library scope…"):
+            backend = mirrored(cfg, open_library(cfg))
+
+    log = _factory_console()
+    dest = factory_dir(cfg, factory_id)
+    dest.mkdir(parents=True, exist_ok=True)
+    queries_path = dest / "queries.json"
+    if not queries_path.is_file():
+        query_pack = distill_queries(cfg, prompt)
+        atomic_write_json(queries_path, query_pack.as_dict())
+        log.print(
+            f"factory {factory_id}: queries · core={query_pack.core!r} · "
+            f"{len(query_pack.queries)} terms ({query_pack.mode})"
+        )
+
+    from ..scope import load_scope
+
+    held: list[str] = []
+    held_no_file: list[str] = []
+    years: list[int] = []
+    for item in load_scope(backend, collections=[collection]).items:
+        key = str(item.key)
+        year = getattr(item, "year", None)
+        if year is not None:
+            try:
+                years.append(int(year))
+            except (TypeError, ValueError):
+                pass
+        if _item_has_pdf(cfg, backend, key, {}):
+            held.append(key)
+        else:
+            held_no_file.append(key)
+
+    log.print(
+        f"factory {factory_id}: library corpus · {len(held)} with PDF · "
+        f"{len(held_no_file)} metadata-only"
+    )
+    if not held and not held_no_file:
+        raise FactoryCollectError(
+            f"collection {collection!r} is empty; library-only collect refused"
+        )
+
+    if hooks.gaps is not None:
+        missing = list(hooks.gaps(cfg, collection) or [])
+    else:
+        missing = list(_default_gaps(cfg, collection, backend) or [])
+
+    log.print(f"factory {factory_id}: rag ingest")
+    ingest_fn = hooks.rag_ingest or _default_ingest
+    ingest_fn(cfg, collection)
+
+    keys = sorted(set(held) | set(held_no_file))
+    fingerprint = _fingerprint(keys)
+    admit_label, fetch_sources, admit_notes = _admit_fetch_meta(cfg)
+    notes.extend(admit_notes)
+    result = CollectResult(
+        collection=collection,
+        held=sorted(dict.fromkeys(held)),
+        held_no_file=sorted(dict.fromkeys(held_no_file)),
+        new_parents=[],
+        missing_pdfs=missing,
+        year_min=min(years) if years else None,
+        year_max=max(years) if years else None,
+        grey="skipped",
+        grey_reason="library_only",
+        admit=admit_label,
+        fetch_sources=fetch_sources,
+        held_by_label=_held_by_label(cfg, keys),
+        notes=notes,
+        fingerprint=fingerprint,
+    )
+    from .enrich import enrich_corpus, live_collection_fingerprint
+
+    enrich_corpus(cfg, prompt=prompt, collection=collection, result=result)
+    try:
+        live = live_collection_fingerprint(cfg, collection)
+        if result.indexed_keys:
+            result.fingerprint = live
+    except Exception as exc:
+        result.notes.append(f"fingerprint_live_skipped:{exc}")
+    atomic_write_json(dest / "corpus.json", result.as_card())
+    return result
+
+
 def collect(
     cfg: Config,
     *,
@@ -506,10 +743,7 @@ def collect(
 ) -> CollectResult:
     hooks = hooks or CollectHooks()
     notes: list[str] = []
-    if (cfg.factory_preset or "oa").strip().lower() == "eoi":
-        raise FactoryCollectError(
-            "[factory].preset eoi needs a campus login and is refused unattended"
-        )
+    _refuse_bare_eoi(cfg)
     if _needs_library(hooks, backend):
         from ..catalogue import open_library
         from ..cli_runtime import _spinner
@@ -592,6 +826,10 @@ def collect(
     held, held_no_file, new_parents, years = _split_rows(
         cfg, rows, cap=int(cfg.factory_cap), backend=backend
     )
+    if before_keys:
+        held, held_no_file, years = _merge_scope_into_held(
+            cfg, backend, collection, held, held_no_file, years
+        )
     after_keys = _scope_keys(backend, collection)
     for key in sorted(after_keys - before_keys):
         if key not in new_parents and len(new_parents) < int(cfg.factory_cap):
@@ -640,6 +878,8 @@ def collect(
 
     keys = sorted(set(held) | set(held_no_file) | set(new_parents))
     fingerprint = _fingerprint(keys)
+    admit_label, fetch_sources, admit_notes = _admit_fetch_meta(cfg)
+    notes.extend(admit_notes)
     result = CollectResult(
         collection=collection,
         held=held,
@@ -650,6 +890,9 @@ def collect(
         year_max=max(years) if years else None,
         grey=grey_status,
         grey_reason=grey_reason,
+        admit=admit_label,
+        fetch_sources=fetch_sources,
+        held_by_label=_held_by_label(cfg, keys),
         notes=notes,
         fingerprint=fingerprint,
     )

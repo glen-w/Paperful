@@ -8,7 +8,7 @@ server at ``[camofox].base_url``. Runs after vault Playwright lanes and before
 from __future__ import annotations
 
 from ..browser_agent import recover_start_url
-from ..camofox_recover import run_camofox_recover
+from ..camofox_recover import juggler_mismatch_note, run_camofox_recover
 from ..zot import Item
 from .base import Candidate, Context, Outcome
 
@@ -39,5 +39,7 @@ def find(item: Item, ctx: Context) -> Candidate:
         )
     note = result.note or "not found"
     if note in {"camofox server unreachable", "camofox.base_url empty"}:
+        return Candidate.miss(NAME, Outcome.SKIPPED, note)
+    if juggler_mismatch_note(note) or note.startswith("Camoufox Juggler"):
         return Candidate.miss(NAME, Outcome.SKIPPED, note)
     return Candidate.miss(NAME, Outcome.NOT_FOUND, note)

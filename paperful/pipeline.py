@@ -101,6 +101,20 @@ _LANDING_CAP = 6
 _VAULT_SSO_MISS_THRESHOLD = 2
 # Transport blips to one host before treating it as dead for the rest of the run.
 _TRANSPORT_DEAD_THRESHOLD = 3
+# HTTP OA indexes. Publisher "pdf" URLs from these are often HTML/403;
+# do not send them through the campus vault unless EZProxy is on this run.
+_OA_HTTP_SOURCES = frozenset(
+    {
+        "unpaywall",
+        "openalex",
+        "arxiv",
+        "biorxiv",
+        "europepmc",
+        "semanticscholar",
+        "core",
+        "openaire",
+    }
+)
 
 
 def urls_to_fetch(urls: list[str]) -> list[str]:
@@ -934,11 +948,17 @@ class Pipeline:
                 return self._browser_pdf(item, cand, url, attempts, force=soft)
             return None
 
+    def _campus_wrap_enabled(self) -> bool:
+        """EZProxy wrap only when that lane is on this run, not merely configured."""
+        return "ezproxy" in self.sources and bool(self.cfg.ezproxy_base)
+
     def _browser_first(self, url: str, source: str) -> bool:
         if self.browser is None or not self.browser.available():
             return False
         if source == "ezproxy":
             return True
+        if source in _OA_HTTP_SOURCES and not self._campus_wrap_enabled():
+            return False
         return is_publisher_url(url)
 
     def _browser_pdf(
@@ -952,10 +972,16 @@ class Pipeline:
     ) -> Download | None:
         if self.browser is None or not self.browser.available():
             return None
+        campus = self._campus_wrap_enabled()
+        publisher = is_publisher_url(url)
+        if cand.source in _OA_HTTP_SOURCES and publisher and not campus:
+            # OA metadata said PDF; HTTP already failed. The campus vault
+            # without an EZProxy lane bounces these to SSO (not OA).
+            return None
         if (
             not force
             and cand.source not in {"ezproxy", "scholar"}
-            and not is_publisher_url(url)
+            and not publisher
         ):
             return None
         if self._host_is_dead(url):
@@ -967,19 +993,19 @@ class Pipeline:
             return None
         targets = [url]
         can_wrap = (
-            bool(self.cfg.ezproxy_base)
-            and is_publisher_url(url)
+            campus
+            and publisher
             and "idm.oclc.org" not in urlparse(url).netloc
         )
         if can_wrap and self._ezproxy_down:
-            attempts.append(f"{cand.source}:skipped(session expired)")
+            attempts.append(f"{cand.source}:skipped(ezproxy wrap, session expired)")
             self._log_item(
                 item,
-                f"{escape(cand.source)}: [dim]skipped[/] (session expired)",
+                f"{escape(cand.source)}: [dim]skipped[/] "
+                "(ezproxy wrap, session expired)",
             )
-            # Campus is down; raw publisher pages usually bounce to the same SSO.
-            return None
-        elif can_wrap:
+            can_wrap = False
+        if can_wrap:
             wrapped = proxify(url, self.cfg.ezproxy_base)
             if wrapped != url:
                 targets = [wrapped, url]

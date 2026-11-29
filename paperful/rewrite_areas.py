@@ -52,6 +52,11 @@ COMMENT_ONLY_CODES = frozenset(
         "cited_retracted",
         "cited_withdrawn",
         "cited_expression_of_concern",
+        "cited_preprint_has_vor",
+        "cite_source_unsupported",
+        "cite_source_contradicted",
+        "cite_numeric_mismatch",
+        "cite_source_unrelated",
     }
 )
 STYLE_COMMENT_CODES = frozenset(

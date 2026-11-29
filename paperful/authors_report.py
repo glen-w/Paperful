@@ -9,6 +9,7 @@ field author pack under ``state/author-packs/``.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,9 +26,11 @@ from .snowball.authors import (
     pack_slug,
     write_pack,
 )
+from .snowball.openalex import normalize_orcid
 from .zot import Item
 
 SCHEMA = "paperful.authors_report.v1"
+_ORCID_RE = re.compile(r"\d{4}-\d{4}-\d{4}-\d{3}[0-9Xx]")
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,7 @@ class FreqRow:
     key: str  # fingerprint for people; casefold name for orgs
     count: int
     kind: str  # author | org
+    orcid: str = ""
 
 
 @dataclass
@@ -57,18 +61,51 @@ def _prefer_display(surname: str, first_author: str | None) -> str:
     return display
 
 
+def orcids_from_extra(extra: str) -> list[str]:
+    """ORCID iDs from a Zotero Extra blob. Empty when none or more than one would be ambiguous later."""
+    seen: list[str] = []
+    for match in _ORCID_RE.findall(extra or ""):
+        cleaned = normalize_orcid(match)
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return seen
+
+
+def _item_people(item: Item, *, corporate_fold: set[str]) -> list[tuple[str, str]]:
+    """``(fingerprint, display)`` for person creators on one item."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    surnames = [s for s in (item.creator_surnames or []) if s]
+    if not surnames and item.first_author:
+        surnames = [item.first_author.strip()]
+    for i, raw in enumerate(surnames):
+        display = raw.strip()
+        if not display:
+            continue
+        if display.casefold() in corporate_fold:
+            continue
+        if i == 0:
+            display = _prefer_display(display, item.first_author)
+        fp = name_fingerprint(display)
+        if not fp or fp in seen:
+            continue
+        seen.add(fp)
+        out.append((fp, display))
+    return out
+
+
 def harvest(items: list[Item], *, min_count: int = 2) -> AuthorsReport:
     """Count each person/org once per item. Filter by ``min_count``."""
     if min_count < 1:
         raise ValueError("min_count must be at least 1")
     author_counts: dict[str, int] = {}
     author_names: dict[str, str] = {}
+    author_orcid: dict[str, str] = {}
     org_counts: dict[str, int] = {}
     org_names: dict[str, str] = {}
     for item in items:
         corporate = {c.strip() for c in (item.corporate_creators or []) if c.strip()}
         corporate_fold = {c.casefold() for c in corporate}
-        seen_authors: set[str] = set()
         seen_orgs: set[str] = set()
         for org in corporate:
             key = org.casefold()
@@ -78,27 +115,30 @@ def harvest(items: list[Item], *, min_count: int = 2) -> AuthorsReport:
             org_counts[key] = org_counts.get(key, 0) + 1
             if key not in org_names or len(org) > len(org_names[key]):
                 org_names[key] = org
-        surnames = [s for s in (item.creator_surnames or []) if s]
-        if not surnames and item.first_author:
-            surnames = [item.first_author.strip()]
-        for i, raw in enumerate(surnames):
-            display = raw.strip()
-            if not display:
-                continue
-            if display.casefold() in corporate_fold:
-                continue
-            if i == 0:
-                display = _prefer_display(display, item.first_author)
-            fp = name_fingerprint(display)
-            if not fp or fp in seen_authors:
-                continue
-            seen_authors.add(fp)
+        people = _item_people(item, corporate_fold=corporate_fold)
+        ids = orcids_from_extra(item.extra or "")
+        target_fp = ""
+        if len(ids) == 1 and people:
+            first_fp = name_fingerprint(item.first_author or "") if item.first_author else ""
+            if len(people) == 1:
+                target_fp = people[0][0]
+            elif first_fp and any(fp == first_fp for fp, _ in people):
+                target_fp = first_fp
+        for fp, display in people:
             author_counts[fp] = author_counts.get(fp, 0) + 1
             prev = author_names.get(fp, "")
             if len(display) > len(prev):
                 author_names[fp] = display
+            if target_fp == fp and ids and not author_orcid.get(fp):
+                author_orcid[fp] = ids[0]
     authors = [
-        FreqRow(name=author_names[fp], key=fp, count=count, kind="author")
+        FreqRow(
+            name=author_names[fp],
+            key=fp,
+            count=count,
+            kind="author",
+            orcid=author_orcid.get(fp, ""),
+        )
         for fp, count in author_counts.items()
         if count >= min_count
     ]
@@ -133,7 +173,12 @@ def write_report(
         "items": n_items,
         "written_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "authors": [
-            {"name": row.name, "fingerprint": row.key, "frequency": row.count}
+            {
+                "name": row.name,
+                "fingerprint": row.key,
+                "frequency": row.count,
+                **({"orcid": row.orcid} if row.orcid else {}),
+            }
             for row in report.authors
         ],
         "orgs": [
@@ -181,10 +226,13 @@ def seed_proposed_pack(
                 existing.name = row.name
             if not existing.fingerprint:
                 existing.fingerprint = fp
+            if row.orcid and not existing.orcid:
+                existing.orcid = row.orcid
             continue
         author = PackAuthor(
             name=row.name,
             fingerprint=fp,
+            orcid=row.orcid,
             frequency=row.count,
             source="corpus",
         )

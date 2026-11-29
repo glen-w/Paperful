@@ -45,6 +45,12 @@ class IndexMismatch(Exception):
     """The index on disk was built with different embedding settings."""
 
 
+def missing_lance_fragment(exc: BaseException) -> bool:
+    """True when Lance still names a data file that compaction already removed."""
+    msg = str(exc)
+    return "Not found" in msg and ".lance" in msg
+
+
 def index_dir(cfg: Config) -> Path:
     return cfg.rag_dir / embed_fingerprint(cfg.rag_embed_provider, cfg.rag_embed_model)
 
@@ -163,6 +169,15 @@ class Index:
     def count(self) -> int:
         return int(self._table.count_rows())
 
+    def _reopen_table(self) -> None:
+        lancedb = _lancedb()
+        db = lancedb.connect(str(self.path / "lancedb"))
+        if TABLE not in db.list_tables().tables:
+            raise IndexMissing(
+                f"no index for {self.meta.get('model')!r}; run `paperful rag ingest`"
+            )
+        self._table = db.open_table(TABLE)
+
     def search(
         self,
         vector: list[float],
@@ -177,39 +192,58 @@ class Index:
 
         ``hybrid`` blends vector and full-text ranks; it needs the full-text
         index that ``finish`` builds and quietly degrades to vector-only without it.
+        A compacting ingest can drop a fragment the open handle still names;
+        reopen once and retry.
         """
         if keys is not None and not keys:
             return []
         where = _key_filter(keys) if keys is not None else None
-        if hybrid and text.strip():
-            try:
-                query = (
-                    self._table.search(query_type="hybrid").vector(vector).text(text)
+
+        def vector_hits() -> list[dict[str, Any]]:
+            query = self._table.search(vector)
+            if where:
+                query = query.where(where)
+            rows = query.limit(k).to_list()
+            return [
+                _hit(
+                    row,
+                    1.0 - float(row.get("_distance") or 0.0) / 2.0,
+                    include_vector=include_vector,
                 )
-                if where:
-                    query = query.where(where)
-                rows = query.limit(k).to_list()
-                return [
-                    _hit(
-                        row, row.get("_relevance_score"), include_vector=include_vector
+                for row in rows
+            ]
+
+        def once() -> list[dict[str, Any]]:
+            if hybrid and text.strip():
+                try:
+                    query = (
+                        self._table.search(query_type="hybrid")
+                        .vector(vector)
+                        .text(text)
                     )
-                    for row in rows
-                ]
-            except Exception:  # noqa: S110 -- best-effort cleanup; intentionally ignored
-                pass
-        query = self._table.search(vector)
-        if where:
-            query = query.where(where)
-        rows = query.limit(k).to_list()
-        # Unit vectors: squared L2 distance d gives cosine similarity 1 - d / 2.
-        return [
-            _hit(
-                row,
-                1.0 - float(row.get("_distance") or 0.0) / 2.0,
-                include_vector=include_vector,
-            )
-            for row in rows
-        ]
+                    if where:
+                        query = query.where(where)
+                    rows = query.limit(k).to_list()
+                    return [
+                        _hit(
+                            row,
+                            row.get("_relevance_score"),
+                            include_vector=include_vector,
+                        )
+                        for row in rows
+                    ]
+                except Exception as exc:
+                    if missing_lance_fragment(exc):
+                        raise
+            return vector_hits()
+
+        try:
+            return once()
+        except Exception as exc:
+            if not missing_lance_fragment(exc):
+                raise
+            self._reopen_table()
+            return once()
 
     def fetch_chunk(self, item_key: str, chunk_index: int) -> dict[str, Any] | None:
         """One stored passage, or None. Used to glue a neighbouring chunk."""

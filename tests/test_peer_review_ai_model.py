@@ -4,7 +4,11 @@ import os
 import sys
 import types
 
-from paperful.peer_review_ai_model import extra_available, run_ai_model
+from paperful.peer_review_ai_model import (
+    BINOCULARS_MODELS,
+    extra_available,
+    run_ai_model,
+)
 
 
 def test_run_ai_model_stays_offline_when_weights_missing(monkeypatch):
@@ -197,3 +201,7 @@ def test_run_ai_model_missing_spec_is_none(monkeypatch):
     )
     assert extra_available() is False
     assert run_ai_model("hello", timeout_s=5) is None
+
+
+def test_binoculars_prefetch_repos():
+    assert BINOCULARS_MODELS == ("tiiuae/falcon-7b", "tiiuae/falcon-7b-instruct")

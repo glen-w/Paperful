@@ -328,6 +328,88 @@ def write_pack(path: Path, pack: AuthorPack) -> Path:
     return path
 
 
+def fill_author_listings(
+    people: list[PackAuthor],
+    cfg: Config,
+    *,
+    collection: str = "",
+    orcid_getter: Any = None,
+    searx_getter: Any = None,
+    max_queries: int | None = None,
+) -> int:
+    """Fill missing listing URLs. Does not overwrite or promote. Returns how many filled."""
+    import httpx
+
+    from .orcid import OrcidError, orcid_researcher_urls
+    from .searxng import search_author_site, searxng_base_url
+
+    query_cap = int(
+        max_queries if max_queries is not None else cfg.snowball_author_site_max_queries
+    )
+    queries = 0
+    filled = 0
+    for author in people:
+        if (author.listing_url or "").strip() or (author.base_host or "").strip():
+            continue
+        url = ""
+        source = ""
+        if author.orcid:
+            try:
+                for raw in orcid_researcher_urls(author.orcid, getter=orcid_getter):
+                    url = classify_listing_url(raw)
+                    if url:
+                        source = "orcid"
+                        break
+            except OrcidError:
+                url = ""
+        if not url and cfg.twenty_enabled:
+            from ..twenty import listing_for_author, twenty_ready
+
+            if twenty_ready(cfg):
+                try:
+                    url = listing_for_author(cfg, author)
+                except httpx.HTTPError:
+                    url = ""
+                if url:
+                    source = "twenty"
+        if not url and searxng_base_url(cfg) and queries < query_cap and author.name:
+            queries += 1
+            hits = search_author_site(
+                cfg,
+                name=author.name,
+                surname=(
+                    author.fingerprint.split("|", 1)[0] if author.fingerprint else ""
+                ),
+                getter=searx_getter,
+                cache_dir=cfg.state_dir / "snowball" / "cache" / "searxng",
+            )
+            for hit in hits:
+                url = classify_listing_url(str(hit.get("url") or ""))
+                if url:
+                    source = "searxng"
+                    break
+        if not url:
+            continue
+        author.listing_url = url
+        author.base_host = host_of(url)
+        author.source = source
+        filled += 1
+        if source == "searxng" and getattr(cfg, "twenty_writeback_listings", False):
+            from ..twenty import writeback_author_listing
+
+            try:
+                writeback_author_listing(
+                    cfg,
+                    author,
+                    url,
+                    collection=collection,
+                    source="searxng",
+                )
+            except httpx.HTTPError:
+                pass
+    return filled
+
+
 def load_promoted_packs(cfg: Config) -> list[AuthorPack]:
     root = packs_dir(cfg)
     if not root.is_dir():

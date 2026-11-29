@@ -19,6 +19,8 @@ def test_overlay_pins_model(tmp_path: Path):
     assert "gemma4:31b" in body
     assert "enabled = true" in body
     assert "cap = 15" in body
+    assert "finish_profile =" in body
+    assert "full" in body
 
 
 def test_collection_names():

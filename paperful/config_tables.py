@@ -57,6 +57,7 @@ def apply_nested_tables(raw: dict[str, Any], cfg: "Config", source: Path) -> Non
     apply_metrics(raw, cfg)
     apply_precedent(raw, cfg)
     apply_stuff(raw, cfg)
+    apply_cite_support(raw, cfg)
     apply_factory(raw, cfg)
     apply_ui(raw, cfg)
     apply_prompt_paths(cfg, source)
@@ -1093,6 +1094,17 @@ def apply_stuff(raw: dict[str, Any], cfg: "Config") -> None:
     )
 
 
+def apply_cite_support(raw: dict[str, Any], cfg: "Config") -> None:
+    C = _mod()
+    C._apply_config_table(
+        raw.get("cite_support"),
+        cfg,
+        [
+            ("nli", "cite_support_nli", bool),
+        ],
+    )
+
+
 FACTORY_TOML_KEYS = frozenset(
     {
         "enabled",
@@ -1100,6 +1112,7 @@ FACTORY_TOML_KEYS = frozenset(
         "max_candidates",
         "auto_apply",
         "preset",
+        "admit",
         "grey",
         "hop_depth",
         "per_hop_limit",
@@ -1119,6 +1132,16 @@ FACTORY_TOML_KEYS = frozenset(
         "lanes",
         "query_distill",
         "query_max",
+        "options_attempts",
+        "finish_profile",
+        "finish_timeout_s",
+        "cover_cap",
+        "write_cover_cap",
+        "write_per_key",
+        "write_batch",
+        "write_qa",
+        "write_qa_max",
+        "deepen",
     }
 )
 
@@ -1139,6 +1162,17 @@ def _factory_gates(value: Any) -> str:
     return ",".join(tokens) if tokens else "option"
 
 
+def _factory_admit(value: Any) -> str:
+    from .factory.schemas import admit_canonical, parse_admit
+
+    if isinstance(value, list):
+        parts = [str(v).strip().lower() for v in value if str(v).strip()]
+        raw = ",".join(parts) if parts else "oa"
+    else:
+        raw = str(value or "oa").strip().lower() or "oa"
+    return admit_canonical(parse_admit(raw))
+
+
 def _factory_grey(value: Any) -> str:
     raw = str(value or "if_configured").strip().lower() or "if_configured"
     if raw not in ("if_configured", "off", "on"):
@@ -1157,6 +1191,15 @@ def _factory_cite_insert(value: Any) -> str:
     raw = str(value or "grounded").strip().lower() or "grounded"
     if raw != "grounded":
         raise ValueError("[factory].cite_insert must be grounded")
+    return raw
+
+
+def _factory_deepen(value: Any) -> str:
+    raw = str(value or "unused").strip().lower() or "unused"
+    if raw in {"false", "0", "no"}:
+        raw = "off"
+    if raw not in ("unused", "off"):
+        raise ValueError("[factory].deepen must be unused or off")
     return raw
 
 
@@ -1192,6 +1235,7 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
             ),
             ("auto_apply", "factory_auto_apply", bool),
             ("preset", "factory_preset", _factory_preset),
+            ("admit", "factory_admit", _factory_admit),
             ("grey", "factory_grey", _factory_grey),
             ("hop_depth", "factory_hop_depth", lambda v: max(0, int(v))),
             (
@@ -1205,11 +1249,22 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
                 C.parse_per_hop_rank,
             ),
             ("options", "factory_options", lambda v: max(2, int(v))),
+            (
+                "options_attempts",
+                "factory_options_attempts",
+                lambda v: max(1, int(v)),
+            ),
             ("write", "factory_write", bool),
             ("cite_insert", "factory_cite_insert", _factory_cite_insert),
             ("plots", "factory_plots", bool),
             ("gates", "factory_gates", _factory_gates),
             ("hygiene", "factory_hygiene", bool),
+            ("finish_profile", "factory_finish_profile", str),
+            (
+                "finish_timeout_s",
+                "factory_finish_timeout_s",
+                lambda v: max(0.0, float(v)),
+            ),
             (
                 "ai_model",
                 "factory_ai_model",
@@ -1235,6 +1290,33 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
                 "factory_query_max",
                 lambda v: max(1, min(8, int(v))),
             ),
+            (
+                "cover_cap",
+                "factory_cover_cap",
+                lambda v: max(0, int(v)),
+            ),
+            (
+                "write_cover_cap",
+                "factory_write_cover_cap",
+                lambda v: max(1, int(v)),
+            ),
+            (
+                "write_per_key",
+                "factory_write_per_key",
+                lambda v: max(1, int(v)),
+            ),
+            (
+                "write_batch",
+                "factory_write_batch",
+                lambda v: max(1, int(v)),
+            ),
+            ("write_qa", "factory_write_qa", bool),
+            (
+                "write_qa_max",
+                "factory_write_qa_max",
+                lambda v: max(1, min(8, int(v))),
+            ),
+            ("deepen", "factory_deepen", _factory_deepen),
         ],
     )
 

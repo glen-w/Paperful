@@ -20,6 +20,14 @@ class CamofoxError(Exception):
     """camofox REST call failed."""
 
 
+def _http_error(resp: httpx.Response, action: str) -> str:
+    text = " ".join((resp.text or "").split())
+    if len(text) > 240:
+        text = text[:237] + "..."
+    extra = f": {text}" if text else ""
+    return f"{action} HTTP {resp.status_code}{extra}"
+
+
 @dataclass(frozen=True)
 class CamofoxLink:
     href: str
@@ -110,7 +118,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"create tab HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "create tab"))
         data = self._json(resp)
         tab_id = str(data.get("tabId") or "").strip()
         if not tab_id:
@@ -126,7 +134,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"navigate HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "navigate"))
 
     def click(self, tab_id: str, *, user_id: str, ref: str) -> None:
         try:
@@ -137,7 +145,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"click HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "click"))
 
     def snapshot(self, tab_id: str, *, user_id: str) -> str:
         try:
@@ -148,7 +156,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"snapshot HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "snapshot"))
         data = self._json(resp)
         return str(data.get("snapshot") or "")
 
@@ -161,7 +169,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"links HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "links"))
         data = self._json(resp)
         out: list[CamofoxLink] = []
         for row in data.get("links") or []:
@@ -210,7 +218,7 @@ class CamofoxClient:
         except httpx.HTTPError as exc:
             raise CamofoxError(type(exc).__name__) from exc
         if resp.status_code >= 400:
-            raise CamofoxError(f"downloads HTTP {resp.status_code}")
+            raise CamofoxError(_http_error(resp, "downloads"))
         data = self._json(resp)
         out: list[CamofoxDownload] = []
         for row in data.get("downloads") or []:

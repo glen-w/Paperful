@@ -62,6 +62,7 @@ def run_authors(
     )
     report_file: Path | None = None
     pack_file: Path | None = None
+    listings_filled = 0
     if apply:
         report_file = write_report(
             cfg,
@@ -77,6 +78,18 @@ def run_authors(
             authors=report.authors,
             max_authors=max_authors,
         )
+        if pack_file is not None:
+            from .snowball.authors import fill_author_listings, load_pack_file, write_pack
+
+            pack = load_pack_file(pack_file)
+            if pack is not None:
+                n = fill_author_listings(pack.authors, cfg, collection=pack_collection)
+                write_pack(pack_file, pack)
+                listings_filled = n
+            else:
+                listings_filled = 0
+        else:
+            listings_filled = 0
 
     def _human() -> None:
         console.print(
@@ -112,6 +125,10 @@ def run_authors(
             console.print(f"Wrote report [bold]{report_file}[/]")
         if pack_file is not None:
             console.print(f"Proposed pack [bold]{pack_file}[/]")
+            console.print(
+                f"author-site listings · {listings_filled} listing URLs · "
+                f"proposed {pack_file} (promote to use on fetch)"
+            )
             console.print(f"Next: paperful twenty lookup -C {pack_collection} --apply")
             console.print(
                 f"Next: paperful snowball packs promote {pack_slug(pack_collection)}"
@@ -149,6 +166,7 @@ def run_authors(
             "dry_run": not apply,
             "min_count": min_count,
             "max_authors": max_authors,
+            "listings_filled": listings_filled,
         },
     )
     cli_mod._emit_agent(payload, json_out=json_out, human=_human)

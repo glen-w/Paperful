@@ -152,6 +152,7 @@ never leave a half-written `record.json` or run report.
 | `state/summaries/<key>.html` | `summarize` output when dest includes disk; the Zotero child note is the other copy |
 | `state/ask-batch/<stamp>/` | `ask --from-file` / Index batch Ask pack (`paperful.ask_batch.v1`, `answers.md`); resume cache under `by-hash/` |
 | `state/ask-claims/<stamp>/` | `ask --claim-check` pack (`paperful.claim_check.v1`, `pack.md`). No LLM; `--apply` not in this stage |
+| `state/cite-support/<stamp>/` | `ask --cite-support` pack (`paperful.cite_support.v1`, `pack.md`). Per-cite TRACE; optional NLI extra |
 | `state/evidence/<stamp>/` | `evidence` pack (`paperful.evidence.v1`, `pack.md`, `table.csv`). Quote or `check this`; no LLM; `--apply` not in this stage |
 | `state/rag/evidence/` | Advanced Ask passage summaries (chunk + question + model cache). Rebuildable |
 | `state/rag/questions/<key>.json` | `rag questions` / Index extract RQs (`paperful.rag.questions.v1`, provenance `rule`\|`llm`) |

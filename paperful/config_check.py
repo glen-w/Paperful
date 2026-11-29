@@ -201,8 +201,11 @@ def check_config(path: Path | None = None) -> list[str]:
             except (TypeError, ValueError):
                 issues.append("[factory].cap must be a positive integer")
         preset = str(factory.get("preset") or "").strip().lower()
-        if preset == "eoi":
+        admit_raw = str(factory.get("admit") or "oa").strip().lower() or "oa"
+        if preset == "eoi" and admit_raw not in {"campus", "all", "auto"} and (
+            "campus" not in {p.strip() for p in admit_raw.replace(" ", ",").split(",") if p.strip()}
+        ):
             issues.append(
-                "[factory].preset eoi is a config error (EOI is not a factory preset)"
+                "[factory].preset eoi needs [factory].admit campus or all"
             )
     return issues

@@ -63,11 +63,13 @@ paperful authors -C ocean/BBNJ --apply
 
 That writes `state/reports/ocean-bbnj-authors.json` and
 `state/author-packs/ocean-bbnj.proposed.toml`. Corporate `name`-only creators
-stay report-only.
+stay report-only. `--apply` fills blank `listing_url` from ORCID researcher
+URLs when Extra has an iD (same helper as snowball `--author-site-preflight`).
 
 **Human review (critical):** edit the proposed pack for the top **people** who
-actually host greys/PDFs. Set `listing_url` or `base_host` (faculty /
-institute publications page — not a journal landing, not ResearchGate). The
+actually host greys/PDFs. Keep or replace listings that ORCID missed. Set
+`listing_url` or `base_host` (faculty / institute publications page — not a
+journal landing, not ResearchGate). The
 fetcher scrapes listing HTML for PDF links matched by DOI, title similarity,
 or surname-in-URL (`paperful/sources/author_site.py`). Common surnames
 (`wright|w`, `smith|s`, `wang|w`) need a listing URL, not fingerprint-only.

@@ -40,6 +40,7 @@ def run_ask(
     json_out: bool,
     ask_mode: str | None = None,
     claim_check: bool = False,
+    cite_support: bool = False,
     file_path: Path | None = None,
 ) -> None:
     from . import cli_runtime as cli_mod
@@ -54,6 +55,9 @@ def run_ask(
     from .rag.retrieve import scope_keys
 
     batch_mode = from_file is not None
+    if claim_check and cite_support:
+        console.print("[red]ask --claim-check and --cite-support are exclusive.[/]")
+        raise typer.Exit(1)
     if claim_check:
         run_claim_check(
             console,
@@ -72,8 +76,27 @@ def run_ask(
             json_out=json_out,
         )
         return
+    if cite_support:
+        run_cite_support_cmd(
+            console,
+            cfg,
+            item=item,
+            file_path=file_path,
+            collection=collection,
+            year_from=year_from,
+            year_to=year_to,
+            item_type=item_type,
+            question=question,
+            from_file=from_file,
+            apply=apply,
+            thread=thread,
+            json_out=json_out,
+        )
+        return
     if file_path is not None:
-        console.print("[red]ask --file is only valid with --claim-check.[/]")
+        console.print(
+            "[red]ask --file is only valid with --claim-check or --cite-support.[/]"
+        )
         raise typer.Exit(1)
     if json_out and question is None and not batch_mode:
         console.print("[red]ask --format json needs a question.[/]")
@@ -634,6 +657,219 @@ def run_claim_check(
             table.add_row(row.status, clip, hit_s)
         console.print(table)
         console.print(HONESTY_BANNER)
+        console.print(f"[green]Pack → {folder}[/]")
+
+    cli_mod._emit_agent(envelope_payload, json_out=json_out, human=_human)
+
+
+def run_cite_support_cmd(
+    console: Console,
+    cfg: Config,
+    *,
+    item: list[str],
+    file_path: Path | None,
+    collection: list[str],
+    year_from: int | None,
+    year_to: int | None,
+    item_type: list[str],
+    question: str | None,
+    from_file: Path | None,
+    apply: bool,
+    thread: str | None,
+    json_out: bool,
+) -> None:
+    """Per-cite TRACE pack. No LLM. No --apply."""
+    from rich.markup import escape
+    from rich.table import Table
+
+    from . import cli_runtime as cli_mod
+    from .agent_json import envelope
+    from .cite_support import (
+        HONESTY_BANNER,
+        cite_support_id,
+        collect_cite_support,
+        pack_payload,
+        write_pack,
+    )
+    from .peer_review_extract import SUPPORTED, ExtractError, extract_path
+    from .lint import resolve_pdf_path
+    from .store import Manifest
+
+    flag = "ask --cite-support"
+    if apply:
+        console.print(f"[red]{flag} does not write notes (--apply is later).[/]")
+        raise typer.Exit(1)
+    if from_file is not None:
+        console.print(f"[red]{flag} cannot use --from-file (that is questions).[/]")
+        raise typer.Exit(1)
+    if thread is not None:
+        console.print(f"[red]{flag} cannot use --thread.[/]")
+        raise typer.Exit(1)
+    if question is not None and str(question).strip():
+        console.print(f"[red]{flag} takes --file or --item, not a question.[/]")
+        raise typer.Exit(1)
+
+    item_keys = [tok.strip() for tok in item if tok and str(tok).strip()]
+    if bool(item_keys) == bool(file_path):
+        console.print(
+            f"[red]{flag} needs exactly one of --item KEY or --file PATH.[/]"
+        )
+        raise typer.Exit(1)
+    if item_keys and len(item_keys) != 1:
+        console.print(f"[red]{flag} --item takes one manuscript key.[/]")
+        raise typer.Exit(1)
+    if file_path is not None and file_path.suffix.lower() not in SUPPORTED:
+        console.print(
+            "[red]Unsupported format. Save as pdf, txt, md, html, rtf, docx, "
+            "odt, pptx (legacy .doc needs antiword, catdoc, or LibreOffice).[/]"
+        )
+        raise typer.Exit(1)
+
+    cli_mod._rag_require(cfg)
+    kind = "file"
+    item_key = ""
+    title = ""
+    src: Path | None = None
+    if item_keys:
+        kind = "item"
+        cli_mod._require_manager(cfg)
+        backend = cli_mod._connect(cfg, quiet=json_out)
+        loaded = cli_mod._load_scope(
+            backend,
+            json_out=json_out,
+            collection=collection,
+            library=False,
+            year_from=year_from,
+            year_to=year_to,
+            item_type=item_type,
+            item_keys=item_keys,
+        )
+        items = loaded.items
+        if not items:
+            console.print("[red]Item not in the mirror / scope.[/]")
+            raise typer.Exit(1)
+        target = items[0]
+        item_key = target.key
+        title = target.title or target.key
+        manifest = Manifest(cfg.manifest_path)
+        src = resolve_pdf_path(cfg, target, manifest)
+        if src is None:
+            console.print(f"[red]No PDF on disk for {item_key}.[/]")
+            raise typer.Exit(1)
+    else:
+        assert file_path is not None
+        src = file_path
+        title = file_path.name
+
+    collections = [c.strip() for c in collection if c and str(c).strip()]
+    scope = ", ".join(collections) if collections else "index"
+    cid = cite_support_id(
+        kind=kind,
+        item_key=item_key,
+        original_name=file_path.name if file_path is not None else "",
+    )
+    started = time.time()
+    t0 = time.perf_counter()
+
+    try:
+        with cli_mod._spinner("Cite-support", json_out=json_out) as spin:
+
+            def on_status(msg: str) -> None:
+                spin(msg)
+                if not json_out:
+                    elapsed = time.perf_counter() - t0
+                    console.print(f"[dim]{elapsed:5.0f}s[/] {escape(msg)}")
+
+            on_status(f"Extracting {src.name}…")
+            doc = extract_path(src)
+            rows, skips, nli_skip = collect_cite_support(
+                cfg,
+                doc,
+                on_status=on_status,
+            )
+    except ExtractError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(1) from exc
+
+    nli_meta = {
+        "enabled": bool(cfg.cite_support_nli) and not nli_skip,
+        "skipped": nli_skip,
+    }
+    payload = pack_payload(
+        cid=cid,
+        scope=scope,
+        inp={
+            "kind": kind,
+            "item_key": item_key,
+            "path": str(src),
+            "title": title,
+            "format": doc.format,
+        },
+        rows=rows,
+        skips=skips,
+        nli=nli_meta,
+    )
+    folder = write_pack(cfg, payload)
+    counts = payload.get("counts") or {}
+    write_command_report(
+        cfg,
+        command="ask",
+        scope=scope,
+        summary={
+            "cite_support": True,
+            "units": counts.get("units", 0),
+            "supported": counts.get("supported", 0),
+            "skips": counts.get("skips", 0),
+            "nli_skipped": nli_skip,
+            "pack_dir": str(folder),
+        },
+        items=[
+            {"quote": row.quote[:200], "status": row.status, "loc": row.loc}
+            for row in rows[:200]
+        ],
+        flags={"cite_support": True, "read_only": True},
+        started=started,
+    )
+    envelope_payload = envelope(
+        command="ask",
+        summary={
+            "cite_support": True,
+            "units": counts.get("units", 0),
+            "supported": counts.get("supported", 0),
+            "skips": counts.get("skips", 0),
+            "pack_dir": str(folder),
+            "cite_support_id": cid,
+            "nli_skipped": nli_skip,
+        },
+        items=[
+            {
+                "quote": row.quote[:200],
+                "status": row.status,
+                "loc": row.loc,
+                "cites": [
+                    {"item_key": hit.item_key, "status": hit.status, "loc": hit.loc}
+                    for hit in row.cites
+                ],
+            }
+            for row in rows[:50]
+        ],
+        paths={"pack": str(folder)},
+        flags={"cite_support": True, "read_only": True},
+    )
+
+    def _human() -> None:
+        table = Table(title="cite-support")
+        table.add_column("Status")
+        table.add_column("Sentence")
+        table.add_column("Cites")
+        for row in rows[:20]:
+            clip = row.quote if len(row.quote) <= 60 else row.quote[:59] + "…"
+            hit_s = ", ".join(h.item_key for h in row.cites[:3]) or "—"
+            table.add_row(row.status, clip, hit_s)
+        console.print(table)
+        console.print(HONESTY_BANNER)
+        if nli_skip:
+            console.print(f"[yellow]{nli_skip}[/]")
         console.print(f"[green]Pack → {folder}[/]")
 
     cli_mod._emit_agent(envelope_payload, json_out=json_out, human=_human)

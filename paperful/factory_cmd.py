@@ -26,7 +26,13 @@ from .factory.cursor import (
     set_stage,
     write_cursor,
 )
-from .factory.finish import finish_draft
+from .factory.finish import (
+    HYGIENE_STAGES,
+    finish_draft,
+    finish_step_order,
+    next_finish_step,
+)
+from .factory.genre import auto_pick_option
 from .factory.options import (
     FactoryOptionsError,
     load_option,
@@ -48,10 +54,12 @@ def run_factory(
     config: Path | None,
     fmt: str,
     gates: str | None = None,
+    admit: str | None = None,
     style: str | None = None,
     csl: str | None = None,
     option: int | None = None,
     resume: str | None = None,
+    library_only: bool = False,
     hooks: CollectHooks | None = None,
     propose: Any = None,
     retrieve: Any = None,
@@ -71,8 +79,27 @@ def run_factory(
     coll = (collection[0] if collection else "").strip()
     cfg = cli_mod._cfg(config)
     json_out = cli_mod._agent_json(fmt)
+    cursor: dict[str, Any] | None = None
+    if resume:
+        try:
+            cursor = load_cursor(cfg, resume)
+        except FactoryCursorError as exc:
+            console.print(f"[red]{escape(str(exc))}[/]")
+            raise typer.Exit(1) from exc
+        text = text or str(cursor.get("prompt") or "")
+        coll = coll or str(cursor.get("collection") or "")
     try:
-        preflight(cfg, collection=coll, prompt=text, gates=gates, style=style, csl=csl)
+        if admit is not None:
+            cfg.factory_admit = admit
+        preflight(
+            cfg,
+            collection=coll,
+            prompt=text,
+            gates=gates,
+            admit=admit,
+            style=style,
+            csl=csl,
+        )
     except FactoryPreflightError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
@@ -80,14 +107,8 @@ def run_factory(
     skip_collect = False
     result: CollectResult | None = None
     if resume:
-        try:
-            cursor = load_cursor(cfg, resume)
-        except FactoryCursorError as exc:
-            console.print(f"[red]{escape(str(exc))}[/]")
-            raise typer.Exit(1) from exc
+        assert cursor is not None
         factory_id = str(cursor.get("factory_id") or resume)
-        text = text or str(cursor.get("prompt") or "")
-        coll = coll or str(cursor.get("collection") or "")
         card_path = factory_dir(cfg, factory_id) / "corpus.json"
         skip_collect = bool(
             cfg.factory_resume
@@ -96,8 +117,14 @@ def run_factory(
             not in {"preflight", "collect", "collect_run"}
             and str(cursor.get("status") or "") != "interrupted"
         )
+        if library_only and card_path.is_file():
+            skip_collect = True
         if skip_collect:
             result = result_from_card(_load_json(card_path))
+            console.print(
+                f"factory {factory_id}: resume · skipped collect "
+                f"(stage {cursor.get('stage') or '?'})"
+            )
         if gates is None and cursor.get("gates"):
             gate_set = _gates_of(cursor)
         else:
@@ -108,17 +135,45 @@ def run_factory(
         gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
     try:
         if not skip_collect:
-            cursor = set_stage(cfg, cursor, stage="collect")
-            console.print(f"factory {factory_id}: collect {coll}")
-            result = collect(
-                cfg,
-                prompt=text,
-                collection=coll,
-                factory_id=factory_id,
-                backend=backend,
-                hooks=hooks or CollectHooks(),
-            )
+            if library_only:
+                from .factory.collect import collect_library
+
+                cursor = set_stage(cfg, cursor, stage="collect", status="running")
+                console.print(f"factory {factory_id}: library-only corpus {coll}")
+                result = collect_library(
+                    cfg,
+                    prompt=text,
+                    collection=coll,
+                    factory_id=factory_id,
+                    backend=backend,
+                    hooks=hooks or CollectHooks(),
+                )
+            else:
+                cursor = set_stage(cfg, cursor, stage="collect")
+                console.print(f"factory {factory_id}: collect {coll}")
+                result = collect(
+                    cfg,
+                    prompt=text,
+                    collection=coll,
+                    factory_id=factory_id,
+                    backend=backend,
+                    hooks=hooks or CollectHooks(),
+                )
         assert result is not None
+        console.print(
+            f"factory {factory_id}: corpus · {len(result.held)} PDFs, "
+            f"{len(result.held_no_file)} metadata-only, "
+            f"{len(result.indexed_keys)} indexed"
+        )
+        if result.grey and str(result.grey) != "skipped":
+            console.print(f"factory {factory_id}: collect · grey {result.grey}")
+        if result.grey_reason:
+            console.print(
+                f"[dim]factory {factory_id}: collect · {escape(result.grey_reason)}[/]"
+            )
+        for note in result.notes or []:
+            if str(note).startswith(("queries:", "snowball", "fingerprint")):
+                console.print(f"[dim]factory {factory_id}: collect · {note}[/]")
         cursor = set_stage(
             cfg,
             cursor,
@@ -166,7 +221,14 @@ def run_factory(
             keys -= unread
         methods = methods_passages or bool(result.methods_passages)
         corpus = result.as_card()
-        console.print(f"factory {factory_id}: options")
+        console.print(
+            f"factory {factory_id}: options · validating against "
+            f"{len(keys)} retrieved keys"
+        )
+
+        def _options_log(msg: str) -> None:
+            console.print(f"factory {factory_id}: {msg}")
+
         with cli_mod._spinner("Thinking…"):
             proposed = propose_options(
                 cfg,
@@ -177,7 +239,21 @@ def run_factory(
                 propose=propose,
                 retrieve_fn=retrieve or _live_retrieve(cfg),
                 prompt=text,
+                on_log=_options_log,
             )
+        console.print(
+            f"factory {factory_id}: options · {len(proposed.survivors)} survivors, "
+            f"{len(proposed.dropped)} dropped"
+        )
+        for opt in proposed.survivors:
+            nkeys = len(opt.get("allowed_keys") or [])
+            console.print(
+                f"  [{opt.get('option_id')}] {opt.get('title')} "
+                f"({opt.get('approach')}, {nkeys} keys)"
+            )
+        dropped_audit = factory_dir(cfg, factory_id) / "options" / "dropped.jsonl"
+        if dropped_audit.is_file():
+            console.print(f"[dim]Options audit: {dropped_audit}[/]")
     except FactoryCollectInterrupt as exc:
         console.print(f"[yellow]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
@@ -188,7 +264,8 @@ def run_factory(
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(exc.code) from exc
 
-    if len(proposed.survivors) < 2:
+    min_options = 2 if "option" in gate_set else 1
+    if len(proposed.survivors) < min_options:
         cursor = set_stage(
             cfg,
             cursor,
@@ -198,6 +275,10 @@ def run_factory(
         )
         _report(cfg, factory_id, coll, cursor, result, extra={"options": 0})
         console.print(f"factory {factory_id}: needs_human (corpus card only; no draft)")
+        if proposed.dropped:
+            console.print("[dim]Options dropped:[/]")
+            for row in proposed.dropped[:20]:
+                console.print(f"  [dim]{escape(row)}[/]")
         raise typer.Exit(0)
 
     if "option" in gate_set and option is None:
@@ -240,7 +321,9 @@ def run_factory(
 
     pick = option
     if pick is None:
-        pick = int(proposed.survivors[0]["option_id"])
+        chosen = auto_pick_option(proposed.survivors, text)
+        pick = int(chosen["option_id"])
+        console.print(f"factory {factory_id}: options · auto-pick {pick}")
     _continue_body(
         console,
         cfg,
@@ -376,9 +459,30 @@ def _continue_body(
                 observed = indexed_keys(cfg, coll)
                 live = live_collection_fingerprint(cfg, coll) if observed else stored
             if stored and live and stored != live:
-                console.print("[red]stale library fingerprint; refuse continue[/]")
-                raise typer.Exit(1)
+                draft_path = factory_dir(cfg, factory_id) / "paper" / "draft.md"
+                interrupted_write = (
+                    str(cursor.get("stage") or "") == "write"
+                    and not draft_path.is_file()
+                )
+                if interrupted_write:
+                    console.print(
+                        f"factory {factory_id}: fingerprint moved; "
+                        "write had not flushed a draft — adopting live"
+                    )
+                    cursor["fingerprint"] = live
+                    write_cursor(cfg, cursor)
+                    fingerprint = str(live)
+                else:
+                    console.print(
+                        "[red]stale library fingerprint; refuse continue[/]"
+                    )
+                    raise typer.Exit(1)
         option = load_option(cfg, factory_id, option_id)
+        console.print(
+            f"factory {factory_id}: continue · option {option_id} — "
+            f"{escape(str(option.get('title') or 'untitled'))} "
+            f"({option.get('approach')})"
+        )
         sel_path = factory_dir(cfg, factory_id) / "selection.json"
         resume_after = str(cursor.get("resume_after") or "")
         if not sel_path.is_file() or resume_after not in {"outline", "claims"}:
@@ -390,7 +494,29 @@ def _continue_body(
                 public_metadata_dois=public_dois,
             )
         gate_set = _gates_of(cursor) or parse_gates(cfg.factory_gates)
-        skip_strengthen = resume_after in {"outline", "claims"}
+        draft_path = factory_dir(cfg, factory_id) / "paper" / "draft.md"
+        stage_name = str(cursor.get("stage") or "")
+        interrupted_finish = stage_name in HYGIENE_STAGES and draft_path.is_file()
+        finish_progress = str(cursor.get("finish_step") or "")
+        legacy_skip_all_finish = interrupted_finish and not finish_progress
+        if interrupted_finish:
+            work_path = draft_path.parent / "draft.work.md"
+            if work_path.is_file():
+                import shutil
+
+                shutil.copyfile(work_path, draft_path)
+            if finish_progress:
+                console.print(
+                    f"factory {factory_id}: resume · hygiene from {finish_progress}"
+                )
+            elif legacy_skip_all_finish:
+                console.print(
+                    f"[yellow]factory {factory_id}: write · reusing draft; "
+                    f"hygiene skipped (no finish_step on cursor)[/]"
+                )
+        skip_strengthen = (
+            resume_after in {"outline", "claims"} or interrupted_finish
+        )
         if not skip_strengthen:
             cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
             console.print(f"factory {factory_id}: strengthen")
@@ -399,6 +525,11 @@ def _continue_body(
                 factory_id=factory_id,
                 option=option,
                 fingerprint=str(cursor.get("fingerprint") or fingerprint),
+            )
+            nkeys = len(option.get("allowed_keys") or [])
+            console.print(
+                f"factory {factory_id}: strengthen · "
+                f"{len(option.get('sections') or [])} sections, {nkeys} allowed keys"
             )
             if "outline" in gate_set:
                 cursor = set_stage(
@@ -419,13 +550,19 @@ def _continue_body(
         if not cfg.factory_write:
             cursor = set_stage(cfg, cursor, stage="done", status="done")
             raise typer.Exit(0)
-        draft_path = factory_dir(cfg, factory_id) / "paper" / "draft.md"
-        skip_write = resume_after == "claims" and draft_path.is_file()
+        skip_write = (
+            resume_after == "claims" and draft_path.is_file()
+        ) or interrupted_finish
         if not skip_write and (retrieve is None or complete is None):
             complete = complete or _live_complete(cfg)
             retrieve = retrieve or _live_retrieve(cfg)
 
         if skip_write:
+            if not interrupted_finish:
+                console.print(
+                    f"factory {factory_id}: write · skipped (claims gate); "
+                    f"reusing {draft_path}"
+                )
             written = WriteResult(
                 draft_path=draft_path,
                 dropped_path=draft_path.parent / "dropped.md",
@@ -433,7 +570,40 @@ def _continue_body(
             )
         else:
             cursor = set_stage(cfg, cursor, stage="write")
-            console.print(f"factory {factory_id}: write")
+            nsections = len(option.get("sections") or [])
+            console.print(
+                f"factory {factory_id}: write · sections (0/{nsections})"
+            )
+
+            def _write_section(
+                heading: str, index: int, total: int, stats: dict[str, int]
+            ) -> None:
+                if stats.get("phase") == "start":
+                    console.print(
+                        f"factory {factory_id}: write · section {index}/{total} "
+                        f"· {heading} — drafting "
+                        f"({stats.get('keys', 0)} keys)"
+                    )
+                    return
+                if stats.get("phase") == "qa":
+                    console.print(
+                        f"factory {factory_id}: write · section {index}/{total} "
+                        f"· {heading} — QA retrieve"
+                    )
+                    return
+                if stats.get("omitted"):
+                    console.print(
+                        f"factory {factory_id}: write · section {index}/{total} "
+                        f"· {heading} — omitted (no passages)"
+                    )
+                else:
+                    console.print(
+                        f"factory {factory_id}: write · section {index}/{total} "
+                        f"· {heading} — {stats.get('kept', 0)} kept, "
+                        f"{stats.get('dropped', 0)} dropped, "
+                        f"{stats.get('passages', 0)} passages"
+                    )
+
             if unread is None:
                 card_path = factory_dir(cfg, factory_id) / "corpus.json"
                 if card_path.is_file():
@@ -447,18 +617,65 @@ def _continue_body(
                 complete=complete,
                 unread=unread,
                 records=records,
+                on_section=_write_section,
+            )
+            console.print(
+                f"factory {factory_id}: write · draft — {written.kept} sentences kept, "
+                f"{written.dropped} dropped, {len(written.cites)} cites"
             )
             cursor = set_stage(
-                cfg, cursor, stage="finish", paths={"draft": str(written.draft_path)}
+                cfg, cursor, stage="write", paths={"draft": str(written.draft_path)}
             )
-        if cfg.factory_hygiene:
+        if cfg.factory_hygiene and not legacy_skip_all_finish:
             stop = (
                 "claim_check"
                 if "claims" in gate_set and resume_after != "claims"
                 else None
             )
-            skip = "screen" if resume_after == "claims" else None
-            console.print(f"factory {factory_id}: finish")
+            skip = "cite_support" if resume_after == "claims" else None
+            if finish_progress and not skip:
+                skip = next_finish_step(
+                    finish_progress, order=finish_step_order(cfg)
+                )
+            profile = str(cfg.factory_finish_profile or "full").strip().lower()
+            order = finish_step_order(cfg)
+            console.print(
+                f"factory {factory_id}: hygiene · {len(order)} steps "
+                f"(profile {profile})"
+            )
+            if finish_progress and skip:
+                console.print(
+                    f"factory {factory_id}: hygiene · resume after {finish_progress}"
+                )
+            last_pipeline: dict[str, str | None] = {"phase": None}
+
+            def _hygiene_step(
+                step: str, phase: str, event: str, detail: str = ""
+            ) -> None:
+                if event == "start":
+                    if last_pipeline.get("phase") != phase:
+                        console.print(f"factory {factory_id}: —— {phase} ——")
+                    console.print(f"factory {factory_id}: {phase} · {step}")
+                    if last_pipeline.get("phase") != phase:
+                        cur = load_cursor(cfg, factory_id)
+                        cur = set_stage(cfg, cur, stage=phase, status="running")
+                        write_cursor(cfg, cur)
+                        last_pipeline["phase"] = phase
+                elif event == "done":
+                    line = f"factory {factory_id}: {phase} · {step} — done"
+                    if detail:
+                        line += f" ({detail})"
+                    console.print(f"[dim]{line}[/]")
+                elif event == "skipped":
+                    line = f"factory {factory_id}: {phase} · {step} — skipped"
+                    if detail:
+                        line += f" ({escape(detail[:120])})"
+                    console.print(f"[yellow]{line}[/]")
+                if event in {"done", "skipped"}:
+                    cur = load_cursor(cfg, factory_id)
+                    cur["finish_step"] = step
+                    write_cursor(cfg, cur)
+
             finished = finish_draft(
                 cfg,
                 factory_id=factory_id,
@@ -467,6 +684,12 @@ def _continue_body(
                 steps=finish_steps,
                 stop_after=stop,
                 skip_until=skip,
+                style=style,
+                prompt=str(cursor.get("prompt") or ""),
+                retrieve=retrieve,
+                complete=complete,
+                records=records,
+                on_step=_hygiene_step,
             )
             if stop == "claim_check":
                 cursor = set_stage(
@@ -485,9 +708,14 @@ def _continue_body(
                 )
                 raise typer.Exit(0)
             del finished
+        elif not cfg.factory_hygiene:
+            console.print(f"factory {factory_id}: hygiene · disabled (config)")
+        cursor = load_cursor(cfg, factory_id)
+        cursor.pop("finish_step", None)
         cursor = set_stage(cfg, cursor, stage="cite")
-        console.print(f"factory {factory_id}: cite")
-        render_styled(
+        style_label = style or cfg.factory_style or "default"
+        console.print(f"factory {factory_id}: cite · style {style_label}")
+        cited = render_styled(
             cfg,
             factory_id=factory_id,
             records=records,
@@ -495,6 +723,13 @@ def _continue_body(
             style=style,
             runner=cite_runner,
         )
+        if cited.styled_path:
+            console.print(f"factory {factory_id}: cite · done — {cited.styled_path}")
+        elif cited.skipped:
+            console.print(
+                f"[yellow]factory {factory_id}: cite · skipped "
+                f"({escape(cited.skipped)})[/]"
+            )
         cursor = set_stage(cfg, cursor, stage="done", status="done")
         _report(
             cfg,
@@ -504,9 +739,10 @@ def _continue_body(
             None,
             extra={"kept": written.kept, "dropped": written.dropped},
         )
-        console.print(
-            f"factory {factory_id}: draft at {factory_dir(cfg, factory_id) / 'paper' / 'draft.md'}"
-        )
+        paper = factory_dir(cfg, factory_id) / "paper"
+        console.print(f"factory {factory_id}: done · {paper / 'draft.md'}")
+        if (paper / "draft.styled.md").is_file():
+            console.print(f"factory {factory_id}: done · {paper / 'draft.styled.md'}")
         if json_out:
             from .agent_json import envelope
 
@@ -578,6 +814,7 @@ def _live_retrieve(cfg: Config) -> Any:  # pragma: no cover
                     "pages": pages,
                     "source": source,
                     "text": getattr(h, "text", "") or "",
+                    "year": getattr(h, "year", None),
                 }
             )
         return rows

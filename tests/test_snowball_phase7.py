@@ -19,6 +19,7 @@ from paperful.snowball.authors import (
     PackAuthor,
     build_coauthor_graph,
     classify_listing_url,
+    fill_author_listings,
     matching_author,
     name_fingerprint,
     write_pack,
@@ -291,6 +292,42 @@ def test_preflight_writes_proposed_pack(tmp_path: Path):
     promoted = promote_pack(cfg, "inbox-snowball")
     assert promoted.is_file()
     assert "proposed" not in promoted.name
+
+
+def test_fill_author_listings_orcid_skips_existing_and_researchgate(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+
+    def getter(_id):
+        return {
+            "researcher-urls": {
+                "researcher-url": [
+                    {"url": {"value": "https://www.researchgate.net/profile/Ada"}},
+                    {"url": {"value": "https://ada.github.io/papers/"}},
+                ]
+            }
+        }
+
+    ada = PackAuthor(
+        name="Ada Lovelace",
+        fingerprint="lovelace|a",
+        orcid="0000-0002-1825-0097",
+    )
+    kept = PackAuthor(
+        name="Ada Lovelace",
+        fingerprint="lovelace|a",
+        listing_url="https://ada.github.io/old/",
+        base_host="ada.github.io",
+        source="corpus",
+        orcid="0000-0002-1825-0097",
+    )
+    filled = fill_author_listings([ada, kept], cfg, orcid_getter=getter)
+    assert filled == 1
+    assert ada.listing_url == "https://ada.github.io/papers/"
+    assert ada.source == "orcid"
+    assert kept.listing_url.endswith("/old/")
+    assert kept.source == "corpus"
+    promoted = tmp_path / "state" / "author-packs" / "inbox-snowball.toml"
+    assert not promoted.is_file()
 
 
 def test_searxng_rank_surname_in_host():

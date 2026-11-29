@@ -11,6 +11,7 @@ from paperful import cli
 from paperful.authors_report import (
     SCHEMA,
     harvest,
+    orcids_from_extra,
     seed_proposed_pack,
     write_report,
 )
@@ -95,6 +96,28 @@ def test_harvest_splits_people_and_orgs_once_per_item():
     assert orgs["fao"].name == "FAO"
     # Below min_count people are dropped.
     assert harvest(items, min_count=3).authors == []
+
+
+def test_harvest_orcid_from_extra_single_person():
+    items = [
+        make_item(
+            key="A",
+            creator_surnames=["Lovelace"],
+            first_author="Ada Lovelace",
+            extra="ORCID: 0000-0002-1825-0097",
+        ),
+        make_item(
+            key="B",
+            creator_surnames=["Lovelace"],
+            first_author="Ada Lovelace",
+        ),
+    ]
+    report = harvest(items, min_count=2)
+    row = next(r for r in report.authors if r.key == "lovelace|a")
+    assert row.orcid == "0000-0002-1825-0097"
+    assert orcids_from_extra("https://orcid.org/0000-0002-1825-0097") == [
+        "0000-0002-1825-0097"
+    ]
 
 
 def test_seed_proposed_pack_preserves_listing_and_sets_frequency(cfg):
@@ -184,6 +207,7 @@ def test_authors_cli_dry_run_and_apply(tmp_path, monkeypatch):
             creator_surnames=["Lovelace"],
             first_author="Ada Lovelace",
             collection_paths=["BBNJ"],
+            extra="ORCID: 0000-0002-1825-0097",
         ),
         make_item(
             key="B",
@@ -206,6 +230,10 @@ def test_authors_cli_dry_run_and_apply(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPERFUL_PACK", "off")
     monkeypatch.setattr(cli_runtime, "_connect", lambda cfg, quiet=False: object())
     monkeypatch.setattr(cli_runtime, "_load_scope", lambda backend, **scope: loaded)
+    monkeypatch.setattr(
+        "paperful.snowball.orcid.orcid_researcher_urls",
+        lambda _id, getter=None: ["https://ada.github.io/papers/"],
+    )
 
     dry = runner.invoke(cli.app, ["authors", "-C", "BBNJ", "--config", str(config)])
     assert dry.exit_code == 0, dry.output
@@ -225,8 +253,14 @@ def test_authors_cli_dry_run_and_apply(tmp_path, monkeypatch):
     assert body["schema"] == SCHEMA
     pack = tmp_path / "state" / "author-packs" / "bbnj.proposed.toml"
     assert pack.is_file()
-    assert "lovelace|a" in pack.read_text(encoding="utf-8")
+    text = pack.read_text(encoding="utf-8")
+    assert "lovelace|a" in text
+    assert "https://ada.github.io/papers/" in text
+    assert "orcid" in text
     assert "snowball packs promote" in applied.output
+    assert "author-site listings" in applied.output
+    promoted = tmp_path / "state" / "author-packs" / "bbnj.toml"
+    assert not promoted.is_file()
 
     js = runner.invoke(
         cli.app,

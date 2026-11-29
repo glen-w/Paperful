@@ -365,6 +365,7 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[stuff].min_query_words` | `4` | Outline lane: skip empty/tiny section queries (thin headings still search) |
 | `[stuff].max_units` | `200` | Cap on searched claims; overflow rows skip as `over_cap` |
 | `[stuff].lane` | `manuscript` | `manuscript` (sentences) or `outline` (sections). CLI `--lane` overrides |
+| `[cite_support].nli` | `false` | Optional local NLI extra (`uv sync --extra cite-nli`). Off even if installed. Not a better search of held PDF text: it scores paraphrase of a **held** abstract, same-nouns-opposite-verb, and unrelated topic words. `paperful doctor` ambers only when this is on and the extra is missing. See [rag.md](rag.md#cite-support) |
 | `[snowball].default_tags` | `()` | Extra tags on snowball `--gate auto` / `apply` creates, with `--tag` and `from-<seed-slug>` |
 | `[snowball].search_keywords` | `true` | On `search` / `hybrid`, union OpenAlex keyword-tag matches with full-text hits. `--no-search-keywords` keeps full-text only. Tag-only + `--prioritize popular` + `--gate auto` is the usual off-topic flood — [auto-admin](snowball.md#auto-admin-find-widely-write-narrowly) |
 | `[snowball].prioritize` | `popular` | Hop-0 **search** / hybrid order: `popular` (citation count), `recency` (newest first), `historical` (oldest first). CLI `--prioritize`. OpenAlex `sort=` and the queue score; not topical relevance. Neighbour hops still use overlap rank. See [snowball](snowball.md) |

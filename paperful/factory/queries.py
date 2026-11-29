@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import Config
+from .genre import prompt_genre, prompt_topic_core
 from .schemas import QUERIES_SCHEMA
 
 CompleteJson = Callable[[str], dict[str, Any]]
@@ -81,7 +82,11 @@ def distill_queries(
         mode_cfg = "auto"
     max_q = _clamp_query_max(getattr(cfg, "factory_query_max", 6))
 
-    if mode_cfg == "off" or (mode_cfg == "auto" and is_simple_prompt(text)):
+    if mode_cfg == "off" or (
+        mode_cfg == "auto"
+        and is_simple_prompt(text)
+        and prompt_genre(text) != "briefing"
+    ):
         return _passthrough(text, max_q=max_q)
 
     if complete_json is None and not bool(getattr(cfg, "llm_enabled", False)):
@@ -195,11 +200,7 @@ def _fallback(text: str, *, max_q: int, note: str) -> QueryPack:
 
 
 def _fallback_core(text: str) -> str:
-    quoted = re.search(r'"([^"]{2,80})"', text)
-    if quoted:
-        return quoted.group(1).strip()
-    tokens = text.replace("\n", " ").split()
-    return " ".join(tokens[:6]).rstrip(".,;:")
+    return prompt_topic_core(text)
 
 
 def _clamp_query_max(raw: Any) -> int:

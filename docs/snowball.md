@@ -387,10 +387,11 @@ default).
 
 Opt-in `--author-site-preflight` writes `coauthors.json` and a **proposed**
 pack under `state/author-packs/`. `paperful authors -C … --apply` also seeds a
-proposed pack from in-library creator frequency (see [commands](commands.md)).
+proposed pack from in-library creator frequency (see [commands](commands.md))
+and runs the same listing fill (ORCID researcher URLs, then Twenty, then
+SearXNG if configured). Existing `listing_url` rows are left alone.
 `snowball packs promote <slug>` makes it available to the `author_site` grey
-lane (`grey:author_site`). Preflight tries ORCID researcher URLs first.
-A CRM and a metasearch can fill the rest; that is
+lane (`grey:author_site`). A CRM and a metasearch can fill the rest; that is
 [Twenty and SearXNG](#twenty-and-searxng). On fetch, `author_site` is a late
 lane (after open access and campus, before Scholar). Promote before relying
 on the pack. Paperful does not send mail.

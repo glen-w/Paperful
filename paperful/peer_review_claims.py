@@ -337,6 +337,7 @@ def attach_claim_sources(
     """Mutate ledger rows with cited-PDF locators. Returns skip reason or empty."""
     if not scope_items:
         return "no_scope"
+    from .cite_support import HeldWork, score_cite
     from .identity import LibraryFingerprint
     from .snowball.bibliography import parse_bibliography_entries
     from .peer_review_overlap import load_library_pages
@@ -387,12 +388,23 @@ def attach_claim_sources(
                 )
                 continue
             bound = bind_claim_to_pages(str(row.get("text") or ""), pages)
+            nli_on = bool(getattr(cfg, "cite_support_nli", False))
+            traced = score_cite(
+                str(row.get("text") or ""),
+                HeldWork(item_key=hit.item_key, pages=pages),
+                bound.get("loc") or "",
+                nli_enabled=nli_on,
+            )
+            status = bound["status"]
+            if traced.status in {"numeric_mismatch", "contradicted"}:
+                status = traced.status
             sources.append(
                 {
                     "item_key": hit.item_key,
-                    "status": bound["status"],
+                    "status": status,
                     "quote": bound["quote"][:200],
                     "loc": bound["loc"],
+                    **({"trace": traced.status} if traced.status != status or traced.status in {"numeric_mismatch", "contradicted"} else {}),
                 }
             )
         row["sources"] = sources
@@ -447,6 +459,36 @@ def attach_claim_sources(
                     ),
                     detail=(
                         f"Claim is thinly supported by held cited PDF text: {claim}"
+                    )[:500],
+                    source="claims",
+                    extra={"reviewer": "claims", "claim_id": cid},
+                )
+            )
+        elif "numeric_mismatch" in statuses:
+            extra.append(
+                make_finding(
+                    code="cite_numeric_mismatch",
+                    severity="info",
+                    lane="suggested",
+                    loc=str(row.get("loc") or ""),
+                    quote=claim,
+                    detail=(
+                        f"Claim number is not in held cited PDF text: {claim}"
+                    )[:500],
+                    source="claims",
+                    extra={"reviewer": "claims", "claim_id": cid},
+                )
+            )
+        elif "contradicted" in statuses:
+            extra.append(
+                make_finding(
+                    code="cite_source_contradicted",
+                    severity="info",
+                    lane="suggested",
+                    loc=str(row.get("loc") or ""),
+                    quote=claim,
+                    detail=(
+                        f"Claim polarity opposes held cited PDF text: {claim}"
                     )[:500],
                     source="claims",
                     extra={"reviewer": "claims", "claim_id": cid},

@@ -7,8 +7,13 @@ from unittest.mock import MagicMock
 
 import httpx
 
-from paperful.camofox_client import CamofoxClient, CamofoxLink
-from paperful.camofox_recover import _rank_pdf_links, run_camofox_recover
+from paperful.camofox_client import CamofoxClient, CamofoxError, CamofoxLink
+from paperful.camofox_recover import (
+    _rank_pdf_links,
+    juggler_mismatch_note,
+    reset_camofox_runtime,
+    run_camofox_recover,
+)
 from paperful.config import Config
 from paperful.routing import order_run, with_camofox_lane, with_recover_lane
 from paperful.sources import camofox as camofox_src
@@ -419,3 +424,66 @@ max_wall_s = 45
     assert loaded.camofox_during_run is False
     assert loaded.camofox_base_url == "http://127.0.0.1:9999"
     assert loaded.camofox_max_wall_s == 45.0
+
+
+def test_create_tab_error_includes_body():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/tabs"):
+            return httpx.Response(
+                500,
+                json={"error": "legacyInterceptor not described in this scheme"},
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    http = httpx.Client(transport=transport)
+    client = CamofoxClient("http://camofox.test", client=http)
+    try:
+        client.create_tab(user_id="paperful", session_key="k")
+    except CamofoxError as exc:
+        msg = str(exc)
+        assert "HTTP 500" in msg
+        assert "legacyInterceptor" in msg
+    else:
+        raise AssertionError("expected CamofoxError")
+
+
+def test_juggler_mismatch_latches_after_first_500(cfg: Config, monkeypatch):
+    reset_camofox_runtime()
+    cfg.camofox_enabled = True
+    cfg.camofox_base_url = "http://camofox.test"
+    hits = {"tabs": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/health"):
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "POST" and request.url.path.endswith("/tabs"):
+            hits["tabs"] += 1
+            return httpx.Response(
+                500,
+                text="Protocol error (Browser.setDownloadOptions): "
+                "legacyInterceptor not described in this scheme",
+            )
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+
+    class FakeClient(CamofoxClient):
+        def __init__(self, base_url: str, **kwargs: object) -> None:
+            http = httpx.Client(transport=transport)
+            super().__init__(base_url, client=http, timeout=5.0)
+
+    monkeypatch.setattr("paperful.camofox_recover.CamofoxClient", FakeClient)
+    first = run_camofox_recover(cfg, make_item())
+    assert first.pdf_bytes is None
+    assert "playwright-core@1.64.1" in first.note
+    assert juggler_mismatch_note(first.note)
+    second = run_camofox_recover(cfg, make_item())
+    assert second.note == first.note
+    assert hits["tabs"] == 1
+    ctx = Context(config=cfg, client=MagicMock())
+    cand = camofox_src.find(make_item(), ctx)
+    assert cand.outcome is Outcome.SKIPPED
+    reset_camofox_runtime()

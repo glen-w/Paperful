@@ -374,7 +374,7 @@ in the report; only people go into the pack. Promote before fetch.
 
 ```sh
 uv run paperful authors -C ocean/BBNJ                    # dry-run tables
-uv run paperful authors -C ocean/BBNJ --apply            # report + proposed pack
+uv run paperful authors -C ocean/BBNJ --apply            # report + proposed pack (ORCID listings if extra has an iD)
 uv run paperful snowball packs promote ocean-bbnj        # enable author_site
 uv run paperful run -C ocean/BBNJ                        # grey:author_site when names match
 ```
@@ -382,8 +382,10 @@ uv run paperful run -C ocean/BBNJ                        # grey:author_site when
 This library’s BBNJ folder is **`ocean/BBNJ`**, not a top-level `BBNJ`.
 
 Snowball `--author-site-preflight` is the frontier/co-author path to the same
-`state/author-packs/` files; `authors` is the in-library frequency path.
-A CRM and a metasearch can feed the same packs later; that setup is
+`state/author-packs/` files; `authors --apply` is the in-library frequency path
+and fills `listing_url` from ORCID researcher URLs (then Twenty / SearXNG when
+those are configured). Neither path auto-promotes. A CRM and a metasearch can
+feed the same packs later; that setup is
 [Twenty and SearXNG](snowball.md#twenty-and-searxng).
 
 ## 7. Reachout (ask authors, do not fetch)

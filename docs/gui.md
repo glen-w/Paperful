@@ -29,7 +29,7 @@ Three jobs sit on the default nav:
 | --- | --- | --- |
 | **Wanted** | `gaps`, `run`, `attach` | See missing PDFs, preview fetch, grab to `out/` (attach by default when the library can write) |
 | **Discover** | `snowball`, `authorwatch`, watches, `search` | Find new works (topic, person, or web grey hits), review, add metadata parents |
-| **Ask** | `ask`, `ask --from-file` | Cited answers from PDFs already copied to disk (`simple` / `advanced`; needs `[rag]` + `[llm]` and an index). Per-sentence support vs the index is CLI `ask --claim-check` (no LLM; not on this page) |
+| **Ask** | `ask`, `ask --from-file` | Cited answers from PDFs already copied to disk (`simple` / `advanced`; needs `[rag]` + `[llm]` and an index). Per-sentence support vs the index is CLI `ask --claim-check`; per-`[@key]` TRACE is `ask --cite-support` (no LLM; not on this page) |
 
 **Library**, **Activity**, and **System** support the loop. **Repair**, **Mirror**,
 **Index** (ingest / search / extract; **Briefs** is reached from it), **Peer review**, **Suggest edits**, **Stuff**, and **Settings** appear only
@@ -300,7 +300,7 @@ outline section. Writes `state/stuff/` (`pack.md` / `pack.json`). Needs
 **Stays CLI** (no GUI control): `session login`, `doctor --guide`, mid-run
 EZProxy re-login, snowball `approve-each`, `collections add`, Sci-Hub source
 toggles; Ask TTY multi-turn, `--show-context`, `--show-trace`, named run profiles,
-`ask --claim-check`, `paperful evidence`, and `summarize --receipts`
+`ask --claim-check`, `ask --cite-support`, `paperful evidence`, and `summarize --receipts`
 (Briefs summarize does not turn receipts on).
 `paperful all` / named run configs stay [workflows](workflows.md).
 

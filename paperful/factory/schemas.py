@@ -41,6 +41,8 @@ CORPUS_KEYS = frozenset(
         "year_span",
         "grey",
         "grey_reason",
+        "admit",
+        "fetch_sources",
         "fingerprint",
         "notes",
         "counts",
@@ -101,6 +103,12 @@ BANNER = (
 )
 
 GATE_NAMES = frozenset({"option", "corpus", "outline", "claims"})
+ADMIT_NAMES = frozenset({"oa", "campus", "author_site", "scholar", "scihub"})
+ADMIT_ALL = frozenset(ADMIT_NAMES)
+
+
+class AdmitError(ValueError):
+    """Unknown or empty admit token."""
 
 
 def factory_dir(cfg: Config, factory_id: str) -> Path:
@@ -111,6 +119,52 @@ def factory_search_window(cfg: Config) -> int:
     if cfg.factory_max_candidates is not None:
         return int(cfg.factory_max_candidates)
     return max(200, int(cfg.factory_cap))
+
+
+def parse_admit(raw: str | None) -> frozenset[str]:
+    """Fetch-lane families for factory collect. Default ``oa``. ``all`` / ``auto`` = every token."""
+    text = (raw or "oa").strip().lower() or "oa"
+    if text in {"all", "auto"}:
+        return ADMIT_ALL
+    tokens = [p.strip() for p in text.replace(" ", ",").split(",") if p.strip()]
+    if not tokens:
+        return frozenset({"oa"})
+    out: set[str] = set()
+    for tok in tokens:
+        if tok in {"all", "auto"}:
+            return ADMIT_ALL
+        if tok not in ADMIT_NAMES:
+            raise AdmitError(
+                f"factory admit {raw!r} must be oa, campus, author_site, scholar, "
+                "scihub, all, auto, or a comma list of those"
+            )
+        out.add(tok)
+    if "oa" not in out and out & {"campus", "author_site", "scholar", "scihub"}:
+        out.add("oa")
+    return frozenset(out) if out else frozenset({"oa"})
+
+
+def admit_canonical(admit: frozenset[str]) -> str:
+    if admit >= ADMIT_ALL:
+        return "all"
+    if admit == frozenset({"oa"}) or not admit:
+        return "oa"
+    order = ("oa", "campus", "author_site", "scholar", "scihub")
+    return ",".join(tok for tok in order if tok in admit)
+
+
+def sources_for_admit(admit: frozenset[str]) -> tuple[list[str], bool]:
+    """Source names plus whether to append Sci-Hub. OA is always the base."""
+    from ..config import EOI_SOURCES, OA_SOURCES
+
+    campus = "campus" in admit
+    listed = list(EOI_SOURCES if campus else OA_SOURCES)
+    if "author_site" in admit and "author_site" not in listed:
+        listed.append("author_site")
+    if "scholar" in admit and "scholar" not in listed:
+        listed.append("scholar")
+    enable_scihub = "scihub" in admit
+    return listed, enable_scihub
 
 
 def parse_gates(raw: str | None) -> frozenset[str]:

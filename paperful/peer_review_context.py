@@ -44,7 +44,8 @@ chronological domain narrative. Return JSON only:
 {"narrative": "one or two paragraphs placing the claims in that corpus"}
 Rules:
 - Ground the narrative in the passages and the excerpt. Do not invent papers.
-- If passages are empty, say the local corpus had no hits.
+- If passages are empty, say the local retrieve returned no passages. Do not
+  claim the field or literature lacks work.
 - No score, grade, or accept/reject.
 """
 
@@ -63,6 +64,7 @@ Return JSON only:
 Rules:
 - One question per distinct claim when possible. At most 6 questions.
 - Do not invent literature, titles, or DOIs. No score or accept/reject.
+- Do not ask whether the literature, corpus, or anyone lacks work.
 """
 
 _QA_NOVELTY_ANSWERS_SYSTEM = """You answer novelty and significance questions as a skeptic.
@@ -70,7 +72,8 @@ Return JSON only:
 {"pairs": [{"q": "question", "a": "answer grounded in the excerpt or passages"}]}
 Rules:
 - Answer only the given questions. Do not invent titles or DOIs.
-- If passages are empty, say so. No score or accept/reject.
+- If passages are empty, omit that question from pairs. Do not claim the
+  literature or corpus lacks the topic. No score or accept/reject.
 """
 
 _QA_SOUNDNESS_SYSTEM = """You audit technical soundness as a skeptic.
@@ -88,6 +91,7 @@ Rules:
 - Quotes MUST be substrings of the excerpt.
 - No overall score, grade, or accept/reject.
 - Do not claim plagiarism or misconduct.
+- Do not claim a literature gap from empty local retrieve.
 - At most 8 comments and 5 questions.
 """
 
@@ -616,10 +620,12 @@ def suggested_from_context(
         f"Omitted:\n{json.dumps(omitted, ensure_ascii=False, default=str)[:4000]}",
         "Context novelty questions",
     )
+    from .factory.absence import is_absence_question
+
     novelty_questions = [
         str(q).strip()
         for q in ((novelty_qs_raw or {}).get("questions") or [])
-        if str(q).strip()
+        if str(q).strip() and not is_absence_question(str(q))
     ][:6]
 
     novelty_local: list[dict[str, Any]] = []
@@ -675,7 +681,7 @@ def suggested_from_context(
         default=str,
     )[:_PASSAGES_CAP]
     novelty_pairs: list[Any] = []
-    if novelty_questions:
+    if novelty_questions and (answer_local or answer_remote):
         novelty_ans = one_call(
             _QA_NOVELTY_ANSWERS_SYSTEM,
             "Excerpt:\n"

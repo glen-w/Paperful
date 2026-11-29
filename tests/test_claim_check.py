@@ -143,7 +143,7 @@ def test_cli_file_without_claim_check_exits_1(tmp_path, cfg):
     )
     assert res.exit_code == 1
     out = (res.stdout or "") + (res.output or "")
-    assert "claim-check" in out.lower()
+    assert "claim-check" in out.lower() or "cite-support" in out.lower()
 
 
 def test_cli_claim_check_empty_index(tmp_path, cfg, monkeypatch):

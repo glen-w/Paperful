@@ -30,6 +30,31 @@ _USER_ID = "paperful"
 _MAX_LINK_TRIES = 4
 _DOWNLOAD_POLLS = 4
 _DOWNLOAD_PAUSE_S = 0.75
+# Playwright 1.65 sends Juggler downloadOptions.legacyInterceptor; Camoufox
+# binaries through 159-beta reject the field (daijro/camoufox#1103).
+_JUGGLER_MISMATCH_HINTS = (
+    "legacyinterceptor",
+    "not described in this scheme",
+    "setdownloadoptions",
+)
+_juggler_mismatch_note = ""
+
+
+def reset_camofox_runtime() -> None:
+    """Clear the process-wide Camoufox protocol-mismatch latch (tests)."""
+    global _juggler_mismatch_note
+    _juggler_mismatch_note = ""
+
+
+def juggler_mismatch_note(text: str) -> str:
+    low = (text or "").lower()
+    if any(hint in low for hint in _JUGGLER_MISMATCH_HINTS):
+        return (
+            "Camoufox Juggler rejects Playwright 1.65 Browser.setDownloadOptions "
+            "(legacyInterceptor). Pin playwright-core@1.64.1 in the camofox-browser "
+            "install and restart the server. See docs/camofox.md."
+        )
+    return ""
 
 
 @dataclass
@@ -41,19 +66,43 @@ class CamofoxResult:
 
 
 def camofox_server_ready(cfg: Config) -> bool:
+    ok, _detail = camofox_server_probe(cfg)
+    return ok
+
+
+def camofox_server_probe(cfg: Config) -> tuple[bool, str]:
+    """Health plus a dummy tab. ``(False, detail)`` when tabs cannot be created."""
     base = (cfg.camofox_base_url or "").strip()
     if not base:
-        return False
-    with CamofoxClient(base, timeout=5.0) as client:
-        return client.health()
+        return False, "camofox.base_url empty"
+    with CamofoxClient(base, timeout=8.0) as client:
+        if not client.health():
+            return False, "camofox server unreachable"
+        tab_id = ""
+        try:
+            tab_id = client.create_tab(
+                user_id=_USER_ID, session_key="paperful-probe", url="about:blank"
+            )
+        except CamofoxError as exc:
+            note = str(exc)
+            mismatch = juggler_mismatch_note(note)
+            return False, mismatch or note
+        finally:
+            if tab_id:
+                client.close_tab(tab_id, user_id=_USER_ID)
+            client.close_session(_USER_ID)
+    return True, ""
 
 
 def run_camofox_recover(
     cfg: Config, item: Item, url: str | None = None
 ) -> CamofoxResult:
+    global _juggler_mismatch_note
     start = (url or recover_start_url(item) or "").strip()
     if not start:
         return CamofoxResult(None, "no DOI or URL")
+    if _juggler_mismatch_note:
+        return CamofoxResult(None, _juggler_mismatch_note)
     base = (cfg.camofox_base_url or "").strip()
     if not base:
         return CamofoxResult(None, "camofox.base_url empty")
@@ -104,7 +153,12 @@ def run_camofox_recover(
 
             return CamofoxResult(None, "no downloadable pdf", final_url=start)
         except CamofoxError as exc:
-            return CamofoxResult(None, str(exc) or type(exc).__name__)
+            note = str(exc) or type(exc).__name__
+            mismatch = juggler_mismatch_note(note)
+            if mismatch:
+                _juggler_mismatch_note = mismatch
+                return CamofoxResult(None, mismatch)
+            return CamofoxResult(None, note)
         finally:
             if tab_id:
                 client.close_tab(tab_id, user_id=_USER_ID)

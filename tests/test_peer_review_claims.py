@@ -232,9 +232,9 @@ def test_attach_claim_sources_unrelated_page_is_unsupported(tmp_path):
     ]
     extra = []
     attach_claim_sources(ledger, doc, cfg, [_item()], extra=extra, comment_cap=8)
-    assert ledger[0]["source_status"] == "unsupported"
+    assert ledger[0]["source_status"] in {"unsupported", "numeric_mismatch"}
     codes = {f.code for f in extra}
-    assert "claim_source_unsupported" in codes
+    assert "claim_source_unsupported" in codes or "cite_numeric_mismatch" in codes
     assert "claim_cite_no_text" not in codes
 
 

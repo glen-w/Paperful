@@ -444,8 +444,9 @@ def authors(
     """Frequency report for creators in scope; seed a proposed field author pack.
 
     People are counted by name fingerprint; corporate ``name``-only creators are
-    orgs. Dry-run prints tables. ``--apply`` writes the report and merges top
-    people into a proposed pack (promote before ``author_site`` fetch).
+    orgs.     Dry-run prints tables. ``--apply`` writes the report and merges top
+    people into a proposed pack, filling blank listing URLs from ORCID
+    (promote before ``author_site`` fetch).
     """
     from paperful.authors_cmd import run_authors
 

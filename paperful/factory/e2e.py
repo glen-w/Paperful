@@ -18,6 +18,7 @@ def overlay_config(
     dest: Path,
     cap: int = 15,
     style: str = "apa",
+    finish_profile: str = "full",
 ) -> str:
     """TOML overlay inheriting paths from ``cfg``, pinning one LLM and factory on."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,7 @@ style = {style!r}
 gates = "option"
 hygiene = true
 resume = true
+finish_profile = {finish_profile!r}
 
 [peer_review]
 reviewers = []

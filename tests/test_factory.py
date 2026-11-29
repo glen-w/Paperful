@@ -27,7 +27,15 @@ from paperful.factory.finish import (
 )
 from paperful.factory.options import propose_options, validate_option, write_selection
 from paperful.factory.preflight import FactoryPreflightError, preflight
-from paperful.factory.schemas import BANNER, CURSOR_SCHEMA, empty_cursor, parse_gates
+from paperful.factory.schemas import (
+    BANNER,
+    CURSOR_SCHEMA,
+    AdmitError,
+    empty_cursor,
+    parse_admit,
+    parse_gates,
+    sources_for_admit,
+)
 from paperful.factory.strengthen import strengthen_outline
 from paperful.factory.write import (
     FactoryWriteError,
@@ -63,12 +71,43 @@ def test_parse_gates_tokens():
     assert parse_gates("corpus,claims") == {"corpus", "claims"}
 
 
+def test_parse_admit_tokens():
+    assert parse_admit(None) == frozenset({"oa"})
+    assert parse_admit("oa") == frozenset({"oa"})
+    assert "scihub" in parse_admit("all")
+    assert parse_admit("auto") == parse_admit("all")
+    assert parse_admit("oa,campus,author_site") == {
+        "oa",
+        "campus",
+        "author_site",
+    }
+    with pytest.raises(AdmitError):
+        parse_admit("libgen")
+    names, enable_scihub = sources_for_admit(parse_admit("all"))
+    assert "ezproxy" in names
+    assert "scholar" in names
+    assert enable_scihub is True
+    names_oa, sci_oa = sources_for_admit(parse_admit("oa"))
+    assert "ezproxy" not in names_oa
+    assert sci_oa is False
+
+
 def test_golden_cursor_keys():
     payload = json.loads(FIX.read_text(encoding="utf-8"))
     assert payload["schema"] == CURSOR_SCHEMA
     assert CURSOR_KEYS <= payload.keys()
     empty = empty_cursor(factory_id="x", prompt="p", collection="c")
     assert CURSOR_KEYS <= empty.keys()
+
+
+def test_load_config_write_qa_keys(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'email = "t@example.org"\n[factory]\nwrite_qa = false\nwrite_qa_max = 2\n'
+    )
+    cfg = load_config(path)
+    assert cfg.factory_write_qa is False
+    assert cfg.factory_write_qa_max == 2
 
 
 def test_config_check_unknown_factory_key(tmp_path: Path):
@@ -92,6 +131,11 @@ def test_config_check_negative_cap_and_eoi_preset(tmp_path: Path):
     issues = check_config(path)
     assert any("cap 0" in i for i in issues)
     assert any("preset eoi" in i for i in issues)
+    path.write_text(
+        'email = "t@example.org"\n[factory]\npreset = "eoi"\nadmit = "all"\n'
+    )
+    issues = check_config(path)
+    assert not any("preset eoi" in i for i in issues)
 
 
 def test_load_config_rejects_plots(tmp_path: Path):
@@ -207,6 +251,101 @@ def test_collect_cap_and_grey_skip(tmp_path: Path):
     assert "DDDDDDDD" not in result.new_parents
     assert result.grey_reason == "grey_search_skipped"
     assert (tmp_path / "state" / "factory" / "run1" / "corpus.json").is_file()
+
+
+def test_preflight_admit_all_allows_campus_preset(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path, factory_preset="eoi", factory_admit="all"))
+    preflight(cfg, collection="Demo", prompt="hello", admit="all")
+
+
+def test_preflight_eoi_without_campus_refused(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path, factory_preset="eoi"))
+    with pytest.raises(FactoryPreflightError, match="campus admit"):
+        preflight(cfg, collection="Demo", prompt="hello")
+
+
+def test_preflight_admit_scihub_allowed(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    preflight(cfg, collection="Demo", prompt="hello", admit="scihub")
+
+
+def test_cli_factory_help_lists_admit():
+    res = runner.invoke(cli.app, ["factory", "run", "--help"])
+    if res.exit_code != 0:
+        res = runner.invoke(cli.app, ["factory", "--help"])
+    assert res.exit_code == 0, res.stdout
+    assert "--admit" in (res.stdout or "")
+
+
+def test_collect_admit_all_records_fetch_sources(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path, factory_cap=2, factory_admit="all"))
+    rows = [
+        {"status": "exists", "item_key": "AAAAAAAA", "has_pdf": True, "year": 2020},
+        {"status": "new", "created_key": "BBBBBBBB", "year": 2021},
+    ]
+    hooks = CollectHooks(
+        snowball=lambda *_a, **_k: {"rows": rows},
+        grey=lambda *_a, **_k: {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+        },
+        run_pdfs=lambda *_a, **_k: {"ok": True},
+        gaps=lambda *_a, **_k: [],
+        rag_ingest=lambda *_a, **_k: None,
+    )
+    result = collect(cfg, prompt="q", collection="Demo", factory_id="run-admit", hooks=hooks)
+    assert result.admit == "all"
+    assert "scholar" in result.fetch_sources
+    assert "scihub" in result.fetch_sources
+    card = json.loads(
+        (tmp_path / "state" / "factory" / "run-admit" / "corpus.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert card["admit"] == "all"
+    assert card["fetch_sources"] == result.fetch_sources
+    assert "held_by_label" in card["counts"]
+
+
+def test_collect_held_by_label_from_wins(tmp_path: Path):
+    from paperful.fetch_wins import record_win
+
+    cfg = _enable(_cfg(tmp_path, factory_cap=2))
+    record_win(
+        cfg,
+        item_key="AAAAAAAA",
+        source="unpaywall",
+        start_url="https://example.org/a.pdf",
+        final_url="https://example.org/a.pdf",
+        win="oa",
+    )
+    record_win(
+        cfg,
+        item_key="BBBBBBBB",
+        source="scihub",
+        start_url="https://example.org/b.pdf",
+        final_url="https://example.org/b.pdf",
+        win="pirate",
+    )
+    rows = [
+        {"status": "exists", "item_key": "AAAAAAAA", "has_pdf": True, "year": 2020},
+        {"status": "new", "created_key": "BBBBBBBB", "year": 2021},
+    ]
+    hooks = CollectHooks(
+        snowball=lambda *_a, **_k: {"rows": rows},
+        grey=lambda *_a, **_k: {
+            "status": "skipped",
+            "reason": "grey_search_skipped",
+            "rows": [],
+        },
+        run_pdfs=lambda *_a, **_k: {"ok": True},
+        gaps=lambda *_a, **_k: [],
+        rag_ingest=lambda *_a, **_k: None,
+    )
+    result = collect(cfg, prompt="q", collection="Demo", factory_id="run-wins", hooks=hooks)
+    assert result.held_by_label.get("oa") == 1
+    assert result.held_by_label.get("pirate") == 1
 
 
 def test_collect_eoi_refused(tmp_path: Path):
@@ -435,9 +574,46 @@ def test_option_validator_drops_free_text_and_absence(tmp_path: Path):
         )
         == "thin_keyset"
     )
-    assert validate_option(
-        bad_key, retrieved_keys=retrieved, methods_passages=False
-    ) == ("free_text_key")
+    assert (
+        validate_option(bad_key, retrieved_keys=retrieved, methods_passages=False)
+        == "free_text_key"
+    )
+    pool = {f"{i:08X}"[-8:] for i in range(100)}
+    first = sorted(pool)[0]
+    thin_review = {
+        "approach": "review",
+        "sections": [
+            {
+                "heading": "Abstract",
+                "item_keys": [first],
+            },
+            {"heading": "Methods", "item_keys": [first]},
+            {"heading": "Policy implications", "item_keys": [first]},
+        ],
+    }
+    assert (
+        validate_option(
+            thin_review,
+            retrieved_keys=pool,
+            methods_passages=False,
+            held_pdfs=pool,
+        )
+        == "thin_keyset"
+    )
+    missing_named = {
+        "approach": "review",
+        "sections": [{"heading": "Background", "item_keys": [first]}],
+    }
+    assert (
+        validate_option(
+            missing_named,
+            retrieved_keys=pool,
+            methods_passages=False,
+            held_pdfs=pool,
+            prompt="institutional arrangements and cross-cutting themes",
+        )
+        == "missing_prompt_section"
+    )
 
 
 def test_propose_options_refuses_empty_index(tmp_path: Path):
@@ -552,7 +728,7 @@ def test_run_factory_fewer_than_two_options(tmp_path: Path, monkeypatch):
             collection=["Demo"],
             config=None,
             fmt="text",
-            gates="none",
+            gates="option",
             hooks=_collect_hooks(),
             propose=propose,
             retrieved_keys={"AAAAAAAA"},
@@ -600,6 +776,42 @@ def test_continue_refuses_stale_live_fingerprint(tmp_path: Path):
             live_fingerprint="newhash",
         )
     assert exc.value.exit_code == 1
+
+
+def test_continue_adopts_live_fingerprint_after_unflushed_write(tmp_path: Path):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import _continue_body
+
+    cfg = _enable(_cfg(tmp_path))
+    payload = empty_cursor(factory_id="run-adopt", prompt="q", collection="Demo")
+    payload["fingerprint"] = "oldhash"
+    payload["stage"] = "write"
+    payload["status"] = "running"
+    write_cursor(cfg, payload)
+    with pytest.raises(typer.Exit):
+        _continue_body(
+            Console(),
+            cfg,
+            factory_id="run-adopt",
+            option_id=1,
+            fmt="text",
+            style=None,
+            csl=None,
+            retrieve=None,
+            complete=None,
+            finish_steps=None,
+            records=None,
+            cite_runner=None,
+            unread=None,
+            public_dois=None,
+            fingerprint="oldhash",
+            json_out=False,
+            check_live=True,
+            live_fingerprint="newhash",
+        )
+    assert load_cursor(cfg, "run-adopt")["fingerprint"] == "newhash"
 
 
 def test_propose_options_needs_two_survivors(tmp_path: Path):
@@ -739,6 +951,22 @@ def test_filter_sentence_honesty():
     )
     assert ok and reason is None
     dropped, reason = filter_sentence(
+        "conclude that MGRs are shared [@AAAAAAAA, p. 1]",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert dropped is None and reason == "fragment"
+    dropped, reason = filter_sentence(
+        "Humphries et al. [@AAAAAAAA, p. 1]",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert dropped is None and reason == "fragment"
+    dropped, reason = filter_sentence(
         "Smooth prose with no cite.",
         allowed=allowed,
         public_dois=set(),
@@ -832,6 +1060,168 @@ def test_split_draft_sentences_keeps_pp_markers():
     ]
 
 
+def test_write_draft_injects_operator_prompt(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Briefing",
+        "option_id": 1,
+        "question": "concise briefing on proven technique/approaches for managing bipolar II",
+        "sections": [
+            {
+                "heading": "Named techniques and approaches",
+                "job": "Name the techniques.",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+    selection = {
+        "allowed_keys": ["AAAAAAAA"],
+        "public_metadata_dois": [],
+        "question": option["question"],
+    }
+    seen: list[str] = []
+
+    def retrieve(query, _keys):
+        seen.append(query)
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "IPSRT weekly sessions"}]
+
+    def complete(prompt):
+        seen.append(prompt)
+        return "Interpersonal social rhythm therapy is used [@AAAAAAAA, p. 1]."
+
+    write_draft(
+        cfg,
+        factory_id="run-brief",
+        option=option,
+        selection=selection,
+        retrieve=retrieve,
+        complete=complete,
+    )
+    assert any("bipolar II" in row for row in seen)
+    assert any("Operator prompt:" in row for row in seen)
+
+
+def test_write_draft_qa_keeps_new_locator(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "Name the techniques.",
+                "item_keys": ["AAAAAAAA", "BBBBBBBB"],
+                "locators": [
+                    {"item_key": "AAAAAAAA", "pages": "1"},
+                    {"item_key": "BBBBBBBB", "pages": "2"},
+                ],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA", "BBBBBBBB"],
+    }
+    selection = {
+        "allowed_keys": ["AAAAAAAA", "BBBBBBBB"],
+        "public_metadata_dois": [],
+    }
+
+    def retrieve(query, _keys):
+        if "dose" in (query or "").lower():
+            return [
+                {"item_key": "BBBBBBBB", "pages": "2", "text": "held trials used 20 mg"}
+            ]
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "IPSRT weekly sessions"}]
+
+    def complete(prompt):
+        if "Return JSON only" in prompt:
+            return (
+                '{"questions": ["Has anyone studied this?", "What dose is reported?"]}'
+            )
+        if "BBBBBBBB" in prompt.split("Allowed keys:", 1)[-1].split("\n", 1)[0]:
+            return "Held trials used 20 mg [@BBBBBBBB, p. 2]."
+        return "Interpersonal social rhythm therapy is used [@AAAAAAAA, p. 1]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-qa",
+        option=option,
+        selection=selection,
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert "[@AAAAAAAA, p. 1]" in draft
+    assert "[@BBBBBBBB, p. 2]" in draft
+    notes = (tmp_path / "state" / "factory" / "run-qa" / "paper" / "notes.md").read_text(
+        encoding="utf-8"
+    )
+    assert "qa_dropped_absence" in notes
+    assert "nobody has done this" not in draft.lower()
+    meta = json.loads(
+        (
+            tmp_path / "state" / "factory" / "run-qa" / "paper" / "write_meta.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert meta["sections"][0]["qa_kept"] >= 1
+    assert meta["sections"][0]["qa_dropped_absence"]
+
+
+def test_write_draft_qa_empty_hits_skips_complete(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+    calls = {"complete": 0}
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "held passage"}]
+
+    def complete(prompt):
+        calls["complete"] += 1
+        if "Return JSON only" in prompt:
+            return '{"questions": ["What mechanisms remain?"]}'
+        return "Supported fact [@AAAAAAAA, p. 1]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-qa-empty",
+        option=option,
+        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert calls["complete"] == 2
+    assert "nobody has done this" not in draft.lower()
+    notes = (
+        tmp_path / "state" / "factory" / "run-qa-empty" / "paper" / "notes.md"
+    ).read_text(encoding="utf-8")
+    assert "qa_no_hits" in notes
+    meta = json.loads(
+        (
+            tmp_path
+            / "state"
+            / "factory"
+            / "run-qa-empty"
+            / "paper"
+            / "write_meta.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert meta["sections"][0]["qa_kept"] == 0
+    assert meta["sections"][0]["qa_no_hits"]
+
+
 def test_write_draft_drops_unmarked(tmp_path: Path):
     cfg = _enable(_cfg(tmp_path))
     option = {
@@ -869,6 +1259,44 @@ def test_write_draft_drops_unmarked(tmp_path: Path):
     assert "[@AAAAAAAA, p. 1]" in draft
     assert "Unmarked hallucination" in dropped
     assert "Unmarked hallucination" not in draft
+
+
+def test_write_draft_keeps_paragraph_breaks(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "held passage"}]
+
+    def complete(_prompt):
+        return (
+            "First kept sentence [@AAAAAAAA, p. 1]. Second kept [@AAAAAAAA, p. 1].\n\n"
+            "Next paragraph [@AAAAAAAA, p. 1]."
+        )
+
+    result = write_draft(
+        cfg,
+        factory_id="run-para",
+        option=option,
+        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert "\n\n" in draft.split("## Background", 1)[1]
+    assert draft.count("[@AAAAAAAA, p. 1]") == 3
 
 
 def test_write_draft_remaps_typo_citekey(tmp_path: Path):
@@ -984,8 +1412,9 @@ def test_write_draft_lists_unread(tmp_path: Path):
         unread={"UNREADKY"},
     )
     draft = result.draft_path.read_text(encoding="utf-8")
-    assert "## Not read" in draft
-    assert "- UNREADKY" in draft
+    notes = result.draft_path.parent.joinpath("notes.md").read_text(encoding="utf-8")
+    assert "## Not read" not in draft
+    assert "UNREADKY" in notes
 
 
 def test_empty_retrieve_omits_section(tmp_path: Path):
@@ -1382,10 +1811,45 @@ def test_finish_skip_until_screen(tmp_path: Path):
     assert "screened" in result.draft_path.read_text(encoding="utf-8")
 
 
-def test_default_finish_steps_run_offline(tmp_path: Path):
+def test_finish_applies_text_when_optional_extra_skipped(tmp_path: Path):
+    from paperful.factory.finish import finish_draft
+    from paperful.factory.schemas import BANNER
+
+    paper = tmp_path / "state" / "factory" / "run-opt-skip" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\nKeep [@AAAAAAAA, abstract].\n",
+        encoding="utf-8",
+    )
+    cfg = _enable(_cfg(tmp_path))
+
+    def critique(_cfg, working, _ctx):
+        body = working.read_text(encoding="utf-8")
+        return {
+            "text": body.replace("Keep", "Keep still"),
+            "skipped": "ai_model_unavailable",
+        }
+
+    result = finish_draft(
+        cfg,
+        factory_id="run-opt-skip",
+        option={"option_id": 1, "allowed_keys": ["AAAAAAAA"]},
+        selection={"allowed_keys": ["AAAAAAAA"]},
+        steps={"critique_revise": critique},
+    )
+    text = result.draft_path.read_text(encoding="utf-8")
+    assert "Keep still" in text
+    notes = (paper / "notes.md").read_text(encoding="utf-8")
+    assert "hygiene review note: critique_revise" in notes
+
+
+def test_default_finish_steps_run_offline(tmp_path: Path, monkeypatch):
     from paperful.factory.finish import default_finish_steps, finish_draft
     from paperful.factory.schemas import BANNER
 
+    monkeypatch.setattr(
+        "paperful.factory.finish._factory_llm_client", lambda _cfg: None
+    )
     paper = tmp_path / "state" / "factory" / "run-d" / "paper"
     paper.mkdir(parents=True)
     (paper / "draft.md").write_text(
@@ -1403,6 +1867,8 @@ def test_default_finish_steps_run_offline(tmp_path: Path):
     assert result.draft_path.is_file()
     names = set(default_finish_steps(cfg))
     assert "evidence" in names and "tell_loop" in names
+    assert "critique_revise" in names
+    assert "peer_review" not in names
 
 
 def test_continue_outline_and_claims_gates(tmp_path: Path, monkeypatch):
@@ -1470,3 +1936,204 @@ def test_continue_outline_and_claims_gates(tmp_path: Path, monkeypatch):
         "needs_human",
         "done",
     }
+
+
+def test_write_draft_batches_passages(tmp_path: Path):
+    from dataclasses import replace
+
+    cfg = replace(
+        _enable(_cfg(tmp_path)),
+        factory_write_batch=1,
+        factory_write_cover_cap=8,
+        factory_write_per_key=2,
+    )
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "approach": "argument",
+        "question": "How do institutions interact?",
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "Develop the mechanism.",
+                "item_keys": ["AAAAAAAA", "BBBBBBBB"],
+                "locators": [
+                    {"item_key": "AAAAAAAA", "pages": "1"},
+                    {"item_key": "BBBBBBBB", "pages": "1"},
+                ],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA", "BBBBBBBB"],
+    }
+    prompts: list[str] = []
+
+    def retrieve(_q, keys):
+        rows = [
+            {"item_key": "AAAAAAAA", "pages": "1", "text": "first held passage"},
+            {"item_key": "BBBBBBBB", "pages": "1", "text": "second held passage"},
+        ]
+        want = set(keys or [])
+        return [row for row in rows if row["item_key"] in want]
+
+    def complete(prompt):
+        prompts.append(prompt)
+        if "BBBBBBBB" in prompt.split("Allowed keys:", 1)[-1].split("\n", 1)[0]:
+            return "Second paper disagrees [@BBBBBBBB, p. 1]."
+        return "First paper states a mechanism [@AAAAAAAA, p. 1]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-batch",
+        option=option,
+        selection={"allowed_keys": ["AAAAAAAA", "BBBBBBBB"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    draft = result.draft_path.read_text(encoding="utf-8")
+    assert len(prompts) >= 2
+    assert "[@AAAAAAAA, p. 1]" in draft
+    assert "[@BBBBBBBB, p. 1]" in draft
+    assert "Already covered in this section" in prompts[1]
+    meta = json.loads(
+        (tmp_path / "state" / "factory" / "run-batch" / "paper" / "write_meta.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert meta["schema"] == "paperful.factory.write_meta.v1"
+
+
+def test_write_draft_allows_outline_locator_not_in_retrieve_pages(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "title": "Review",
+        "option_id": 1,
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "job",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [{"item_key": "AAAAAAAA", "pages": "p. 10"}],
+            }
+        ],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "p. 10", "text": "held on ten"}]
+
+    def complete(_prompt):
+        return "Locator from the outline is kept [@AAAAAAAA, p. 10]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-loc",
+        option=option,
+        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    assert "[@AAAAAAAA, p. 10]" in result.draft_path.read_text(encoding="utf-8")
+
+
+def test_strengthen_unique_locators_and_subsection(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    option = {
+        "option_id": 1,
+        "title": "Review",
+        "approach": "review",
+        "question": "Q",
+        "allowed_keys": ["AAAAAAAA", "BBBBBBBB"],
+        "sections": [
+            {
+                "heading": "Background",
+                "job": "j",
+                "item_keys": ["AAAAAAAA"],
+                "locators": [
+                    {"item_key": "AAAAAAAA", "pages": "p. 1"},
+                    {"item_key": "AAAAAAAA", "pages": "p. 1"},
+                ],
+            }
+        ],
+    }
+    dest = tmp_path / "state" / "factory" / "run-sub" / "options"
+    dest.mkdir(parents=True)
+    (dest / "1.json").write_text(json.dumps(option), encoding="utf-8")
+    (dest / "1.md").write_text("# t\n", encoding="utf-8")
+    write_selection(cfg, factory_id="run-sub", option=option, fingerprint="abc")
+
+    def stuff(_cfg, _path, _lane):
+        return {
+            "rows": [
+                {
+                    "heading": "Background",
+                    "hits": [
+                        {
+                            "item_key": "AAAAAAAA",
+                            "passage": "held quote",
+                            "pages": "p. 1",
+                        }
+                    ],
+                }
+            ]
+        }
+
+    def review(_cfg, _path):
+        return {
+            "findings": [
+                {
+                    "code": "outline_gap",
+                    "heading": "Warrant",
+                    "parent": "Background",
+                    "job": "Add the warrant.",
+                    "locators": [{"item_key": "BBBBBBBB", "pages": "abstract"}],
+                }
+            ]
+        }
+
+    out = strengthen_outline(
+        cfg,
+        factory_id="run-sub",
+        option=option,
+        fingerprint="abc",
+        stuff=stuff,
+        review=review,
+    )
+    locs = out["sections"][0]["locators"]
+    assert len(locs) == 1
+    subs = out["sections"][0]["subsections"]
+    assert subs[0]["heading"] == "Warrant"
+    assert "BBBBBBBB" in subs[0]["item_keys"]
+
+
+def test_stuff_inserts_into_citing_section_not_before_refs():
+    text = (
+        "## Background\n\nBody [@AAAAAAAA, abstract].\n\n"
+        "## Other\n\nUnrelated [@CCCCCCCC, abstract].\n\n"
+        "## References\n\n- A\n"
+    )
+    out = grounded_stuff_insert(
+        text,
+        [
+            {
+                "item_key": "AAAAAAAA",
+                "passage": "Quoted span that is long enough to count as a usable sentence.",
+                "pages": "2",
+            }
+        ],
+        allowed_keys={"AAAAAAAA"},
+    )
+    bg, rest = out.split("## Other", 1)
+    assert "Quoted span that is long enough" in bg
+    assert "Quoted span that is long enough" not in rest
+    skipped = grounded_stuff_insert(
+        text,
+        [
+            {
+                "item_key": "BBBBBBBB",
+                "passage": "Quoted span that is long enough to count as a usable sentence.",
+                "pages": "2",
+            }
+        ],
+        allowed_keys={"BBBBBBBB"},
+    )
+    assert skipped == text

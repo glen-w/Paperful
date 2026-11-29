@@ -261,6 +261,7 @@ uv run paperful ask "…" --format json      # one paperful.agent.json.v1 object
 uv run paperful ask "…" --focus gaps       # prompt preset (default|questions|gaps|methods|answered|conflict)
 uv run paperful ask --from-file questions.txt -C ocean/BBNJ   # batch → state/ask-batch/
 uv run paperful ask --claim-check --file ./draft.md -C ocean/BBNJ
+uv run paperful ask --cite-support --file ./draft.md -C ocean/BBNJ
 uv run paperful ask                        # prompt for several; follow-ups share a thread
 uv run paperful ask --thread new "…"       # start a stored thread
 uv run paperful ask --thread <id> "and the EIA part?"
@@ -305,6 +306,29 @@ Fail closed when `[rag]` is off or the index is empty. Writes
 `state/ask-claims/<stamp>/` (`paperful.claim_check.v1` + `pack.md`).
 `--apply` and `--from-file` are not valid here. Cited works only, on a
 peer-review pack: `--lane claims` with `-C` — {ref}`Peer review <optional-claims>`.
+
+### Cite-support
+
+`paperful ask --cite-support --file DRAFT` (or `--item KEY`) checks each
+`[@key]` / `[@key, p. N]` against **that work’s** held pages, or the
+ingested abstract stub. It does not search the rest of the library.
+Factory finish comments misses; it does not drop sentences (whole-index
+`ask --claim-check` still drops unsupported). Writes
+`state/cite-support/<stamp>/` (`paperful.cite_support.v1` + `pack.md`).
+`--apply` and `--from-file` are not valid here. Exclusive with
+`--claim-check`.
+
+Held full text: content-word overlap and TRACE numbers/units **are** the
+check. Optional `[cite_support].nli` (`paperful[cite-nli]`) is **not** a
+better search of the PDF. It exists for three jobs string search misses:
+
+1. **Entailment from a held abstract** — paraphrase of an unread stub or
+   `[@key, abstract]`. Never fetches Crossref/OpenAlex abstracts.
+2. **Same nouns, opposite verb** — high overlap that looks supported.
+3. **Unrelated / neutral** — topic words in an off-claim paragraph.
+
+Skip if the extra is missing (`nli_skipped: extra_missing`). TRACE
+`numeric_mismatch` wins over NLI entailment. Not a truth verdict.
 
 The marker in the text, the paper, the pages the passages came from, and the
 item key. When the model cites nothing, the retrieved papers are listed as

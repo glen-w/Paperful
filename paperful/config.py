@@ -431,22 +431,28 @@ class Config:
     stuff_min_query_words: int = 4
     stuff_max_units: int = 200
     stuff_lane: str = "manuscript"  # manuscript | outline
+    # Per-cite TRACE always; local NLI extra off even if installed.
+    cite_support_nli: bool = False
     # `paperful factory`: off until the operator sets enabled.
     factory_enabled: bool = False
     factory_cap: int = 100
     factory_max_candidates: int | None = None
     factory_auto_apply: bool = True
     factory_preset: str = "oa"
+    factory_admit: str = "oa"
     factory_grey: str = "if_configured"
     factory_hop_depth: int = 1
     factory_per_hop_limit: int = 3
     factory_per_hop_rank: str = "most-cited"
     factory_options: int = 3
+    factory_options_attempts: int = 3
     factory_write: bool = True
     factory_cite_insert: str = "grounded"
     factory_plots: bool = False
     factory_gates: str = "option"
     factory_hygiene: bool = True
+    factory_finish_profile: str = "full"  # full | light
+    factory_finish_timeout_s: float = 0  # 0 = max(llm_timeout_s, 600)
     factory_ai_model: str = "if_available"
     factory_forensics: str = "if_available"
     factory_critic: bool = True
@@ -456,6 +462,13 @@ class Config:
     factory_lanes: str = "full"
     factory_query_distill: str = "auto"  # auto | on | off
     factory_query_max: int = 6
+    factory_cover_cap: int = 0  # 0 = auto (100 keys when the shelf is large)
+    factory_write_cover_cap: int = 24
+    factory_write_per_key: int = 3
+    factory_write_batch: int = 4
+    factory_write_qa: bool = True
+    factory_write_qa_max: int = 4
+    factory_deepen: str = "unused"  # unused | off
     searxng_base_url: str = ""
     # `paperful search` / Discover Web. CLI --max / --probe override when set.
     search_max: int = 20

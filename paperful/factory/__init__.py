@@ -15,6 +15,7 @@ from .schemas import (
     SELECTION_SCHEMA,
     factory_dir,
     factory_search_window,
+    parse_admit,
     parse_gates,
 )
 
@@ -31,5 +32,6 @@ __all__ = [
     "SELECTION_SCHEMA",
     "factory_dir",
     "factory_search_window",
+    "parse_admit",
     "parse_gates",
 ]

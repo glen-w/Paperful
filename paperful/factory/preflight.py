@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..config import Config
-from .schemas import parse_gates
+from .schemas import AdmitError, parse_admit, parse_gates
 
 
 class FactoryPreflightError(ValueError):
@@ -20,6 +20,7 @@ def preflight(
     collection: str,
     prompt: str,
     gates: str | None = None,
+    admit: str | None = None,
     style: str | None = None,
     csl: str | None = None,
 ) -> None:
@@ -44,12 +45,17 @@ def preflight(
     if int(cfg.factory_cap) <= 0:
         raise FactoryPreflightError("[factory].cap 0 is a config error")
     preset = (cfg.factory_preset or "oa").strip().lower()
-    if preset == "eoi":
+    try:
+        admit_set = parse_admit(admit if admit is not None else cfg.factory_admit)
+    except AdmitError as exc:
+        raise FactoryPreflightError(str(exc)) from exc
+    if preset == "eoi" and "campus" not in admit_set:
         raise FactoryPreflightError(
-            "[factory].preset eoi needs a campus login and is refused unattended"
+            "[factory].preset eoi needs campus admit (admit campus or all) "
+            "and is refused unattended without it"
         )
-    if preset != "oa":
-        raise FactoryPreflightError("[factory].preset must be oa")
+    if preset not in {"oa", "eoi"}:
+        raise FactoryPreflightError("[factory].preset must be oa or eoi")
     parse_gates(gates if gates is not None else cfg.factory_gates)
     for raw in (csl, style):
         text = str(raw or "").strip().lower()

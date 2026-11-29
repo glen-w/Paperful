@@ -319,6 +319,11 @@ pack on disk.
    fixture shape; a private draft is the dogfood). Acceptance: every
    supported row has a quote that occurs in the indexed chunk; a
    sentence with no hit is `unsupported`, never a guessed citation.
+1b. **Per-cite TRACE** (shipped). `ask --cite-support` and factory
+   `cite_support` bind `[@key]` to **that** work’s held pages (or ingested
+   abstract stub). Optional `[cite_support].nli` extra is not a better
+   search of the body: abstract entailment, opposite-verb contradiction,
+   unrelated/neutral. Existence ≠ claim support still holds.
 2. **Living brief diff**, only if (1) is actually opened. Themes,
    contested points, gaps — the [briefs buffet](#after-110-briefs-ask)
    — filed as a collection note. A second run prints added and removed

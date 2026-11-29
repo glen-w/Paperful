@@ -59,7 +59,7 @@ def strengthen_outline(
                         "pages": str(hit.get("pages") or "abstract"),
                     }
                 )
-                section["locators"] = locators
+                section["locators"] = unique_locators(locators)
                 keys = list(section.get("item_keys") or [])
                 if key not in keys:
                     keys.append(key)
@@ -78,7 +78,7 @@ def strengthen_outline(
     sections = list(option.get("sections") or [])
     for finding in findings:
         code = str(finding.get("code") or "")
-        if code == "outline_gap":
+        if code in {"outline_gap", "outline_balance"}:
             locators = list(finding.get("locators") or [])
             if not locators:
                 locators = _gap_locators(
@@ -92,26 +92,32 @@ def strengthen_outline(
                 if str(loc.get("item_key") or "") in allowed
             ]
             if not passage_keys:
-                notes.append(
-                    f"outline_gap without a passage: {finding.get('quote') or finding.get('message') or 'unnamed'}"
-                )
+                if code == "outline_gap":
+                    notes.append(
+                        f"outline_gap without a passage: {finding.get('quote') or finding.get('message') or 'unnamed'}"
+                    )
                 continue
             heading = str(
                 finding.get("heading") or finding.get("quote") or "Added section"
-            )
+            ).lstrip("#").strip()
+            parent = _parent_heading(finding, sections)
+            sub = {
+                "heading": heading,
+                "job": str(finding.get("job") or "Fill the named gap."),
+                "item_keys": passage_keys,
+                "locators": unique_locators(
+                    [{"item_key": k, "pages": "abstract"} for k in passage_keys]
+                ),
+                "thin": False,
+            }
+            if parent and _attach_subsection(sections, parent, sub):
+                continue
             if any(s.get("heading") == heading for s in sections):
                 continue
-            sections.append(
-                {
-                    "heading": heading,
-                    "job": str(finding.get("job") or "Fill the named gap."),
-                    "item_keys": passage_keys,
-                    "locators": [
-                        {"item_key": k, "pages": "abstract"} for k in passage_keys
-                    ],
-                    "thin": False,
-                }
-            )
+            if code == "outline_balance" and not parent:
+                notes.append(f"outline_balance: {heading}")
+                continue
+            sections.append(sub)
         elif code == "outline_sequence":
             order = list(finding.get("order") or [])
             if order:
@@ -123,6 +129,11 @@ def strengthen_outline(
             notes.append(f"{code} may narrow the question; the selection stays frozen")
 
     option = dict(option)
+    for section in sections:
+        section["locators"] = unique_locators(list(section.get("locators") or []))
+        for sub in section.get("subsections") or []:
+            if isinstance(sub, dict):
+                sub["locators"] = unique_locators(list(sub.get("locators") or []))
     option["sections"] = sections
     option["question"] = question
     option["approach"] = approach
@@ -154,6 +165,50 @@ def strengthen_outline(
         prior_notes = npath.read_text(encoding="utf-8") if npath.is_file() else ""
         atomic_write_text(npath, prior_notes + "\n".join(notes) + "\n")
     return option
+
+
+def unique_locators(locators: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for loc in locators:
+        if not isinstance(loc, dict):
+            continue
+        key = str(loc.get("item_key") or "").strip()
+        pages = str(loc.get("pages") or "abstract").strip().lower()
+        ident = (key, pages)
+        if not key or ident in seen:
+            continue
+        seen.add(ident)
+        out.append({"item_key": key, "pages": str(loc.get("pages") or "abstract")})
+    return out
+
+
+def _parent_heading(finding: dict[str, Any], sections: list[dict[str, Any]]) -> str:
+    parent = str(finding.get("parent") or "").strip()
+    heads = {str(s.get("heading") or "") for s in sections}
+    if parent in heads:
+        return parent
+    if str(finding.get("heading") or "").strip().startswith("###"):
+        quote = str(finding.get("quote") or "")
+        for heading in heads:
+            if heading and heading in quote:
+                return heading
+    return ""
+
+
+def _attach_subsection(
+    sections: list[dict[str, Any]], parent: str, sub: dict[str, Any]
+) -> bool:
+    for section in sections:
+        if str(section.get("heading") or "") != parent:
+            continue
+        rows = list(section.get("subsections") or [])
+        if any(str(row.get("heading") or "") == sub.get("heading") for row in rows):
+            return True
+        rows.append(sub)
+        section["subsections"] = rows
+        return True
+    return False
 
 
 def _stuff_hits(row: dict[str, Any]) -> list[dict[str, Any]]:

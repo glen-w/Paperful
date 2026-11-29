@@ -94,6 +94,41 @@ def test_create_writes_meta_and_reopens(rag_cfg, index):
     assert again.count() == 3 and again.dim == DIM
 
 
+def test_missing_lance_fragment_detects_compaction_gap():
+    from paperful.rag.index import missing_lance_fragment
+
+    assert missing_lance_fragment(
+        RuntimeError(
+            "lance error: Not found: Users/x/chunks.lance/data/abc.lance, "
+            "/Users/runner/.cargo/registry/src/index.crates.io-x/lance-io/src/local.rs:273:40"
+        )
+    )
+    assert not missing_lance_fragment(RuntimeError("connection refused"))
+
+
+def test_search_reopens_after_missing_lance_fragment(index):
+    real = index._table
+
+    class OnceBroken:
+        def __init__(self) -> None:
+            self.fired = False
+
+        def search(self, *args, **kwargs):
+            if not self.fired:
+                self.fired = True
+                raise RuntimeError(
+                    "lance error: Not found: chunks.lance/data/abc.lance"
+                )
+            return real.search(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    index._table = OnceBroken()
+    hits = index.search(_unit(1, 0, 0, 0), "", k=1, hybrid=False)
+    assert hits[0]["chunk_id"] == "AAAA1111:0"
+
+
 def test_vector_search_ranks_by_similarity(index):
     hits = index.search(_unit(1, 0, 0, 0), "", k=3, hybrid=False)
     assert [h["chunk_id"] for h in hits] == ["AAAA1111:0", "AAAA1111:1", "BBBB2222:0"]

@@ -244,6 +244,14 @@ def remediation_text(
             "`uv sync --extra llm` with keys in the environment. Then continue."
         )
     if check.name == "Camofox":
+        if check.code == "camofox_protocol":
+            return (
+                "Camoufox’s Juggler protocol does not accept Playwright 1.65 "
+                "downloadOptions.legacyInterceptor.\n"
+                "In the camofox-browser install: npm install playwright-core@1.64.1 "
+                "then restart npx @askjo/camofox-browser.\n"
+                "See docs/camofox.md and daijro/camoufox#1103."
+            )
         return (
             "Start the external camofox-browser server "
             "(npx @askjo/camofox-browser), set [camofox].base_url if needed, "
@@ -261,6 +269,13 @@ def remediation_text(
             "Install the optional Open XML SDK port for rewrite tracked.docx / "
             ".pptx / .odt: uv sync --extra openxml. Or set "
             "[rewrite].openxml_audit = false."
+        )
+    if check.name == "cite-nli":
+        return (
+            "Install the optional NLI extra for per-cite abstract entailment "
+            "and opposite-verb flags: uv sync --extra cite-nli. "
+            "Or set [cite_support].nli = false. It is not a better search of "
+            "held PDF text."
         )
     if check.name == "binoculars":
         return (
@@ -662,15 +677,27 @@ def _fetch_lane_checks(cfg: Config) -> list[Check]:
             )
         )
     if cfg.camofox_enabled:
-        from .camofox_recover import camofox_server_ready
+        from .camofox_recover import camofox_server_probe, juggler_mismatch_note
 
         base = (cfg.camofox_base_url or "").strip() or "(empty)"
-        if camofox_server_ready(cfg):
+        ok, detail = camofox_server_probe(cfg)
+        if ok:
             checks.append(
                 Check(
                     "Camofox",
                     "green",
                     f"server ok at {base} · max_wall_s={cfg.camofox_max_wall_s}",
+                )
+            )
+        elif juggler_mismatch_note(detail) or (detail or "").startswith(
+            "Camoufox Juggler"
+        ):
+            checks.append(
+                Check(
+                    "Camofox",
+                    "amber",
+                    f"tabs fail at {base}: {detail}",
+                    code="camofox_protocol",
                 )
             )
         else:
@@ -907,6 +934,9 @@ def _corpus_checks(
     binoculars_check = _binoculars_check(cfg)
     if binoculars_check is not None:
         checks.append(binoculars_check)
+    nli_check = _cite_nli_check(cfg)
+    if nli_check is not None:
+        checks.append(nli_check)
     checks.extend(_rag_checks(cfg))
     checks.append(_snowball_check(cfg))
     checks.append(_openalex_store_check(cfg))
@@ -1179,6 +1209,21 @@ def _openxml_audit_check(cfg) -> Check | None:
         "openxml-audit",
         "amber",
         "not installed — uv sync --extra openxml",
+    )
+
+
+def _cite_nli_check(cfg) -> Check | None:
+    """Amber when [cite_support].nli is on but the extra is missing."""
+    if not getattr(cfg, "cite_support_nli", False):
+        return None
+    from .cite_support import extra_available
+
+    if extra_available():
+        return Check("cite-nli", "green", "sentence-transformers importable")
+    return Check(
+        "cite-nli",
+        "amber",
+        "not installed — uv sync --extra cite-nli",
     )
 
 

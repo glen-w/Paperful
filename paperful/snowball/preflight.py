@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import httpx
 from rich.console import Console
 
 from ..config import Config
@@ -13,16 +12,13 @@ from .authors import (
     AuthorPack,
     PackAuthor,
     build_coauthor_graph,
-    classify_listing_url,
-    host_of,
+    fill_author_listings,
     pack_path,
     pack_slug,
     write_coauthors,
     write_pack,
 )
 from .candidate import Candidate
-from .orcid import OrcidError, orcid_researcher_urls
-from .searxng import search_author_site, searxng_base_url
 
 
 def run_author_site_preflight(
@@ -46,73 +42,27 @@ def run_author_site_preflight(
     graph = build_coauthor_graph(rows, max_authors=cap)
     write_coauthors(dest, graph)
     people: list[PackAuthor] = []
-    queries = 0
     for node in graph.get("nodes") or []:
         if not isinstance(node, dict):
             continue
-        author = PackAuthor(
-            openalex=str(node.get("openalex") or ""),
-            orcid=str(node.get("orcid") or ""),
-            name=str(node.get("display_name") or ""),
-            fingerprint=str(node.get("fingerprint") or ""),
-            frequency=int(node.get("frequency") or 0),
-            degree=int(node.get("degree") or 0),
-        )
-        url = ""
-        source = ""
-        if author.orcid:
-            try:
-                for raw in orcid_researcher_urls(author.orcid, getter=orcid_getter):
-                    url = classify_listing_url(raw)
-                    if url:
-                        source = "orcid"
-                        break
-            except OrcidError:
-                url = ""
-        if not url and cfg.twenty_enabled:
-            from ..twenty import listing_for_author, twenty_ready
-
-            if twenty_ready(cfg):
-                try:
-                    url = listing_for_author(cfg, author)
-                except httpx.HTTPError:
-                    url = ""
-                if url:
-                    source = "twenty"
-        if not url and searxng_base_url(cfg) and queries < query_cap and author.name:
-            queries += 1
-            hits = search_author_site(
-                cfg,
-                name=author.name,
-                surname=(
-                    author.fingerprint.split("|", 1)[0] if author.fingerprint else ""
-                ),
-                getter=searx_getter,
-                cache_dir=cfg.state_dir / "snowball" / "cache" / "searxng",
+        people.append(
+            PackAuthor(
+                openalex=str(node.get("openalex") or ""),
+                orcid=str(node.get("orcid") or ""),
+                name=str(node.get("display_name") or ""),
+                fingerprint=str(node.get("fingerprint") or ""),
+                frequency=int(node.get("frequency") or 0),
+                degree=int(node.get("degree") or 0),
             )
-            for hit in hits:
-                url = classify_listing_url(str(hit.get("url") or ""))
-                if url:
-                    source = "searxng"
-                    break
-        if url:
-            author.listing_url = url
-            author.base_host = host_of(url)
-            author.source = source
-            if source == "searxng" and getattr(cfg, "twenty_writeback_listings", False):
-                from ..twenty import writeback_author_listing
-
-                try:
-                    writeback_author_listing(
-                        cfg,
-                        author,
-                        url,
-                        collection=collection,
-                        source="searxng",
-                    )
-                except httpx.HTTPError:
-                    pass
-        people.append(author)
+        )
+    fill_author_listings(
+        people,
+        cfg,
+        collection=collection,
+        orcid_getter=orcid_getter,
+        searx_getter=searx_getter,
+        max_queries=query_cap,
+    )
     slug = pack_slug(collection)
     pack = AuthorPack(
         name=slug,

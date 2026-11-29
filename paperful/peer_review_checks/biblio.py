@@ -202,6 +202,9 @@ def _cited_work_status(
 
     say = on_status or (lambda _msg: None)
     out: list[Finding] = []
+    from ..resolve import IdentifierCache
+
+    vor_cache = IdentifierCache()
     authors = (
         [s.lower() for s in (getattr(item, "creator_surnames", None) or [])]
         if item
@@ -268,6 +271,9 @@ def _cited_work_status(
         if year and item is not None and item.year:
             # fill missing bibliography years for age (already handled if parsed)
             pass
+        vor = _preprint_vor_finding(client, cfg, doi, cache=vor_cache)
+        if vor is not None:
+            out.append(vor)
     if resolved and authors:
         rate = self_hits / max(1, resolved)
         out.append(
@@ -317,3 +323,37 @@ def _crossref_work(
         if isinstance(author, dict) and author.get("family"):
             surnames.add(str(author["family"]).lower())
     return year, surnames, False
+
+
+def _preprint_vor_finding(
+    client: httpx.Client,
+    cfg: Config,
+    doi: str,
+    *,
+    cache: Any,
+) -> Finding | None:
+    from ..resolve import is_preprint_doi, normalize_doi, version_link
+
+    key = normalize_doi(doi) or ""
+    if not key or not is_preprint_doi(key):
+        return None
+    try:
+        link = version_link(client, key, cfg.email, cache)
+    except Exception:
+        return None
+    if link is None:
+        return None
+    published = normalize_doi(getattr(link, "published_doi", None)) or ""
+    if not published or published == key:
+        return None
+    source = str(getattr(link, "source", "") or "crossref")
+    return make_finding(
+        code="cited_preprint_has_vor",
+        severity="warn",
+        detail=(
+            f"Bibliography preprint {key} has a published version {published} "
+            f"({source}). Flag to review; the cite key is unchanged."
+        ),
+        quote=key,
+        source=source,
+    )

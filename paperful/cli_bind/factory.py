@@ -32,10 +32,20 @@ def factory(
         "--gates",
         help="option (default), all, none, or a comma list.",
     ),
+    admit: str | None = typer.Option(
+        None,
+        "--admit",
+        help="oa (default), all, auto, or oa,campus,author_site,scholar,scihub.",
+    ),
     resume: str | None = typer.Option(
         None,
         "--resume",
         help="Resume an interrupted factory id without re-crawling finished stages.",
+    ),
+    skip_collect: bool = typer.Option(
+        False,
+        "--skip-collect",
+        help="With --resume: build corpus from the collection as-is (no snowball or PDF fetch).",
     ),
     style: str | None = typer.Option(
         None,
@@ -66,9 +76,11 @@ def factory(
         config=config,
         fmt=fmt,
         gates=gates,
+        admit=admit,
         style=style,
         csl=str(csl) if csl else None,
         resume=resume,
+        library_only=skip_collect,
     )
 
 

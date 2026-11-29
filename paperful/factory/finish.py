@@ -2,18 +2,166 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dataclass_replace
 from pathlib import Path
 from typing import Any
 
 from ..config import Config
 from ..fsio import atomic_write_text
+from .absence import drop_absence_findings
+from .lanes import resolve_factory_lanes
 from .schemas import factory_dir
 from .write import MARKER_RE, split_draft_sentences
 
+CRITIQUE_REVISE_CAP = 2
+CRITIQUE_AREAS = ("cites", "structure", "comments")
+
+WRITE_TAIL_STEPS: tuple[str, ...] = (
+    "evidence",
+    "stuff",
+)
+COMPOSE_STEPS: tuple[str, ...] = ("compose",)
+CLAIM_STEPS: tuple[str, ...] = ("claim_check", "cite_support", "screen")
+REVIEW_STEPS: tuple[str, ...] = ("critique_revise",)
+REWRITE_STEPS: tuple[str, ...] = ("rewrite",)
+POLISH_STEPS: tuple[str, ...] = ("scrub", "discourse", "tell_loop")
+ASSESS_STEPS: tuple[str, ...] = ("assess",)
+
+FINISH_STEP_ORDER: tuple[str, ...] = (
+    *WRITE_TAIL_STEPS,
+    *COMPOSE_STEPS,
+    *CLAIM_STEPS,
+    *REVIEW_STEPS,
+    *REWRITE_STEPS,
+    *POLISH_STEPS,
+    *ASSESS_STEPS,
+)
+FINISH_LIGHT_SKIP: frozenset[str] = frozenset(
+    {*COMPOSE_STEPS, *REVIEW_STEPS, *REWRITE_STEPS, "tell_loop"}
+)
+# Optional extras: record in notes; do not abort critique_revise.
+OPTIONAL_REVIEW_SKIPS: frozenset[str] = frozenset(
+    {"vale_unavailable", "ai_model_unavailable", "forensics_unavailable"}
+)
+
+HYGIENE_STAGES: frozenset[str] = frozenset(
+    {"write", "review", "rewrite", "polish", "finish"}
+)
+
 StepFn = Callable[[Config, Path, dict[str, Any]], dict[str, Any]]
+HygieneStepCb = Callable[[str, str, str, str], None]
+
+
+def pipeline_phase(step: str) -> str:
+    """Operator-facing phase: write tail, compose, review lanes, rewrite, polish."""
+    if step in WRITE_TAIL_STEPS or step in CLAIM_STEPS:
+        return "write"
+    if step in COMPOSE_STEPS:
+        return "compose"
+    if step in REVIEW_STEPS:
+        return "review"
+    if step in REWRITE_STEPS:
+        return "rewrite"
+    if step in POLISH_STEPS:
+        return "polish"
+    if step in ASSESS_STEPS:
+        return "assess"
+    return "finish"
+
+
+def finish_step_order(cfg: Config) -> list[str]:
+    order = list(FINISH_STEP_ORDER)
+    profile = str(getattr(cfg, "factory_finish_profile", "full") or "full").strip().lower()
+    if profile in {"light", "lite", "fast"}:
+        order = [name for name in order if name not in FINISH_LIGHT_SKIP]
+    return order
+
+
+def next_finish_step(after: str, *, order: list[str] | None = None) -> str | None:
+    steps = order or list(FINISH_STEP_ORDER)
+    try:
+        index = steps.index(after)
+    except ValueError:
+        return None
+    if index + 1 < len(steps):
+        return steps[index + 1]
+    return None
+
+
+COMPOSE_PROMPT = """Rewrite this working paper for coherence. Keep placeholders intact.
+Merge duplicate claims, fix dangling pronouns, and order the argument so it answers the operator prompt.
+Add an introduction or close only if existing marked sentences already support it.
+Do not add claims, numbers, keys, or citations. Do not pad.
+
+Operator prompt: {prompt}
+Question: {question}
+
+"""
+
+
+def compose_manuscript(
+    cfg: Config, text: str, ctx: dict[str, Any]
+) -> str | None:
+    """Marker-frozen compose rewrite. None means skip/revert."""
+    from ..llm import get_client
+    from ..llm.client import ChatRequest, chat, ctx_tokens_for
+    from ..rewrite_grounding import freeze_preserved, freeze_tokens, thaw
+
+    frozen, mapping = freeze_tokens(text)
+    prompt = str(ctx.get("prompt") or "")
+    selection = ctx.get("selection") or {}
+    option = ctx.get("option") or {}
+    question = str(selection.get("question") or option.get("question") or "")
+    try:
+        client = ctx.get("llm_client")
+        if client is None:
+            client = get_client(cfg)
+        request = ChatRequest(
+            model=cfg.llm_model,
+            messages=(
+                {
+                    "role": "user",
+                    "content": COMPOSE_PROMPT.format(prompt=prompt, question=question)
+                    + frozen,
+                },
+            ),
+            timeout_seconds=finish_llm_timeout(cfg),
+            temperature=0.2,
+            think=False,
+            num_ctx=ctx_tokens_for(
+                frozen, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+            ),
+        )
+        from ..cli_runtime import _spinner
+
+        with _spinner("Compose…"):
+            raw = chat(client, request)
+    except Exception as exc:
+        ctx["compose_skip"] = f"compose_unavailable:{exc}"
+        return None
+    if not freeze_preserved(selected_frozen=frozen, reply=raw or "", mapping=mapping):
+        ctx["compose_skip"] = "compose_reverted"
+        return None
+    thawed = thaw(raw or "", mapping)
+    if _markers(text) != _markers(thawed):
+        ctx["compose_skip"] = "compose_reverted"
+        return None
+    allowed = set(ctx.get("allowed_keys") or [])
+    if allowed and not marker_keys(thawed) <= allowed:
+        ctx["compose_skip"] = "compose_reverted"
+        return None
+    return thawed
+
+
+def finish_llm_timeout(cfg: Config) -> float:
+    explicit = float(getattr(cfg, "factory_finish_timeout_s", 0) or 0)
+    if explicit > 0:
+        return explicit
+    base = float(getattr(cfg, "llm_timeout_s", 120) or 120)
+    return max(base, 600.0)
 
 
 @dataclass
@@ -21,6 +169,22 @@ class FinishResult:
     draft_path: Path
     notes: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+
+
+def _vale_manuscript(text: str) -> str:
+    """Banner and unread-key dump are not journal copy."""
+    from .schemas import BANNER
+
+    out = (text or "").replace(f"<!-- {BANNER} -->", "")
+    while "<!--" in out and "-->" in out:
+        start = out.find("<!--")
+        end = out.find("-->", start)
+        if end < 0:
+            break
+        out = out[:start] + out[end + 3 :]
+    if "\n## Not read" in out:
+        out = out.split("\n## Not read", 1)[0]
+    return out.strip() + "\n"
 
 
 def _copy_draft(src: Path, dest: Path) -> Path:
@@ -31,6 +195,20 @@ def _copy_draft(src: Path, dest: Path) -> Path:
 
 def _markers(text: str) -> set[str]:
     return {m.group(0).strip() for m in MARKER_RE.finditer(text or "")}
+
+
+def marker_keys(text: str) -> set[str]:
+    return {m.group("key") for m in MARKER_RE.finditer(text or "") if m.group("key")}
+
+
+def revise_keeps(original: str, edited: str, allowed: set[str] | None) -> bool:
+    """Keep a critique-revise pass only when markers and keys are unchanged."""
+    if _markers(original) != _markers(edited):
+        return False
+    pool = set(allowed or [])
+    if pool:
+        return marker_keys(edited) <= pool
+    return True
 
 
 def apply_claim_check(
@@ -99,6 +277,9 @@ def _usable_quote(quote: str) -> bool:
         return False
     if "the views expressed are those of the authors" in low:
         return False
+    stripped = text.lstrip("\"'")
+    if stripped and stripped[0].islower():
+        return False
     return True
 
 
@@ -144,12 +325,48 @@ def grounded_stuff_insert(
             break
     if not extras:
         return text
-    block = "\n".join(extras)
+    updated = text
+    for extra in extras:
+        key = ""
+        found = MARKER_RE.search(extra)
+        if found:
+            key = found.group("key").strip()
+        placed = _insert_quote_in_citing_section(updated, extra, key=key)
+        if placed is None:
+            continue
+        updated = placed
+    return updated
+
+
+def _insert_quote_in_citing_section(
+    text: str, extra: str, *, key: str
+) -> str | None:
+    """Insert a quote into a heading that already cites ``key``. Skip otherwise."""
+    if extra in text:
+        return None
+    head, refs = text, ""
     marker = "\n## References"
     if marker in text:
         head, tail = text.split(marker, 1)
-        return head.rstrip() + "\n\n" + block + "\n" + marker + tail
-    return text.rstrip() + "\n\n" + block + "\n"
+        refs = marker + tail
+    cite = f"[@{key}" if key else ""
+    matches = list(re.finditer(r"^(#{2,3})\s+(.+)$", head, re.M))
+    if not matches:
+        if cite and cite not in head:
+            return None
+        return head.rstrip() + "\n\n" + extra + "\n" + refs
+    for i, match in enumerate(matches):
+        start = match.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(head)
+        body = head[start:end]
+        heading = match.group(2).strip()
+        if heading.casefold() == "references":
+            continue
+        if cite and cite not in body and cite not in match.group(0):
+            continue
+        insert_at = start + len(body.rstrip())
+        return head[:insert_at] + "\n\n" + extra + "\n" + head[insert_at:] + refs
+    return None
 
 
 def tell_loop_keep(
@@ -173,6 +390,136 @@ def tell_loop_keep(
     return True
 
 
+def apply_marker_safe_edits(
+    text: str,
+    rows: list[dict[str, Any]],
+    *,
+    allowed: set[str] | None,
+) -> tuple[str, bool]:
+    """Apply replace/insert/delete edits that keep citation markers. Else revert."""
+    from ..rewrite_plan import RewriteEdit
+    from ..rewrite_render import apply_to_text
+
+    orig = text or ""
+    edits: list[RewriteEdit] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("kind") or "replace")
+        if kind not in {"replace", "insert", "delete"}:
+            continue
+        edit = RewriteEdit(
+            kind=kind,
+            finding_ids=list(row.get("finding_ids") or []),
+            area=str(row.get("area") or ""),
+            loc=str(row.get("loc") or ""),
+            quote=str(row.get("quote") or ""),
+            replacement=str(row.get("replacement") or ""),
+            start=int(row.get("start") or -1),
+            end=int(row.get("end") or -1),
+        )
+        trial = apply_to_text(orig, [edit])
+        if not revise_keeps(orig, trial, allowed):
+            continue
+        edits.append(edit)
+    if not edits:
+        return orig, False
+    updated = apply_to_text(orig, edits)
+    if not revise_keeps(orig, updated, allowed) or updated == orig:
+        return orig, False
+    return updated, True
+
+
+def _strip_context_web(pack: dict[str, Any]) -> dict[str, Any]:
+    findings = [
+        f
+        for f in (pack.get("findings") or [])
+        if str(f.get("lane") or "") != "context-web"
+    ]
+    pack["findings"] = findings
+    return pack
+
+
+def _review_scope(
+    cfg: Config, ctx: dict[str, Any]
+) -> tuple[list[str] | None, list[Any]]:
+    """Allowed keys as scope items so context RAG stays on the option set.
+
+    Keys only — do not open Zotero here (finish already has allowed_keys).
+    """
+    from ..zot import Item
+
+    coll = str(ctx.get("collection") or (ctx.get("option") or {}).get("collection") or "")
+    allowed = {str(k) for k in (ctx.get("allowed_keys") or []) if str(k)}
+    collections = [coll] if coll else None
+    items = [
+        Item(
+            key=key,
+            item_type="journalArticle",
+            title="",
+            doi=None,
+            arxiv_id=None,
+            url=None,
+            year=None,
+            first_author=None,
+        )
+        for key in sorted(allowed)
+    ]
+    return collections, items
+
+
+def _copy_context_log(pack: dict[str, Any], paper: Path, notes_path: Path) -> None:
+    llm = pack.get("llm")
+    ctx_meta = llm.get("context") if isinstance(llm, dict) else None
+    log_path = None
+    if isinstance(ctx_meta, dict):
+        raw = ctx_meta.get("log_path") or ""
+        if raw:
+            log_path = Path(str(raw))
+    if log_path is None or not log_path.is_file():
+        return
+    dest = paper / "context.json"
+    try:
+        shutil.copyfile(log_path, dest)
+    except OSError:
+        return
+    _append_notes(notes_path, [f"context_log: {dest}"])
+
+
+def _suggested_finding_notes(findings: list[Any]) -> list[str]:
+    lines: list[str] = []
+    for row in findings:
+        if not isinstance(row, dict):
+            continue
+        lane = str(row.get("lane") or "")
+        if lane in {"checked", "context-web"}:
+            continue
+        code = str(row.get("code") or "").strip()
+        detail = str(row.get("detail") or "").strip().replace("\n", " ")[:200]
+        if not code and not detail:
+            continue
+        lines.append(f"critique: {code} {detail}".strip())
+    return lines
+
+
+def _append_notes(notes_path: Path, lines: list[str]) -> None:
+    if not lines:
+        return
+    extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+    atomic_write_text(notes_path, extra + "\n".join(lines) + "\n")
+
+
+def _factory_llm_client(cfg: Config) -> Any:
+    if not bool(getattr(cfg, "llm_enabled", False)):
+        return None
+    try:
+        from ..llm import get_client
+
+        return get_client(cfg)
+    except Exception:
+        return None
+
+
 def finish_draft(
     cfg: Config,
     *,
@@ -182,6 +529,12 @@ def finish_draft(
     steps: dict[str, StepFn] | None = None,
     stop_after: str | None = None,
     skip_until: str | None = None,
+    style: str | None = None,
+    prompt: str = "",
+    retrieve: Any = None,
+    complete: Any = None,
+    records: dict[str, Any] | None = None,
+    on_step: HygieneStepCb | None = None,
 ) -> FinishResult:
     paper = factory_dir(cfg, factory_id) / "paper"
     source = paper / "draft.md"
@@ -193,14 +546,15 @@ def finish_draft(
     skipped: list[str] = []
     notes: list[str] = []
     unread: set[str] = set()
+    collection = str(option.get("collection") or "")
     card = paper.parent / "corpus.json"
     if card.is_file():
         try:
             import json
 
-            unread = set(
-                json.loads(card.read_text(encoding="utf-8")).get("held_no_file") or []
-            )
+            blob = json.loads(card.read_text(encoding="utf-8"))
+            unread = set(blob.get("held_no_file") or [])
+            collection = collection or str(blob.get("collection") or "")
         except Exception:
             unread = set()
     allowed = set(selection.get("allowed_keys") or option.get("allowed_keys") or [])
@@ -209,22 +563,20 @@ def finish_draft(
         "selection": selection,
         "allowed_keys": allowed - unread,
         "unread": unread,
+        "collection": collection,
         "notes_path": notes_path,
         "dropped_path": dropped_path,
+        "style": (style or cfg.factory_style or "").strip(),
+        "prompt": prompt
+        or str(selection.get("question") or option.get("question") or ""),
+        "factory_id": factory_id,
+        "retrieve": retrieve,
+        "complete": complete,
+        "records": records or {},
+        "already_deepened": False,
     }
     steps = steps if steps is not None else default_finish_steps(cfg)
-    order = [
-        "evidence",
-        "stuff",
-        "claim_check",
-        "screen",
-        "peer_review",
-        "rewrite",
-        "scrub",
-        "discourse",
-        "coherence",
-        "tell_loop",
-    ]
+    order = finish_step_order(cfg)
     text = working.read_text(encoding="utf-8")
     started = skip_until is None
     paused = False
@@ -234,9 +586,14 @@ def finish_draft(
                 started = True
             else:
                 continue
+        phase = pipeline_phase(name)
         fn = steps.get(name)
+        if on_step is not None:
+            on_step(name, phase, "start", "")
         if fn is None:
             skipped.append(f"{name}_not_wired")
+            if on_step is not None:
+                on_step(name, phase, "skipped", "not_wired")
             if stop_after and name == stop_after:
                 paused = True
                 break
@@ -245,18 +602,16 @@ def finish_draft(
             result = fn(cfg, working, ctx) or {}
         except FileNotFoundError as exc:
             skipped.append(f"{name}_unavailable:{exc}")
+            if on_step is not None:
+                on_step(name, phase, "skipped", str(exc))
             if stop_after and name == stop_after:
                 paused = True
                 break
             continue
         except Exception as inf:
             skipped.append(f"{name}_unavailable:{inf}")
-            if stop_after and name == stop_after:
-                paused = True
-                break
-            continue
-        if result.get("skipped"):
-            skipped.append(str(result["skipped"]))
+            if on_step is not None:
+                on_step(name, phase, "skipped", str(inf))
             if stop_after and name == stop_after:
                 paused = True
                 break
@@ -264,7 +619,45 @@ def finish_draft(
         if "text" in result:
             text = str(result["text"])
             atomic_write_text(working, text)
+            if result.get("skipped"):
+                extra = (
+                    notes_path.read_text(encoding="utf-8")
+                    if notes_path.is_file()
+                    else ""
+                )
+                atomic_write_text(
+                    notes_path,
+                    extra
+                    + f"hygiene {phase} note: {name} ({result['skipped']})\n",
+                )
+                skipped.append(str(result["skipped"]))
+        elif result.get("skipped"):
+            skipped.append(str(result["skipped"]))
+            skip_detail = str(result["skipped"])
+            if on_step is not None:
+                on_step(name, phase, "skipped", skip_detail)
+            extra = (
+                notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+            )
+            atomic_write_text(
+                notes_path,
+                extra + f"hygiene {phase} skipped: {name} ({skip_detail})\n",
+            )
+            if stop_after and name == stop_after:
+                paused = True
+                break
+            continue
         notes.extend(result.get("notes") or [])
+        note_bits = []
+        if result.get("text") is not None:
+            note_bits.append("updated")
+        for note in result.get("notes") or []:
+            note_bits.append(str(note)[:60])
+        detail = ", ".join(note_bits) if note_bits else "ok"
+        if on_step is not None:
+            on_step(name, phase, "done", detail)
+        extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+        atomic_write_text(notes_path, extra + f"hygiene {phase} done: {name}\n")
         if stop_after and name == stop_after:
             paused = True
             break
@@ -377,52 +770,148 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         )
         return {"text": updated}
 
+    def cite_support(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        from ..cite_support import (
+            collect_cite_support,
+            comment_cite_support,
+            pack_payload,
+            write_pack,
+        )
+        from ..peer_review_extract import ExtractedDoc
+
+        text = working.read_text(encoding="utf-8")
+        doc = ExtractedDoc(
+            text=text,
+            format="md",
+            paragraphs=[p for p in text.split("\n\n") if p.strip()],
+        )
+        allowed = set(ctx.get("allowed_keys") or [])
+        rows, _skips, nli_skip = collect_cite_support(
+            cfg,
+            doc,
+            allowed_keys=allowed or None,
+        )
+        payload = pack_payload(
+            cid=str(ctx.get("factory_id") or "factory"),
+            scope=str(ctx.get("collection") or "factory"),
+            inp={"kind": "factory", "path": str(working)},
+            rows=rows,
+            skips=_skips,
+            nli={
+                "enabled": bool(cfg.cite_support_nli) and not nli_skip,
+                "skipped": nli_skip,
+            },
+        )
+        write_pack(cfg, payload)
+        notes: list[str] = []
+        if nli_skip:
+            notes.append(nli_skip)
+            extra = (
+                ctx["notes_path"].read_text(encoding="utf-8")
+                if ctx["notes_path"].is_file()
+                else ""
+            )
+            atomic_write_text(ctx["notes_path"], extra + nli_skip + "\n")
+        updated = comment_cite_support(text, rows)
+        result: dict[str, Any] = {"text": updated}
+        if notes:
+            result["notes"] = notes
+        return result
+
     def screen(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
         try:
-            from ..screen import screen_items
+            from ..catalogue import open_library
+            from ..library import mirrored
+            from ..pipeline import make_client
+            from ..screen import ScreenFinding, screen_items
+            from ..store import Manifest
         except Exception as exc:
             return {"skipped": f"screen_unavailable:{exc}"}
         text = working.read_text(encoding="utf-8")
+        keys = sorted(ctx.get("allowed_keys") or [])
+        if not keys:
+            return {}
         try:
-            screen_fn: Any = screen_items
-            flagged = screen_fn(cfg, sorted(ctx.get("allowed_keys") or []))
+            backend = mirrored(cfg, open_library(cfg))
+            items = [it for k in keys if (it := backend.get_item(k)) is not None]
+            client = make_client(cfg)
+            try:
+                flagged = screen_items(
+                    client,
+                    cfg,
+                    items,
+                    backend=backend,
+                    manifest=Manifest(cfg.manifest_path),
+                )
+                vor = _cited_preprint_vor_map(cfg, items, client=client)
+            finally:
+                client.close()
         except Exception as exc:
             return {"skipped": f"screen_unavailable:{exc}"}
-        retracted = []
+        concern = frozenset({"retracted", "withdrawn", "expression_of_concern"})
+        retracted: list[str] = []
         for row in flagged or []:
-            data = row if isinstance(row, dict) else getattr(row, "__dict__", {})
-            status = str(
-                data.get("status")
-                or data.get("decision")
-                or getattr(row, "status", "")
-                or ""
-            ).lower()
-            if status in {"retracted", "withdrawn", "expression_of_concern"}:
-                retracted.append(
-                    str(
-                        data.get("key")
-                        or data.get("item_key")
-                        or getattr(row, "key", "")
-                        or ""
-                    )
+            if isinstance(row, ScreenFinding):
+                code = (row.code or "").lower()
+                key = row.itemKey or ""
+            elif isinstance(row, dict):
+                code = str(row.get("code") or row.get("status") or "").lower()
+                key = str(
+                    row.get("itemKey") or row.get("key") or row.get("item_key") or ""
                 )
+            else:
+                code = str(
+                    getattr(row, "code", None)
+                    or getattr(row, "status", "")
+                    or ""
+                ).lower()
+                key = str(
+                    getattr(row, "itemKey", None)
+                    or getattr(row, "key", "")
+                    or getattr(row, "item_key", "")
+                    or ""
+                )
+            if code in concern and key:
+                retracted.append(key)
         if retracted:
-            return {"text": comment_retracted(text, retracted)}
+            text = comment_retracted(text, retracted)
+        cited_keys = {
+            (m.group("key") or "").strip()
+            for m in MARKER_RE.finditer(text)
+            if m.group("key")
+        }
+        mapping = {k: doi for k, doi in (vor or {}).items() if k in cited_keys}
+        if mapping:
+            from ..cite_support import comment_preprint_vor
+
+            text = comment_preprint_vor(text, mapping)
+        if retracted or mapping:
+            return {"text": text}
         return {}
 
-    def peer_review(  # pragma: no cover
-        cfg: Config, working: Path, ctx: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _peer_review_once(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any], *, lanes: tuple[str, ...]
+    ) -> tuple[dict[str, Any] | None, list[str]]:
         import shutil as sh
 
         from ..peer_review import build_peer_review
         from ..peer_review_ai_model import extra_available
-        from ..peer_review_vale import resolve_vale_ini
+        from ..peer_review_vale import marine_policy_vale_ini, resolve_vale_ini
 
-        skipped = []
-        use_vale = bool(sh.which("vale")) and resolve_vale_ini(cfg) is not None
+        skipped: list[str] = []
+        slug = str(ctx.get("style") or cfg.factory_style or "").strip().lower()
+        ini = resolve_vale_ini(cfg)
+        if ini is None and slug.replace("_", "-") in {"marine-policy", "marinepolicy"}:
+            ini = marine_policy_vale_ini(working.parent)
+            if ini is not None:
+                cfg.peer_review_vale_config = ini
+        use_vale = bool(sh.which("vale")) and (
+            ini is not None or resolve_vale_ini(cfg) is not None
+        )
         if not use_vale:
             skipped.append("vale_unavailable")
         use_ai = cfg.factory_ai_model != "off" and extra_available()
@@ -433,31 +922,122 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             skipped.append("forensics_unavailable")
         from ..cli_runtime import _spinner
 
+        review_path = working
+        if use_vale:
+            review_path = working.parent / "manuscript.txt"
+            atomic_write_text(
+                review_path, _vale_manuscript(working.read_text(encoding="utf-8"))
+            )
+        client = ctx.get("llm_client")
+        if "llm_client" not in ctx:
+            client = _factory_llm_client(cfg)
+            ctx["llm_client"] = client
+        collections, scope_items = _review_scope(cfg, ctx)
         with _spinner("Peer review") as spin:
             pack = build_peer_review(
                 cfg,
-                file_path=working,
-                lanes=(),
+                file_path=review_path,
+                lanes=lanes,
+                llm_client=client,
                 use_vale=use_vale,
                 use_ai_model=use_ai,
                 use_forensics=use_for,
+                collections=collections,
+                scope_items=scope_items,
                 on_status=spin,
             )
-        findings = [
-            f
-            for f in (pack.get("findings") or [])
-            if str(f.get("lane") or "") != "context-web"
-        ]
-        pack["findings"] = findings
-        ctx["peer_review_pack"] = pack
-        return {"skipped": ";".join(skipped)} if skipped else {}
+        pack = _strip_context_web(pack)
+        if isinstance(pack, dict):
+            pack["findings"] = drop_absence_findings(pack.get("findings") or [])
+            _copy_context_log(pack, working.parent, ctx["notes_path"])
+        return pack, skipped
+
+    def critique_revise(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        from ..rewrite import build_rewrite
+
+        try:
+            lanes = resolve_factory_lanes(cfg)
+        except ValueError as exc:
+            return {"skipped": f"lanes_invalid:{exc}"}
+        skipped: list[str] = []
+        notes: list[str] = []
+        original = working.read_text(encoding="utf-8")
+        current = original
+        allowed = set(ctx.get("allowed_keys") or [])
+        client = ctx.get("llm_client")
+        if "llm_client" not in ctx:
+            client = _factory_llm_client(cfg)
+            ctx["llm_client"] = client
+        rewrite_cfg = dataclass_replace(
+            cfg, rewrite_critic=bool(getattr(cfg, "factory_critic", True))
+        )
+        applied_pass = False
+        for attempt in range(CRITIQUE_REVISE_CAP):
+            try:
+                pack, extra_skip = _peer_review_once(cfg, working, ctx, lanes=lanes)
+            except Exception as exc:
+                skipped.append(f"peer_review_unavailable:{exc}")
+                break
+            skipped.extend(
+                s for s in extra_skip if s not in OPTIONAL_REVIEW_SKIPS
+            )
+            optional = [s for s in extra_skip if s in OPTIONAL_REVIEW_SKIPS]
+            if optional:
+                _append_notes(
+                    ctx["notes_path"],
+                    [f"optional extra: {s}" for s in optional],
+                )
+            if not isinstance(pack, dict):
+                skipped.append("peer_review_unavailable")
+                break
+            ctx["peer_review_pack"] = pack
+            vale_notes = []
+            for row in pack.get("findings") or []:
+                if not isinstance(row, dict):
+                    continue
+                code = str(row.get("code") or "")
+                detail = str(row.get("detail") or "")
+                if code.startswith("vale_") or "MarinePolicy" in detail:
+                    vale_notes.append(f"vale: {code} {detail}".strip())
+            _append_notes(ctx["notes_path"], vale_notes)
+            try:
+                payload = build_rewrite(
+                    rewrite_cfg,
+                    pack=pack,
+                    manuscript=working,
+                    areas=CRITIQUE_AREAS,
+                    comments="substantive",
+                    llm_client=client,
+                )
+            except Exception as exc:
+                skipped.append(f"revise_unavailable:{exc}")
+                break
+            rows = (payload.get("plan") or {}).get("edits") or []
+            updated, applied = apply_marker_safe_edits(current, rows, allowed=allowed)
+            if not applied:
+                notes.extend(_suggested_finding_notes(pack.get("findings") or []))
+                break
+            current = updated
+            applied_pass = True
+            atomic_write_text(working, current)
+            if attempt + 1 >= CRITIQUE_REVISE_CAP:
+                notes.extend(_suggested_finding_notes(pack.get("findings") or []))
+        _append_notes(ctx["notes_path"], notes)
+        out: dict[str, Any] = {}
+        if skipped:
+            out["skipped"] = ";".join(dict.fromkeys(skipped))
+        if notes:
+            out["notes"] = notes
+        if applied_pass and current != original:
+            out["text"] = current
+        return out
 
     def rewrite(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
         from ..rewrite import build_rewrite
-        from ..rewrite_plan import RewriteEdit
-        from ..rewrite_render import apply_to_text
 
         pack = ctx.get("peer_review_pack")
         if not isinstance(pack, dict):
@@ -467,37 +1047,18 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 cfg,
                 pack=pack,
                 manuscript=working,
-                areas=("style", "cites", "structure", "comments"),
+                areas=("style",),
                 comments="substantive",
             )
         except Exception as exc:
             return {"skipped": f"rewrite_unavailable:{exc}"}
         rows = (payload.get("plan") or {}).get("edits") or []
-        edits: list[RewriteEdit] = []
         text = working.read_text(encoding="utf-8")
-        orig_m = _markers(text)
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            edit = RewriteEdit(
-                kind=str(row.get("kind") or "replace"),
-                finding_ids=list(row.get("finding_ids") or []),
-                area=str(row.get("area") or ""),
-                loc=str(row.get("loc") or ""),
-                quote=str(row.get("quote") or ""),
-                replacement=str(row.get("replacement") or ""),
-                start=int(row.get("start") or -1),
-                end=int(row.get("end") or -1),
-            )
-            trial = apply_to_text(text, [edit])
-            if _markers(trial) != orig_m:
-                continue
-            edits.append(edit)
-        if not edits:
+        updated, applied = apply_marker_safe_edits(
+            text, rows, allowed=set(ctx.get("allowed_keys") or [])
+        )
+        if not applied:
             return {}
-        updated = apply_to_text(text, edits)
-        if _markers(updated) != orig_m:
-            return {"skipped": "rewrite_dropped_markers"}
         return {"text": updated}
 
     def scrub(cfg: Config, working: Path, ctx: dict[str, Any]) -> dict[str, Any]:
@@ -541,47 +1102,106 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             updated = updated.rstrip() + "\n" + "\n".join(comments) + "\n"
         return {"text": updated} if updated != text else {}
 
-    def coherence(  # pragma: no cover
+    def compose(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
-        from ..llm import get_client
-        from ..llm.client import ChatRequest, chat, ctx_tokens_for
-        from ..rewrite_grounding import freeze_preserved, freeze_tokens, thaw
+        text = working.read_text(encoding="utf-8")
+        updated = compose_manuscript(cfg, text, ctx)
+        if updated is None:
+            return {"skipped": ctx.get("compose_skip") or "compose_unavailable"}
+        if updated == text:
+            return {}
+        return {"text": updated}
+
+    def assess(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        from .assess import (
+            assess_draft,
+            load_write_meta,
+            write_assess,
+        )
+        from .write import deepen_draft
 
         text = working.read_text(encoding="utf-8")
-        frozen, mapping = freeze_tokens(text)
-        try:
-            client = get_client(cfg)
-            request = ChatRequest(
-                model=cfg.llm_model,
-                messages=(
-                    {
-                        "role": "user",
-                        "content": "Smooth transitions only. Keep placeholders intact.\n\n"
-                        + frozen,
-                    },
-                ),
-                timeout_seconds=float(cfg.llm_timeout_s or 120),
-                temperature=0.2,
-                think=False,
-                num_ctx=ctx_tokens_for(
-                    frozen, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
-                ),
-            )
-            from ..cli_runtime import _spinner
-
-            with _spinner("Thinking…"):
-                raw = chat(client, request)
-        except Exception as exc:
-            return {"skipped": f"coherence_unavailable:{exc}"}
-        if not freeze_preserved(
-            selected_frozen=frozen, reply=raw or "", mapping=mapping
+        factory_id = str(ctx.get("factory_id") or "")
+        meta = load_write_meta(
+            factory_dir(cfg, factory_id) / "paper" / "write_meta.json"
+        )
+        unused = list(meta.get("unused_snippets") or [])
+        option = ctx.get("option") or {}
+        selection = ctx.get("selection") or {}
+        prompt = str(ctx.get("prompt") or selection.get("question") or "")
+        payload = assess_draft(
+            text,
+            prompt=prompt,
+            question=str(selection.get("question") or option.get("question") or ""),
+            approach=str(selection.get("approach") or option.get("approach") or ""),
+            unused_snippets=unused,
+            option=option,
+        )
+        mode = str(getattr(cfg, "factory_deepen", "unused") or "unused")
+        payload["deepen"] = bool(payload.get("deepen")) and mode not in {
+            "off",
+            "false",
+            "0",
+            "no",
+        }
+        if factory_id:
+            write_assess(cfg, factory_id, payload)
+        notes = list(payload.get("notes") or [])
+        retrieve = ctx.get("retrieve")
+        complete = ctx.get("complete")
+        if (
+            payload.get("deepen")
+            and not ctx.get("already_deepened")
+            and retrieve is not None
+            and complete is not None
+            and factory_id
         ):
-            return {"skipped": "coherence_reverted"}
-        thawed = thaw(raw or "", mapping)
-        if _markers(text) != _markers(thawed):
-            return {"skipped": "coherence_reverted"}
-        return {"text": thawed}
+            headings = {
+                str(h)
+                for h in (payload.get("thin_headings") or [])
+                if h
+            }
+            if not headings:
+                headings = {
+                    str(row.get("heading") or "")
+                    for row in unused
+                    if row.get("heading")
+                }
+            deepened = deepen_draft(
+                cfg,
+                factory_id=factory_id,
+                option=option,
+                selection=selection,
+                retrieve=retrieve,
+                complete=complete,
+                headings=headings,
+                unused_snippets=unused,
+                unread=set(ctx.get("unread") or []),
+                records=ctx.get("records") or {},
+                text=text,
+            )
+            ctx["already_deepened"] = True
+            composed = compose_manuscript(cfg, deepened, ctx)
+            text = composed if composed is not None else deepened
+            notes.append("deepened once from unused passages")
+            payload = assess_draft(
+                text,
+                prompt=prompt,
+                question=str(selection.get("question") or option.get("question") or ""),
+                approach=str(
+                    selection.get("approach") or option.get("approach") or ""
+                ),
+                unused_snippets=[],
+                option=option,
+            )
+            payload["deepen"] = False
+            payload["deepened"] = True
+            write_assess(cfg, factory_id, payload)
+            return {"text": text, "notes": notes}
+        return {"notes": notes}
 
     def tell_loop(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
@@ -622,7 +1242,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 request = ChatRequest(
                     model=cfg.llm_model,
                     messages=({"role": "user", "content": prompt},),
-                    timeout_seconds=float(cfg.llm_timeout_s or 120),
+                    timeout_seconds=finish_llm_timeout(cfg),
                     temperature=0.2,
                     think=False,
                     num_ctx=ctx_tokens_for(
@@ -631,7 +1251,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 )
                 from ..cli_runtime import _spinner
 
-                with _spinner("Thinking…"):
+                with _spinner("Tell-loop…"):
                     raw = chat(client, request)
             except Exception:
                 break
@@ -673,14 +1293,49 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         "evidence": evidence,
         "stuff": stuff,
         "claim_check": claim_check,
+        "cite_support": cite_support,
         "screen": screen,
-        "peer_review": peer_review,
+        "critique_revise": critique_revise,
         "rewrite": rewrite,
+        "compose": compose,
         "scrub": scrub,
         "discourse": discourse,
-        "coherence": coherence,
         "tell_loop": tell_loop,
+        "assess": assess,
     }
+
+
+def _cited_preprint_vor_map(
+    cfg: Config, items: list[Any], *, client: Any
+) -> dict[str, str]:
+    """item_key → published DOI for cited preprints. Empty when offline."""
+    if client is None:
+        return {}
+    from ..resolve import (
+        IdentifierCache,
+        VersionLink,
+        is_preprint_doi,
+        normalize_doi,
+        version_link,
+    )
+
+    cache = IdentifierCache()
+    out: dict[str, str] = {}
+    for item in items:
+        doi = normalize_doi(getattr(item, "doi", None))
+        key = str(getattr(item, "key", "") or "")
+        if not key or not doi or not is_preprint_doi(doi):
+            continue
+        try:
+            link = version_link(client, doi, cfg.email, cache)
+        except Exception:
+            link = None
+        if not isinstance(link, VersionLink):
+            continue
+        published = normalize_doi(link.published_doi) or ""
+        if published and published != doi:
+            out[key] = published
+    return out
 
 
 def comment_retracted(text: str, keys: list[str]) -> str:

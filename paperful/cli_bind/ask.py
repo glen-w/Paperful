@@ -283,10 +283,18 @@ def ask(
         "--claim-check",
         help="Label each sentence against the local index (no LLM). Needs --file or --item.",
     ),
+    cite_support: bool = typer.Option(
+        False,
+        "--cite-support",
+        help=(
+            "Per-citation TRACE vs held pages of that work (optional NLI extra). "
+            "Needs --file or --item. Comments, not drops."
+        ),
+    ),
     file_path: Path | None = typer.Option(
         None,
         "--file",
-        help="With --claim-check: manuscript path (xor --item).",
+        help="With --claim-check or --cite-support: manuscript path (xor --item).",
     ),
     focus: str | None = typer.Option(
         None,
@@ -365,6 +373,7 @@ def ask(
         json_out=json_out,
         ask_mode=ask_mode,
         claim_check=claim_check,
+        cite_support=cite_support,
         file_path=file_path,
     )
 

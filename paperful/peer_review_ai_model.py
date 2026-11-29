@@ -18,6 +18,14 @@ _OFFLINE_ENV = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 # performer checkpoint can stall for tens of minutes and must not block
 # reviewers / MARG.
 DEFAULT_TIMEOUT_S = 90.0
+BINOCULARS_MODELS = ("tiiuae/falcon-7b", "tiiuae/falcon-7b-instruct")
+
+
+def prefetch_models() -> list[str]:
+    """Download Falcon observer/performer weights into the Hugging Face cache."""
+    from huggingface_hub import snapshot_download
+
+    return [snapshot_download(repo_id=repo) for repo in BINOCULARS_MODELS]
 
 
 def extra_available() -> bool:

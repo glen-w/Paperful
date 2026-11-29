@@ -73,6 +73,28 @@ For each eligible item Paperful:
 CAPTCHA / Cloudflare-looking snapshots return `captcha` and fall through to
 `browser_agent` when that lane is also on.
 
+## Playwright 1.65 / Camoufox tabs fail (`legacyInterceptor`)
+
+`npx @askjo/camofox-browser` currently depends on `playwright-core` `^1.58`.
+npm then installs **1.65+**, which sends `Browser.setDownloadOptions.legacyInterceptor`
+on every new context. Camoufox’s Juggler schema does not accept that field
+([daijro/camoufox#1103](https://github.com/daijro/camoufox/issues/1103)), so
+`POST /tabs` returns HTTP 500 and Paperful records `create tab HTTP 500`.
+`/health` still looks fine.
+
+Until Camoufox ships a matching Juggler, pin Playwright in the server install
+and restart:
+
+```bash
+cd "$(npm root -g)/@askjo/camofox-browser"   # or the local npx cache copy
+npm install playwright-core@1.64.1
+npx @askjo/camofox-browser
+```
+
+`paperful doctor` probes a dummy tab (not only `/health`) and prints this pin
+when the protocol mismatch is the reason tabs fail. After the first mismatch
+in a `run`, later items skip Camofox instead of repeating the 500.
+
 ## Privacy
 
 Upstream camofox can send anonymized crash telemetry. For campus or sensitive

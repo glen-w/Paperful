@@ -31,7 +31,7 @@ or PaperGuard detectors; docs credit the patterns.
 | Structure | checked | `missing_section` (methods, results, limitations, related work) |
 | Identity / integrity | checked | lint codes; PPS / retraction flags as `pps_*` (same honesty as [screen](screen.md)) |
 | Bibliography | checked | `cite_not_in_bibliography`, `bibliography_not_cited`, `cited_not_in_library` |
-| Cited-work status (online) | checked | `unresolved_doi`; `cited_retracted` (major); `cited_withdrawn` / `cited_expression_of_concern` (warn); `citation_age`; `self_citation`. Same Crossref/OpenAlex cache as [screen](screen.md) |
+| Cited-work status (online) | checked | `unresolved_doi`; `cited_retracted` (major); `cited_withdrawn` / `cited_expression_of_concern` (warn); `cited_preprint_has_vor` (warn; published DOI named, cite unchanged); `citation_age`; `self_citation`. Same Crossref/OpenAlex cache as [screen](screen.md); VoR edges from Crossref / arXiv / bioRxiv only |
 | Floats | checked | `caption_not_referenced`, `mention_without_caption` (both directions) |
 | Acronyms | checked | `acronym_undefined` (first use before an expansion); house glossary `acronym_expansion_mismatch` / `acronym_phrase_mismatch` when `state/glossary/` has entries |
 | Abstract numbers | checked | `abstract_number_missing` (`info`; rounding can false-positive) |
@@ -338,7 +338,8 @@ When `-C` / `--library` is set, a second **cited-source** pass maps in-text
 cites to held items and scores `state/rag/text` pages already on disk. Each
 source row is `supported`, `thin`, `unsupported`, `not_in_library`, or
 `no_text`, with a quote that must occur on that page when the status is
-supported or thin. Missing index text is `claim_cite_no_text`, not
+supported or thin. TRACE may overlay `numeric_mismatch` or `contradicted`
+(`cite_numeric_mismatch` / `cite_source_contradicted`). Missing index text is `claim_cite_no_text`, not
 `claim_source_unsupported`. Thin / unsupported held text: `claim_source_thin`
 / `claim_source_unsupported` (“not supported by **held cited PDF text**”).
 Cap: `claims_cite_max_sources` (default 3). This pass does **not** fetch
@@ -347,6 +348,8 @@ truth verdict, not accept/reject, and not a paper generator.
 
 Per-sentence labels against the **whole** index (not only works you cited)
 are `paperful ask --claim-check` — [Ask your library](rag.md#claim-check).
+Per-`[@key]` TRACE (and optional NLI extra) is `ask --cite-support` —
+[Cite-support](rag.md#cite-support).
 
 ## Optional verify (`--lane verify`)
 
@@ -430,8 +433,10 @@ with `uv pip install "binoculars @ git+https://github.com/ahans30/Binoculars.git
 (git overlay, not a locked extra; pulls torch). Off by default. A later
 `uv sync` without `--inexact` uninstalls it. If the extra
 is missing, the pack records `ai_model_unavailable` (suggested / `info`) and
-still keeps the heuristic tells. Scoring stays Hugging Face-offline; Falcon-7B
-must already be in the cache. Never treated as proof of authorship.
+still keeps the heuristic tells. Factory `critique_revise` treats a missing extra
+as a note, not a skip of the LLM critique. Scoring stays Hugging Face-offline;
+Falcon-7B and Falcon-7B-Instruct must already be in the cache (`prefetch_models`).
+Never treated as proof of authorship.
 
 ## House glossary (`state/glossary/`)
 

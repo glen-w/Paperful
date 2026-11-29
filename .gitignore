@@ -31,6 +31,8 @@ docker-compose.override.yml
 assessments/
 docs/dogfood/
 docs/bbnj-author-lanes.md
+# Internal factory write-up until local/factory merges and 2.0 ships.
+docs/_internal/
 # Local Vale house styles. JCP, JMLC, MarinePolicy, and PaperfulAi are shipped examples.
 styles/*
 !styles/README.md

@@ -1,7 +1,9 @@
 [
+  "admit",
   "collection",
   "counts",
   "created_at",
+  "fetch_sources",
   "fingerprint",
   "grey",
   "grey_reason",

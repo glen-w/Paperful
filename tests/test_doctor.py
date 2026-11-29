@@ -66,6 +66,15 @@ def test_remediation_skips_green(cfg):
     assert remediation_text(Check("email", "green", "x@y.z"), cfg) is None
 
 
+def test_remediation_camofox_protocol_pin(cfg):
+    text = remediation_text(
+        Check("Camofox", "amber", "tabs fail", code="camofox_protocol"),
+        cfg,
+    )
+    assert text and "playwright-core@1.64.1" in text
+    assert "legacyInterceptor" in text
+
+
 def test_actionable_checks_order(cfg):
     checks = [
         Check("email", "amber", "empty"),
@@ -115,6 +124,22 @@ def test_openxml_audit_check(cfg, monkeypatch):
     assert text and "--extra openxml" in text
     monkeypatch.setattr("paperful.rewrite_openxml.extra_available", lambda: True)
     ok = _openxml_audit_check(cfg)
+    assert ok is not None and ok.status == "green"
+
+
+def test_cite_nli_check(cfg, monkeypatch):
+    from paperful.doctor import _cite_nli_check, remediation_text
+
+    cfg.cite_support_nli = False
+    assert _cite_nli_check(cfg) is None
+    cfg.cite_support_nli = True
+    monkeypatch.setattr("paperful.cite_support.extra_available", lambda: False)
+    check = _cite_nli_check(cfg)
+    assert check is not None and check.status == "amber"
+    text = remediation_text(check, cfg)
+    assert text and "cite-nli" in text
+    monkeypatch.setattr("paperful.cite_support.extra_available", lambda: True)
+    ok = _cite_nli_check(cfg)
     assert ok is not None and ok.status == "green"
 
 

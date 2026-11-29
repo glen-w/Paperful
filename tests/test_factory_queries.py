@@ -56,6 +56,34 @@ def test_is_simple_prompt():
     assert not is_simple_prompt("Organise the paper around MPAs")
 
 
+BRIEFING = "concise briefing on proven technique/approaches for managing bipolar II"
+
+
+def test_passthrough_briefing_keeps_topic_core(tmp_path: Path):
+    pack = distill_queries(
+        _cfg(tmp_path, factory_query_distill="off"), BRIEFING
+    )
+    assert pack.mode == "passthrough"
+    assert "bipolar" in pack.core.casefold()
+    assert "briefing" not in pack.core.casefold()
+
+
+def test_auto_distill_runs_for_briefing_prompt(tmp_path: Path):
+    calls: list[str] = []
+
+    def fake(prompt: str) -> dict[str, Any]:
+        calls.append(prompt)
+        return {
+            "core": "bipolar II",
+            "queries": ["bipolar II management", "bipolar II psychotherapy"],
+        }
+
+    pack = distill_queries(_cfg(tmp_path), BRIEFING, complete_json=fake)
+    assert calls
+    assert pack.mode == "distilled"
+    assert pack.core == "bipolar II"
+
+
 def test_passthrough_short_prompt_no_completer(tmp_path: Path):
     calls: list[str] = []
 
@@ -380,6 +408,34 @@ def test_shared_cap_decrements_auto_apply_max(
     assert apply_caps[1] == 1
     assert apply_caps[2] == 0
     assert len(out["rows"]) == 3
+
+
+def test_run_multi_snowball_keeps_candidates_after_auto_apply_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from paperful.snowball.command import SnowballError
+
+    cfg = _cfg(tmp_path, factory_cap=50, factory_auto_apply=True, factory_hop_depth=0)
+    run_dir = cfg.state_dir / "snowball" / "20261129T120000Z"
+    run_dir.mkdir(parents=True)
+    row = {
+        "ids": {"doi": "10.1/1", "openalex": "W1"},
+        "status": "exists",
+        "exists_match": {"item_key": "AAAAAAAA"},
+        "biblio": {"year": 2020},
+    }
+    (run_dir / "candidates.jsonl").write_text(
+        json.dumps(row) + "\n", encoding="utf-8"
+    )
+
+    def boom(*_a, **_k):
+        raise SnowballError("gate auto would create 60 items; auto_apply_max is 50")
+
+    monkeypatch.setattr("paperful.snowball.command.run_search", boom)
+    pack = QueryPack(prompt="q", mode="passthrough", core="bipolar", queries=["bipolar"])
+    out = _run_multi_snowball(cfg, pack, "Demo")
+    assert len(out["rows"]) == 1
+    assert out["rows"][0]["exists_match"]["item_key"] == "AAAAAAAA"
 
 
 def test_collect_passes_distilled_queries_into_default_path(
