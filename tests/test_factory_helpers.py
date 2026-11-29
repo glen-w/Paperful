@@ -1153,7 +1153,10 @@ def test_finish_order_compose_before_style():
     )
     assert FINISH_STEP_ORDER.index("cite_support") < FINISH_STEP_ORDER.index("screen")
     assert FINISH_STEP_ORDER.index("compose") < FINISH_STEP_ORDER.index("rewrite")
-    assert FINISH_STEP_ORDER.index("assess") == len(FINISH_STEP_ORDER) - 1
+    assert FINISH_STEP_ORDER.index("assess") < FINISH_STEP_ORDER.index(
+        "plain_sidecar"
+    )
+    assert FINISH_STEP_ORDER.index("plain_sidecar") == len(FINISH_STEP_ORDER) - 1
     assert "coherence" not in FINISH_STEP_ORDER
 
 

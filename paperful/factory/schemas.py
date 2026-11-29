@@ -102,6 +102,9 @@ BANNER = (
     "This file is machine-written from held passages. It is not a submission. "
     "A human has to revise it."
 )
+PLAIN_SIDECAR_NOTE = (
+    "Readability sidecar. Not the record. Canonical draft is draft.md."
+)
 
 GATE_NAMES = frozenset({"option", "corpus", "outline", "claims"})
 ADMIT_NAMES = frozenset({"oa", "campus", "author_site", "scholar", "scihub"})

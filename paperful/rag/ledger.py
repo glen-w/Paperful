@@ -163,24 +163,71 @@ def describe(entry: MirrorEntry) -> dict[str, object]:
 
 
 def sidecar_md(pdf: PdfStat | None) -> Path | None:
+    """Scraped htmlpdf markdown in the item folder. Not Zotero HTML snapshots."""
     if pdf is None:
         return None
-    path = pdf.path.with_suffix(".md")
+    folder = pdf.path.parent
+    sibling = pdf.path.with_suffix(".md")
+    candidates: list[Path] = []
     try:
-        if path.is_file() and path.stat().st_size > 40:
-            return path
+        for path in folder.glob("*.md"):
+            if not path.is_file():
+                continue
+            if path.stat().st_size <= 40:
+                continue
+            candidates.append(path)
     except OSError:
+        candidates = []
+    if sibling.is_file() and sibling not in candidates:
+        try:
+            if sibling.stat().st_size > 40:
+                candidates.append(sibling)
+        except OSError:
+            pass
+    if not candidates:
         return None
+    if len(candidates) == 1:
+        return candidates[0]
+    stem = pdf.path.stem
+
+    def _score(path: Path) -> tuple[int, int, int]:
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:240]
+            size = path.stat().st_size
+        except OSError:
+            return (0, 0, 0)
+        shaped = 1 if "Source: http" in head or head.lstrip().startswith("# ") else 0
+        return (1 if path.stem == stem else 0, shaped, size)
+
+    return max(candidates, key=_score)
+
+
+def ingest_source(pdf: PdfStat | None) -> tuple[str, Path] | None:
+    """One text per item: scraped ``.md`` sidecar, else the PDF. Never ``.html``."""
+    md = sidecar_md(pdf)
+    if md is not None:
+        return ACTION_WEB, md
+    if pdf is not None:
+        return ACTION_PDF, pdf.path
     return None
 
 
-def _pdf_unchanged(row: LedgerRow, pdf: PdfStat, hasher: Callable[[Path], str]) -> bool:
+def _file_unchanged(
+    row: LedgerRow, stat: PdfStat, hasher: Callable[[Path], str]
+) -> bool:
     if not row.pdf_sha256:
         return False
-    if row.pdf_size == pdf.size and row.pdf_mtime_ns == pdf.mtime_ns:
+    if row.pdf_size == stat.size and row.pdf_mtime_ns == stat.mtime_ns:
         return True
-    # Touched or copied: the bytes decide.
-    return row.pdf_size == pdf.size and hasher(pdf.path) == row.pdf_sha256
+    return row.pdf_size == stat.size and hasher(stat.path) == row.pdf_sha256
+
+
+def _stat_path(path: Path) -> PdfStat | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return PdfStat(path=path, size=st.st_size, mtime_ns=st.st_mtime_ns)
 
 
 def plan_item(
@@ -195,14 +242,17 @@ def plan_item(
     retry_failed: bool = False,
     hasher: Callable[[Path], str] = file_sha256,
 ) -> Plan:
-    """Decide what ingest does with one item. Reads the PDF only to settle a stat mismatch."""
+    """Decide what ingest does with one item. Reads the PDF only to settle a stat mismatch.
+
+    One representation only: htmlpdf ``.md`` sidecar, else PDF text, else abstract.
+    Zotero HTML snapshots are never a source (they duplicate the sidecar/PDF).
+    """
     abstract = abstract_of(entry) if abstracts else ""
+    chosen = ingest_source(pdf)
 
     def from_scratch(reason: str) -> Plan:
-        if pdf is not None:
-            if sidecar_md(pdf) is not None:
-                return Plan(ACTION_WEB, reason)
-            return Plan(ACTION_PDF, reason)
+        if chosen is not None:
+            return Plan(chosen[0], reason)
         if abstract:
             return Plan(ACTION_STUB, reason)
         if row is not None:
@@ -224,18 +274,22 @@ def plan_item(
         if text_sha(abstract) != row.abstract_sha:
             return Plan(ACTION_STUB, "abstract changed")
     else:
-        if not _pdf_unchanged(row, pdf, hasher):
+        md_stat = _stat_path(chosen[1]) if chosen and chosen[0] == ACTION_WEB else None
+        if chosen and chosen[0] == ACTION_WEB and md_stat is not None:
+            if row.source != "web":
+                return Plan(ACTION_WEB, "web sidecar")
+            if not _file_unchanged(row, md_stat, hasher):
+                return Plan(ACTION_WEB, "sidecar changed")
+        elif not _file_unchanged(row, pdf, hasher):
             why = "PDF changed" if row.pdf_sha256 else "PDF added"
-            if sidecar_md(pdf) is not None:
-                return Plan(ACTION_WEB, why)
             return Plan(ACTION_PDF, why)
-        if sidecar_md(pdf) is not None and row.source != "web":
-            return Plan(ACTION_WEB, "web sidecar")
         if row.error:
             if retry_failed:
-                return Plan(ACTION_PDF, "retry")
+                return Plan(chosen[0] if chosen else ACTION_PDF, "retry")
             return Plan(ACTION_SKIP, f"failed earlier: {row.error}")
-        if row.ocr_pending and ocr_available:
+        if row.ocr_pending and ocr_available and not (
+            chosen and chosen[0] == ACTION_WEB
+        ):
             return Plan(ACTION_PDF, "OCR now available")
         if row.status == STATUS_STUB and text_sha(abstract) != row.abstract_sha:
             # Still no readable PDF; keep the stub in step with the record.

@@ -14,10 +14,11 @@ Everything here is optional and off until `[rag].enabled = true`.
 
 ## What it reads and writes
 
-- **Reads** `out_dir` only: `record.json` and the PDFs beside it. An htmlpdf
-  print with a sibling `.md` sidecar is indexed as source `web` instead of the
-  PDF text layer. It never calls Zotero, Mendeley or EndNote, and works with
-  the reference manager closed.
+- **Reads** `out_dir` only: `record.json` and the PDFs beside it. One text per
+  item: an htmlpdf / scrape `.md` sidecar (source `web`) if present, else the
+  PDF text layer (`pdftotext`), else the abstract. Zotero HTML snapshots are
+  never indexed — they duplicate the sidecar and the print. It never calls
+  Zotero, Mendeley or EndNote, and works with the reference manager closed.
 - **Writes** under `state_dir/rag/`: extracted text, the index, a ledger of
   what was indexed, and (in **advanced** Ask) scored passage summaries under
   `evidence/`. The index is a cache; delete the folder and run `rag ingest`

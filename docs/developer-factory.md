@@ -14,7 +14,7 @@ The implementation lives on the local branch `local/factory`. Do not push it as 
 4. Default gate: stop for `paperful factory continue <id> --option N`. `--gates all` also pauses after corpus, outline revise, and claim-check. `--gates none` auto-picks the survivor with the best prompt-fit (title/headings/jobs vs the operator prompt). Hands-off collect+write: `--gates none --admit all`. Briefing/synthesis prompts do not use the journal Abstract/Methods/Policy skeleton.
 5. Strengthen: stuff + outline-lane review on the plan. Question and approach stay frozen. Gaps without a passage go to `notes.md`.
 6. Write: one section at a time, in passage batches from a stratified cover. Keep a sentence only if it ends with `[@key]` / `[@key, p. N]` / `[@key, abstract]` that resolves to a retrieved passage. Else `dropped.md`. After a kept section, a QA pass poses questions, retrieves new allowed-key passages, and completes with the same keep rule. Absence-shaped questions and empty hits do not become “nobody has done this.”
-7. Finish: stuff quotes into citing sections, compose rewrite (markers frozen), then claim-check, cite-support (per-cite comments), screen (retractions and preprint→VoR comments), critique-revise (cap 2; `full` lanes include local `context`, not `context-web`), style rewrite, scrub, discourse, tell-loop. Assess writes `assess.json` and may deepen once from unused passages. Remaining suggested findings go to `notes.md`. Critique cannot change the citation marker set.
+7. Finish: stuff quotes into citing sections, compose rewrite (markers frozen), then claim-check, cite-support (per-cite comments), screen (retractions and preprint→VoR comments), critique-revise (cap 2; `full` lanes include local `context`, not `context-web`), style rewrite, scrub, discourse, tell-loop. Assess writes `assess.json` and may deepen once from unused passages. Then one fail-open readability rewrite onto `draft.plain.md` (canonical `draft.md` stays the record). Remaining suggested findings go to `notes.md`. Critique cannot change the citation marker set.
 8. Cite phase 1: optional Pandoc `--citeproc` onto `draft.styled.md`. Canonical `draft.md` keeps `[@key]`. No style URL downloads. Missing Pandoc → `citeproc_skipped`.
 
 ## Disk
@@ -30,6 +30,7 @@ The implementation lives on the local branch `local/factory`. Do not push it as 
 | `state/factory/<id>/paper/dropped.md` | rejected sentences |
 | `state/factory/<id>/paper/cites.jsonl` | item_key / citekey / pages |
 | `state/factory/<id>/paper/draft.styled.md` | citeproc display copy |
+| `state/factory/<id>/paper/draft.plain.md` | optional readability sidecar (not the record) |
 | `state/cite-support/<stamp>/` | `paperful.cite_support.v1` pack from finish `cite_support` |
 
 Golden cursor: `tests/fixtures/factory_cursor_v1/cursor.json`.
@@ -43,6 +44,7 @@ Golden cursor: `tests/fixtures/factory_cursor_v1/cursor.json`.
 - `dedupe --apply` is never called
 - Sci-Hub / Scholar / campus are off the default `--admit oa`; `--admit all` opts in and the corpus card labels attachments
 - Banner on `draft.md` and `draft.styled.md`
+- `draft.plain.md` is a readability sibling; it is not the record
 
 ## Testing tiers
 

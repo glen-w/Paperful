@@ -743,6 +743,8 @@ def _continue_body(
         console.print(f"factory {factory_id}: done · {paper / 'draft.md'}")
         if (paper / "draft.styled.md").is_file():
             console.print(f"factory {factory_id}: done · {paper / 'draft.styled.md'}")
+        if (paper / "draft.plain.md").is_file():
+            console.print(f"factory {factory_id}: done · {paper / 'draft.plain.md'}")
         if json_out:
             from .agent_json import envelope
 

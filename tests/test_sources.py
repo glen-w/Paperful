@@ -580,6 +580,39 @@ def test_direct_follows_html_pdf_link(ctx_factory):
     assert cand.note == "html link"
 
 
+def test_direct_skips_cited_pdf_on_blog_post(ctx_factory):
+    html = '<html><body><a href="https://ospar.org/convention.pdf">OSPAR</a></body></html>'
+    ctx = ctx_factory(
+        lambda r: httpx.Response(200, text=html, headers={"content-type": "text/html"})
+    )
+    cand = direct.find(
+        make_item(
+            item_type="blogPost",
+            doi=None,
+            url="https://www.franciscoblaha.info/blog/2025/8/28/mcs-in-mpas",
+        ),
+        ctx,
+    )
+    assert cand.outcome is Outcome.NOT_FOUND
+    assert "not a PDF" in (cand.note or "")
+
+
+def test_direct_skips_cited_pdf_on_webpage_blog_path(ctx_factory):
+    html = '<html><body><a href="https://soest.hawaii.edu/x.pdf">essay</a></body></html>'
+    ctx = ctx_factory(
+        lambda r: httpx.Response(200, text=html, headers={"content-type": "text/html"})
+    )
+    cand = direct.find(
+        make_item(
+            item_type="webpage",
+            doi=None,
+            url="http://www.franciscoblaha.info/blog/2025/9/2/opinion",
+        ),
+        ctx,
+    )
+    assert cand.outcome is Outcome.NOT_FOUND
+
+
 def test_direct_accepts_pdf_content_type_and_octet_stream_magic(ctx_factory):
     ctx = ctx_factory(
         lambda r: httpx.Response(

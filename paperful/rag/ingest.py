@@ -45,6 +45,7 @@ from .ledger import (
     describe,
     pick_pdf,
     plan_item,
+    sidecar_md,
     text_sha,
 )
 
@@ -89,6 +90,7 @@ class IngestBatch:
         return {
             "pdf": self.count(DONE_PDF),
             "ocr": self.count(DONE_OCR),
+            "web": self.count(DONE_WEB),
             "abstract": self.count(DONE_ABSTRACT),
             "meta": self.count(DONE_META),
             "removed": self.count(DONE_REMOVED),
@@ -408,19 +410,26 @@ def ingest_entries(
             elif plan.action == ACTION_STUB or pdf is None:
                 batch.rows.append(run.index_stub(entry, pdf, plan.reason))
             elif plan.action == ACTION_WEB:
-                md = pdf.path.with_suffix(".md")
+                md = sidecar_md(pdf)
+                if md is None:
+                    batch.rows.append(
+                        run.unreadable(entry, pdf, "", "missing web sidecar")
+                    )
+                    continue
                 try:
                     text = md.read_text(encoding="utf-8")
                     sha = file_sha256(md)
+                    st = md.stat()
                 except OSError as exc:
                     batch.rows.append(
                         run.unreadable(entry, pdf, "", f"unreadable web sidecar: {exc}")
                     )
                     continue
+                md_stat = PdfStat(path=md, size=st.st_size, mtime_ns=st.st_mtime_ns)
                 batch.rows.append(
                     run.index_pdf(
                         entry,
-                        pdf,
+                        md_stat,
                         sha,
                         [text],
                         source="web",

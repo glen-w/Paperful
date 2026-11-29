@@ -17,6 +17,10 @@ from .landing import (
 )
 
 NAME = "direct"
+# Cited PDFs on a blog/news page are not the item. htmlpdf prints the page.
+_ARTICLE_HTML_TYPES = frozenset(
+    {"blogPost", "forumPost", "newspaperArticle", "magazineArticle"}
+)
 
 
 def _stamp_playbook(item: Item, books, target: str, cand: Candidate) -> Candidate:
@@ -28,6 +32,14 @@ def _stamp_playbook(item: Item, books, target: str, cand: Candidate) -> Candidat
             name = scrape[0].name
     cand.playbook = name
     return cand
+
+
+def _skip_html_linked_pdfs(item: Item) -> bool:
+    """Do not treat an in-post PDF citation as the full text of a blog or news item."""
+    if item.item_type in _ARTICLE_HTML_TYPES:
+        return True
+    path = urlparse(item.url or "").path.lower()
+    return item.item_type == "webpage" and "/blog/" in path
 
 
 def find(item: Item, ctx: Context) -> Candidate:
@@ -78,6 +90,10 @@ def find(item: Item, ctx: Context) -> Candidate:
                         ),
                     )
             if resp.status_code < 400 and "html" in ctype:
+                if _skip_html_linked_pdfs(item):
+                    return Candidate.miss(
+                        NAME, Outcome.NOT_FOUND, "blog/news page is not a PDF"
+                    )
                 text = b"".join(resp.iter_bytes()).decode("utf-8", "replace")
                 pdfs = extract_pdf_urls(text, str(resp.url), books)
                 if pdfs:

@@ -106,6 +106,36 @@ def test_htmlpdf_sidecar_plans_web(tmp_path: Path):
     assert _plan(_entry(), indexed, pdf=pdf).action == ACTION_WEB
 
 
+def test_html_snapshot_is_not_an_ingest_source(tmp_path: Path):
+    pdf_path = tmp_path / "post.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 fake")
+    (tmp_path / "post.html").write_text(
+        "<html><body>Zotero snapshot of the same blog post.</body></html>",
+        encoding="utf-8",
+    )
+    pdf = PdfStat(
+        path=pdf_path, size=pdf_path.stat().st_size, mtime_ns=pdf_path.stat().st_mtime_ns
+    )
+    assert _plan(_entry(), None, pdf=pdf).action == ACTION_PDF
+    md = tmp_path / "scrape.md"
+    md.write_text(
+        "# Post\n\nSource: https://blog.test/x\n\n" + ("scraped article. " * 10),
+        encoding="utf-8",
+    )
+    assert _plan(_entry(), None, pdf=pdf).action == ACTION_WEB
+    md_st = md.stat()
+    web = _pdf_row(
+        _entry(),
+        source="web",
+        pdf_size=md_st.st_size,
+        pdf_mtime_ns=md_st.st_mtime_ns,
+        pdf_sha256="sidecar",
+    )
+    reprint = PdfStat(path=pdf_path, size=pdf_path.stat().st_size + 50, mtime_ns=99)
+    plan = _plan(_entry(), web, pdf=reprint, hasher=lambda p: "sidecar")
+    assert (plan.action, plan.reason) == (ACTION_SKIP, "unchanged")
+
+
 def test_unchanged_pdf_is_skipped_without_hashing():
     entry = _entry()
 

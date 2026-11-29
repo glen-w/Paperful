@@ -13,8 +13,26 @@ from ..config import Config
 from ..fsio import atomic_write_text
 from .absence import drop_absence_findings
 from .lanes import resolve_factory_lanes
-from .schemas import factory_dir
+from .schemas import BANNER, PLAIN_SIDECAR_NOTE, factory_dir
 from .write import MARKER_RE, split_draft_sentences
+
+TELL_LOOP_PROMPT = (
+    "Rewrite only sentences that contain stock AI-tell phrases or empty "
+    "ornamental framing (not-X-but-Y, staged openers, load-bearing or gated "
+    "metaphors, aphoristic closers) when those add no fact. Keep every "
+    "placeholder unchanged. Do not merge two sentences that each contain a "
+    "placeholder. Do not drop hedges, numbers, names, or conditions. Keep "
+    "academic wording; do not simplify into everyday or ELI5 prose. Output "
+    "only the rewritten manuscript.\n\n"
+)
+PLAIN_SIDECAR_PROMPT = (
+    "Rewrite this working-paper draft into clearer academic English. Keep "
+    "every placeholder unchanged. Keep every fact, name, number, hedge, and "
+    "condition. Do not merge two sentences that each contain a placeholder. "
+    "Do not add claims. Drop only restatement and ornamental framing. This is "
+    "a readability copy, not a summary: keep roughly the same length and "
+    "heading structure. Output only the rewritten manuscript.\n\n"
+)
 
 CRITIQUE_REVISE_CAP = 2
 CRITIQUE_AREAS = ("cites", "structure", "comments")
@@ -30,6 +48,7 @@ REVIEW_STEPS: tuple[str, ...] = ("critique_revise",)
 REWRITE_STEPS: tuple[str, ...] = ("rewrite",)
 POLISH_STEPS: tuple[str, ...] = ("scrub", "discourse", "tell_loop")
 ASSESS_STEPS: tuple[str, ...] = ("assess",)
+SIDECAR_STEPS: tuple[str, ...] = ("plain_sidecar",)
 
 FINISH_STEP_ORDER: tuple[str, ...] = (
     *WRITE_TAIL_STEPS,
@@ -39,9 +58,10 @@ FINISH_STEP_ORDER: tuple[str, ...] = (
     *REWRITE_STEPS,
     *POLISH_STEPS,
     *ASSESS_STEPS,
+    *SIDECAR_STEPS,
 )
 FINISH_LIGHT_SKIP: frozenset[str] = frozenset(
-    {*COMPOSE_STEPS, *REVIEW_STEPS, *REWRITE_STEPS, "tell_loop"}
+    {*COMPOSE_STEPS, *REVIEW_STEPS, *REWRITE_STEPS, "tell_loop", "plain_sidecar"}
 )
 # Optional extras: record in notes; do not abort critique_revise.
 OPTIONAL_REVIEW_SKIPS: frozenset[str] = frozenset(
@@ -66,7 +86,7 @@ def pipeline_phase(step: str) -> str:
         return "review"
     if step in REWRITE_STEPS:
         return "rewrite"
-    if step in POLISH_STEPS:
+    if step in POLISH_STEPS or step in SIDECAR_STEPS:
         return "polish"
     if step in ASSESS_STEPS:
         return "assess"
@@ -316,8 +336,6 @@ class FinishResult:
 
 def _vale_manuscript(text: str) -> str:
     """Banner and unread-key dump are not journal copy."""
-    from .schemas import BANNER
-
     out = (text or "").replace(f"<!-- {BANNER} -->", "")
     while "<!--" in out and "-->" in out:
         start = out.find("<!--")
@@ -338,6 +356,16 @@ def _copy_draft(src: Path, dest: Path) -> Path:
 
 def _markers(text: str) -> set[str]:
     return {m.group(0).strip() for m in MARKER_RE.finditer(text or "")}
+
+
+def marker_seq(text: str) -> tuple[str, ...]:
+    """Citation markers in document order (repeats kept)."""
+    return tuple(m.group(0).strip() for m in MARKER_RE.finditer(text or ""))
+
+
+def cited_sentence_count(text: str) -> int:
+    """How many sentences still carry a citation marker."""
+    return sum(1 for sent in split_draft_sentences(text or "") if MARKER_RE.search(sent))
 
 
 def marker_keys(text: str) -> set[str]:
@@ -530,10 +558,61 @@ def tell_loop_keep(
     edit_m = _markers(edited)
     if orig_m != edit_m:
         return False
+    if marker_seq(original) != marker_seq(edited):
+        return False
+    if cited_sentence_count(edited) < cited_sentence_count(original):
+        return False
     if binoculars_before is not None and binoculars_after is not None:
         # Lower scores are treated as more human-like when the backend uses that scale.
         if binoculars_after > binoculars_before:
             return False
+    return True
+
+
+def sidecar_keep(original: str, edited: str, *, allowed: set[str] | None) -> bool:
+    """Keep a readability sidecar only when the marker sequence is intact."""
+    if not (edited or "").strip():
+        return False
+    if marker_seq(original) != marker_seq(edited):
+        return False
+    if cited_sentence_count(edited) < cited_sentence_count(original):
+        return False
+    pool = set(allowed or [])
+    if pool and not marker_keys(edited) <= pool:
+        return False
+    return True
+
+
+def assemble_plain_sidecar(canonical: str, edited: str) -> str:
+    """Banner + sidecar note on a keep-safe rewrite. Canonical is unused as body."""
+    del canonical
+    body = (edited or "").lstrip()
+    if BANNER not in body:
+        body = f"<!-- {BANNER} -->\n\n" + body
+    if PLAIN_SIDECAR_NOTE not in body:
+        body = body.replace(
+            f"<!-- {BANNER} -->",
+            f"<!-- {BANNER} -->\n<!-- {PLAIN_SIDECAR_NOTE} -->",
+            1,
+        )
+    if not body.endswith("\n"):
+        body += "\n"
+    return body
+
+
+def write_plain_sidecar(
+    dest: Path,
+    canonical: str,
+    edited: str,
+    *,
+    allowed: set[str] | None,
+) -> bool:
+    """Write ``draft.plain.md`` or remove a stale copy. Never touches canonical."""
+    if dest.is_file():
+        dest.unlink()
+    if not sidecar_keep(canonical, edited, allowed=allowed):
+        return False
+    atomic_write_text(dest, assemble_plain_sidecar(canonical, edited))
     return True
 
 
@@ -809,8 +888,6 @@ def finish_draft(
             paused = True
             break
     if not paused:
-        from .schemas import BANNER
-
         if BANNER not in text:
             text = f"<!-- {BANNER} -->\n\n" + text.lstrip()
         atomic_write_text(source, text)
@@ -1407,10 +1484,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         current = text
         for _attempt in range(2):
             frozen, mapping = freeze_tokens(current)
-            prompt = (
-                "Rewrite only sentences that contain stock AI-tell phrases. "
-                "Keep every placeholder unchanged.\n\n" + frozen
-            )
+            prompt = TELL_LOOP_PROMPT + frozen
             try:
                 request = ChatRequest(
                     model=cfg.llm_model,
@@ -1462,6 +1536,51 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             return {"text": current, "notes": notes}
         return {"notes": notes}
 
+    def plain_sidecar(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        from ..rewrite_grounding import freeze_tokens, thaw
+
+        text = working.read_text(encoding="utf-8")
+        dest = working.parent / "draft.plain.md"
+        allowed = set(ctx.get("allowed_keys") or [])
+        client = ctx.get("llm_client")
+        if "llm_client" not in ctx:
+            client = _factory_llm_client(cfg)
+            ctx["llm_client"] = client
+        if client is None:
+            write_plain_sidecar(dest, text, "", allowed=allowed)
+            return {"skipped": "plain_sidecar_unavailable"}
+        try:
+            from ..llm.client import ChatRequest, chat, ctx_tokens_for
+        except Exception as exc:
+            write_plain_sidecar(dest, text, "", allowed=allowed)
+            return {"skipped": f"plain_sidecar_unavailable:{exc}"}
+        frozen, mapping = freeze_tokens(text)
+        prompt = PLAIN_SIDECAR_PROMPT + frozen
+        try:
+            request = ChatRequest(
+                model=cfg.llm_model,
+                messages=({"role": "user", "content": prompt},),
+                timeout_seconds=finish_llm_timeout(cfg),
+                temperature=0.2,
+                think=False,
+                num_ctx=ctx_tokens_for(
+                    prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+                ),
+            )
+            from ..cli_runtime import _spinner
+
+            with _spinner("Plain sidecar…"):
+                raw = chat(client, request)
+        except Exception as exc:
+            write_plain_sidecar(dest, text, "", allowed=allowed)
+            return {"skipped": f"plain_sidecar_unavailable:{exc}"}
+        edited = thaw(raw or "", mapping)
+        if write_plain_sidecar(dest, text, edited, allowed=allowed):
+            return {"notes": ["plain_sidecar: draft.plain.md"]}
+        return {"skipped": "plain_sidecar_reverted"}
+
     return {
         "evidence": evidence,
         "stuff": stuff,
@@ -1476,6 +1595,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         "discourse": discourse,
         "tell_loop": tell_loop,
         "assess": assess,
+        "plain_sidecar": plain_sidecar,
     }
 
 

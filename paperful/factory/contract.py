@@ -10,6 +10,7 @@ from typing import Any
 from .schemas import (
     ABSENCE_FORBIDDEN,
     BANNER,
+    PLAIN_SIDECAR_NOTE,
     CORPUS_KEYS,
     CURSOR_KEYS,
     OPTION_KEYS,
@@ -154,6 +155,17 @@ def verify_factory_output(
             body_styled = _body_lines(painted)
             if any("[@" in line and "References" not in line for line in body_styled):
                 problems.append("draft.styled.md still has raw [@KEY] in body")
+    plain = root / "paper" / "draft.plain.md"
+    if plain.is_file():
+        sidecar = plain.read_text(encoding="utf-8")
+        if BANNER not in sidecar:
+            problems.append("draft.plain.md missing BANNER")
+        if PLAIN_SIDECAR_NOTE not in sidecar:
+            problems.append("draft.plain.md missing sidecar note")
+        draft_marks = [m.group(0).strip() for m in MARKER_RE.finditer(draft)]
+        plain_marks = [m.group(0).strip() for m in MARKER_RE.finditer(sidecar)]
+        if draft_marks != plain_marks:
+            problems.append("draft.plain.md marker sequence drifted")
     return problems
 
 

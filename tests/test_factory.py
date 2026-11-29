@@ -20,15 +20,20 @@ from paperful.factory.collect import (
 )
 from paperful.factory.cursor import CURSOR_KEYS, create_run, load_cursor, write_cursor
 from paperful.factory.finish import (
+    PLAIN_SIDECAR_PROMPT,
+    TELL_LOOP_PROMPT,
     apply_claim_check,
     comment_retracted,
     grounded_stuff_insert,
+    sidecar_keep,
     tell_loop_keep,
+    write_plain_sidecar,
 )
 from paperful.factory.options import propose_options, validate_option, write_selection
 from paperful.factory.preflight import FactoryPreflightError, preflight
 from paperful.factory.schemas import (
     BANNER,
+    PLAIN_SIDECAR_NOTE,
     CURSOR_SCHEMA,
     AdmitError,
     empty_cursor,
@@ -1539,6 +1544,78 @@ def test_tell_loop_reverts_broken_markers():
         binoculars_after=0.9,
         new_unsupported=False,
     )
+    two = "A claim [@AAAAAAAA, p. 1]. Next claim [@BBBBBBBB, p. 2]."
+    merged = "A claim and next claim [@AAAAAAAA, p. 1] [@BBBBBBBB, p. 2]."
+    assert not tell_loop_keep(
+        two,
+        merged,
+        binoculars_before=None,
+        binoculars_after=None,
+        new_unsupported=False,
+    )
+
+
+def test_tell_and_sidecar_prompts_forbid_merge():
+    for prompt in (TELL_LOOP_PROMPT, PLAIN_SIDECAR_PROMPT):
+        assert "placeholder" in prompt
+        assert "Do not merge" in prompt
+    assert "ELI5" in TELL_LOOP_PROMPT
+    assert "readability" in PLAIN_SIDECAR_PROMPT.lower()
+
+
+def test_plain_sidecar_writes_keep_safe_copy(tmp_path: Path):
+    original = (
+        f"<!-- {BANNER} -->\n\n# T\n\n"
+        "A claim [@AAAAAAAA, p. 1]. Next claim [@BBBBBBBB, p. 2].\n"
+    )
+    edited = (
+        f"<!-- {BANNER} -->\n\n# T\n\n"
+        "The claim holds [@AAAAAAAA, p. 1]. The next holds [@BBBBBBBB, p. 2].\n"
+    )
+    dest = tmp_path / "draft.plain.md"
+    allowed = {"AAAAAAAA", "BBBBBBBB"}
+    assert sidecar_keep(original, edited, allowed=allowed)
+    assert write_plain_sidecar(dest, original, edited, allowed=allowed)
+    text = dest.read_text(encoding="utf-8")
+    assert PLAIN_SIDECAR_NOTE in text
+    assert BANNER in text
+    assert not write_plain_sidecar(dest, original, "no markers.\n", allowed=allowed)
+    assert not dest.is_file()
+
+
+def test_finish_plain_sidecar_step_writes_file(tmp_path: Path, monkeypatch):
+    from paperful.factory.finish import FINISH_STEP_ORDER, default_finish_steps, finish_draft
+
+    paper = tmp_path / "state" / "factory" / "run-plain" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\nKeep [@AAAAAAAA, abstract].\n",
+        encoding="utf-8",
+    )
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr(
+        "paperful.factory.finish._factory_llm_client", lambda _cfg: object()
+    )
+
+    def fake_chat(_client, request):
+        content = request.messages[0]["content"]
+        return content.split("\n\n", 1)[-1]
+
+    monkeypatch.setattr("paperful.llm.client.chat", fake_chat)
+    steps = {name: lambda *_a, **_k: {} for name in FINISH_STEP_ORDER}
+    steps["plain_sidecar"] = default_finish_steps(cfg)["plain_sidecar"]
+    finish_draft(
+        cfg,
+        factory_id="run-plain",
+        option={"option_id": 1, "allowed_keys": ["AAAAAAAA"]},
+        selection={"allowed_keys": ["AAAAAAAA"]},
+        steps=steps,
+    )
+    sidecar = paper / "draft.plain.md"
+    assert sidecar.is_file()
+    text = sidecar.read_text(encoding="utf-8")
+    assert PLAIN_SIDECAR_NOTE in text
+    assert "[@AAAAAAAA, abstract]" in text
 
 
 def test_retracted_is_comment_not_delete():
@@ -1867,6 +1944,7 @@ def test_default_finish_steps_run_offline(tmp_path: Path, monkeypatch):
     assert result.draft_path.is_file()
     names = set(default_finish_steps(cfg))
     assert "evidence" in names and "tell_loop" in names
+    assert "plain_sidecar" in names
     assert "critique_revise" in names
     assert "compress" in names
     assert "peer_review" not in names
