@@ -1868,6 +1868,7 @@ def test_default_finish_steps_run_offline(tmp_path: Path, monkeypatch):
     names = set(default_finish_steps(cfg))
     assert "evidence" in names and "tell_loop" in names
     assert "critique_revise" in names
+    assert "compress" in names
     assert "peer_review" not in names
 
 

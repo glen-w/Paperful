@@ -13,6 +13,7 @@ from paperful import cli
 from paperful.search.store import list_runs
 from paperful.search.watch import (
     SCHEMA,
+    append_inbox,
     apply_watch,
     inbox_count,
     load_seen,
@@ -151,6 +152,34 @@ def test_watch_apply_dry_run_does_not_create(tmp_path: Path):
         backend=lib,
     )
     assert written.created >= 1
+    assert lib.created
+
+
+def test_watch_apply_creates_review_rows(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    lib = StubLib()
+    save_watch(cfg, "blogs", terms=["MCS"], filetype="both", interval_days=0)
+    append_inbox(
+        cfg,
+        "blogs",
+        [
+            {
+                "url": "https://www.rifs-potsdam.de/en/blog/x",
+                "title": "RIFS MCS",
+                "status": "review",
+                "item_type": "blogPost",
+            }
+        ],
+    )
+    written = apply_watch(
+        cfg,
+        "blogs",
+        console=console,
+        collection="ocean/BBNJ",
+        apply=True,
+        backend=lib,
+    )
+    assert written.created == 1
     assert lib.created
 
 

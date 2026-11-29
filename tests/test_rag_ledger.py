@@ -13,6 +13,7 @@ from paperful.rag.ledger import (
     ACTION_REMOVE,
     ACTION_SKIP,
     ACTION_STUB,
+    ACTION_WEB,
     STATUS_FAILED,
     STATUS_OK,
     STATUS_STUB,
@@ -87,6 +88,22 @@ def test_new_items():
     assert _plan(_entry(), None).action == ACTION_STUB
     assert _plan(_entry(abstract=""), None).action == ACTION_SKIP
     assert _plan(_entry(), None, abstracts=False).action == ACTION_SKIP
+
+
+def test_htmlpdf_sidecar_plans_web(tmp_path: Path):
+    pdf_path = tmp_path / "post.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 fake")
+    pdf_path.with_suffix(".md").write_text(
+        "# Post\n\nSource: https://blog.test/x\n\n"
+        + ("body text for sidecar ingest. " * 8),
+        encoding="utf-8",
+    )
+    pdf = PdfStat(
+        path=pdf_path, size=pdf_path.stat().st_size, mtime_ns=pdf_path.stat().st_mtime_ns
+    )
+    assert _plan(_entry(), None, pdf=pdf).action == ACTION_WEB
+    indexed = _pdf_row(_entry(), source="pdf")
+    assert _plan(_entry(), indexed, pdf=pdf).action == ACTION_WEB
 
 
 def test_unchanged_pdf_is_skipped_without_hashing():

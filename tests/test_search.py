@@ -548,3 +548,96 @@ def test_exists_via_lookup(tmp_path: Path):
     )
     assert bundle["summary"]["exists"] >= 1
     assert all(row.get("status") == "exists" for row in bundle["candidates"])
+
+
+def test_filetype_both_keeps_html_without_playbook(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    blaha = "http://www.franciscoblaha.info/blog/2025/8/28/mcs-in-mpas-in-abnj-1"
+
+    def getter(_q: str) -> dict:
+        return {"results": [{"url": blaha, "title": "MCS in MPAs in ABNJ"}]}
+
+    dropped = run_search(
+        cfg,
+        ["BBNJ", "MCS"],
+        filetype="pdf",
+        probe=False,
+        getter=getter,
+        run_id="blaha-pdf",
+    )
+    assert dropped["candidates"] == []
+    both = run_search(
+        cfg,
+        ["BBNJ", "MCS"],
+        filetype="both",
+        probe=False,
+        getter=getter,
+        run_id="blaha-both",
+    )
+    assert both["candidates"]
+    row = both["candidates"][0]
+    assert row["status"] == "review"
+    assert row["item_type"] == "blogPost"
+
+
+def test_auto_hosts_promote_blog_and_block_publisher(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    cfg.search_auto_hosts = ("franciscoblaha.info",)
+    blaha = "http://www.franciscoblaha.info/blog/2025/8/31/mcs-in-mpas"
+    iddri = "https://www.iddri.org/en/publications-and-events/blog-post/how-manage-future"
+    rifs = "https://www.rifs-potsdam.de/en/output/publications/2020/strengthening-mcs"
+    elsevier = PUBLISHER
+
+    def getter(_q: str) -> dict:
+        return {
+            "results": [
+                {"url": blaha, "title": "Blaha MCS"},
+                {"url": iddri, "title": "IDDRI blog"},
+                {"url": rifs, "title": "RIFS MCS"},
+                {"url": elsevier, "title": "Elsevier abs"},
+            ]
+        }
+
+    bundle = run_search(
+        cfg,
+        ["BBNJ", "MCS"],
+        filetype="both",
+        probe=False,
+        getter=getter,
+        run_id="hosts-web",
+    )
+    by_host = {row.get("url"): row for row in bundle["candidates"]}
+    assert by_host[blaha]["status"] == "new"
+    assert by_host[blaha]["item_type"] == "blogPost"
+    assert by_host[iddri]["status"] == "new"
+    assert by_host[iddri]["item_type"] == "blogPost"
+    assert by_host[rifs]["status"] == "review"
+    assert not any("sciencedirect" in (u or "") for u in by_host)
+    lib = StubLib()
+    result = apply_candidates(cfg, bundle["candidates"], "ocean/BBNJ", backend=lib)
+    created_urls = {str(p.get("url") or "") for p in lib.created}
+    assert blaha in created_urls
+    assert iddri in created_urls
+    assert rifs not in created_urls
+    types = {str(p.get("itemType") or p.get("item_type") or "") for p in lib.created}
+    assert "blogPost" in types or any(
+        (p.get("itemType") or p.get("item_type")) == "blogPost" for p in lib.created
+    )
+    assert result["created"] >= 2
+
+
+def test_fanout_both_emits_html_and_pdf():
+    qs = fanout_queries(["BBNJ", "MCS"], filetype="both")
+    assert any("filetype:pdf" in q for q in qs)
+    assert any("filetype:" not in q.lower() for q in qs)
+
+
+def test_search_auto_hosts_toml(tmp_path: Path):
+    p = tmp_path / "config.toml"
+    p.write_text(
+        'email = "me@example.org"\n\n[search]\nauto_hosts = "franciscoblaha.info, rifs-potsdam.de"\ngate = "auto"\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(p)
+    assert "franciscoblaha.info" in loaded.search_auto_hosts
+    assert loaded.search_gate == "auto"

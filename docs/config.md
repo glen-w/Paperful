@@ -82,6 +82,8 @@ and [architecture](architecture.md).
 | `[ui].library_page_size` / `library_page_sizes` | `50` / `25, 50, 100, 200` | Rows per page on Library and Wanted, and the choices in the per-page select |
 | `[search].max` | `20` | Default kept hits for `paperful search` / Discover Web. CLI `--max` overrides |
 | `[search].probe` | `true` | HEAD/GET first bytes for PDF vs HTML. CLI `--no-probe` skips |
+| `[search].auto_hosts` | `()` | Extra hosts treated as known (auto `new`) with playbook hosts. Others stay `review`. [Web grey search](grey-search.md) |
+| `[search].gate` | `dry-run` | Default gate for snowball `--web` apply (`dry-run` / `auto`) |
 | `app_name` | `paperful` | Name shown in Zotero's authorisation dialog |
 
 Leave `ezproxy_base` empty (or remove `ezproxy` from `sources`) if you do not
@@ -383,6 +385,7 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[snowball].hop_min_overlap` | `1` | Drop hop ≥ 1 keyword neighbours with no ref/keyword/seed overlap unless `[snowball]` or the run sets an inherited `cites_query` (keyword seeds at depth ≥ 1 default to filtering refs/cites with the seed query). |
 | `[snowball].auto_apply_max` | `0` | With `--gate auto`, refuse apply when more than this many **new** rows would be created (`0` = no cap). Use for batch safety (e.g. `50`). See [auto-admin](snowball.md#auto-admin-find-widely-write-narrowly) |
 | `[snowball].author_site_preflight` | `false` | Co-author graph + proposed `state/author-packs/`. Promote before `author_site` fetch. Corpus frequency without a snowball run is `paperful authors -C … --apply` |
+| `[snowball].web` | `false` | After keyword search / hybrid, run SearXNG grey on the same terms (`--web` / `--no-web`). [Web grey search](grey-search.md) |
 | `[authorwatch]` | — | Not parsed. Caps are `authorwatch run --max-authors` / `--per-author-limit`. `doctor` ambers lists with people and no ORCID/OpenAlex id. No social scrape |
 | `[searxng].base_url` | `""` | SearXNG JSON endpoint for `paperful search` / Discover Web and author-site remainder discovery, or `SEARXNG_BASE_URL`. Never a default `run` source. Exit 2 from `search` when unset. [Web grey search](grey-search.md), [Twenty and SearXNG](#twenty-and-searxng) |
 | `[ingest].dedupe_scope` | `library` | `library` or `collection` when skipping `exists` |

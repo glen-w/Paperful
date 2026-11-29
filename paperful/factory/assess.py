@@ -16,6 +16,9 @@ from .write import MARKER_RE
 _HEADING = re.compile(r"^(#{2,3})\s+(.+)$", re.M)
 THIN_SECTION_WORDS = 120
 THIN_BODY_WORDS = 2500
+FAT_ABSTRACT_WORDS = 300
+FAT_SECTION_WORDS = 1800
+FAT_BODY_WORDS = 9000
 DEEPEN_APPROACHES = frozenset({"review", "argument", "policy"})
 
 
@@ -105,8 +108,28 @@ def assess_draft(
     qtoks = prompt_fit_tokens(question) if question else set()
     question_hits = sorted(qtoks & have) if qtoks else []
     notes: list[str] = []
+    fat_headings = [
+        heading
+        for heading, n in counts.items()
+        if heading.casefold() not in {"references", "abstract"}
+        and n >= FAT_SECTION_WORDS
+    ]
+    abstract_words = 0
+    for heading, n in counts.items():
+        if heading.casefold() == "abstract":
+            abstract_words = n
+            break
+    fat_abstract = abstract_words >= FAT_ABSTRACT_WORDS
+    fat_body = word_count(body) >= FAT_BODY_WORDS
+    fat = fat_abstract or fat_body or bool(fat_headings)
     if thin:
         notes.append("thin sections with unused passages: " + ", ".join(thin))
+    if fat_abstract:
+        notes.append(f"fat abstract: {abstract_words} words")
+    if fat_headings:
+        notes.append("fat sections: " + ", ".join(fat_headings))
+    if fat_body:
+        notes.append(f"fat body: {word_count(body)} words")
     if missing_heads:
         notes.append("missing outline headings: " + ", ".join(missing_heads))
     if question and len(question_hits) < max(1, len(qtoks) // 4):
@@ -121,6 +144,7 @@ def assess_draft(
         thin=thin,
         unused=unused,
         body_words=word_count(body),
+        fat=fat,
     )
     return {
         "schema": "paperful.factory.assess.v1",
@@ -129,6 +153,8 @@ def assess_draft(
         "body_words": word_count(body),
         "heading_words": counts,
         "thin_headings": thin,
+        "fat_headings": fat_headings,
+        "fat_abstract": fat_abstract,
         "unused_snippets": len(unused),
         "noun_hits": noun_hits,
         "question_hits": question_hits,
@@ -147,9 +173,12 @@ def should_deepen(
     unused: list[dict[str, Any]],
     body_words: int,
     deepen_mode: str = "unused",
+    fat: bool = False,
 ) -> bool:
     mode = (deepen_mode or "unused").strip().lower()
     if mode in {"off", "false", "0", "no"}:
+        return False
+    if fat:
         return False
     if genre == "briefing":
         return False

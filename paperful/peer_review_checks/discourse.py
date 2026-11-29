@@ -45,6 +45,9 @@ _CHATBOT = (
     ("as an ai,", True),
     ("sure,", True),
     ("great question", True),
+    ("held work", True),
+    ("held literature", True),
+    ("held corpus", True),
 )
 _CLOSER = (
     "the takeaway",

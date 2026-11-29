@@ -105,6 +105,11 @@ def snowball_search(
     stop_eps: float | None = StopEpsOpt,
     stop_k: int | None = StopKOpt,
     stop_max_screened: int | None = StopMaxScreenedOpt,
+    web: bool | None = typer.Option(
+        None,
+        "--web/--no-web",
+        help="Also run SearXNG grey search on the keyword terms. Default: \\[snowball].web.",
+    ),
     config: Path | None = ConfigOpt,
     fmt: str = AgentFormatOpt,
 ) -> None:
@@ -149,6 +154,7 @@ def snowball_search(
         stop_max_screened=stop_max_screened,
         config=config,
         fmt=fmt,
+        web=web,
     )
 
 
@@ -196,6 +202,11 @@ def snowball_hybrid(
     stop_eps: float | None = StopEpsOpt,
     stop_k: int | None = StopKOpt,
     stop_max_screened: int | None = StopMaxScreenedOpt,
+    web: bool | None = typer.Option(
+        None,
+        "--web/--no-web",
+        help="Also run SearXNG grey search on the keyword terms. Default: \\[snowball].web.",
+    ),
     config: Path | None = ConfigOpt,
     fmt: str = AgentFormatOpt,
 ) -> None:
@@ -238,6 +249,7 @@ def snowball_hybrid(
         stop_max_screened=stop_max_screened,
         config=config,
         fmt=fmt,
+        web=web,
     )
 
 

@@ -473,6 +473,10 @@ class Config:
     # `paperful search` / Discover Web. CLI --max / --probe override when set.
     search_max: int = 20
     search_probe: bool = True
+    search_auto_hosts: tuple[str, ...] = ()
+    search_gate: str = "dry-run"  # dry-run | auto | approve-batch
+    factory_grey_filetype: str = "both"
+    snowball_web: bool = False
     # Where plain-language lines are written. note | tag | off.
     remarks_surface: str = "note"
     oa_honesty_stamp_fields: tuple[str, ...] = ("license", "oa_status", "version")
@@ -924,6 +928,8 @@ def _apply_snowball(raw: Any, cfg: Config) -> None:
         )
     if "gate" in raw and raw["gate"]:
         cfg.snowball_gate = str(raw["gate"]).strip()
+    if "web" in raw:
+        cfg.snowball_web = bool(raw["web"])
     if "target_collection" in raw and raw["target_collection"]:
         cfg.snowball_target_collection = str(raw["target_collection"]).strip()
     if "fetch_pdfs" in raw:

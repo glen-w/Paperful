@@ -22,6 +22,7 @@ CRITIQUE_AREAS = ("cites", "structure", "comments")
 WRITE_TAIL_STEPS: tuple[str, ...] = (
     "evidence",
     "stuff",
+    "compress",
 )
 COMPOSE_STEPS: tuple[str, ...] = ("compose",)
 CLAIM_STEPS: tuple[str, ...] = ("claim_check", "cite_support", "screen")
@@ -101,12 +102,118 @@ Question: {question}
 
 """
 
+COMPOSE_SECTION_PROMPT = """Rewrite this section for coherence. Keep placeholders intact.
+Merge duplicate claims. Target at most {cap} words.
+Do not add claims, numbers, keys, or citations. Do not pad.
+
+Heading: {heading}
+Operator prompt: {prompt}
+Question: {question}
+
+"""
+
+
+def mixed_date_notes(text: str) -> list[str]:
+    """Flag the same legal event named with two distinct years."""
+    years_re = re.compile(r"\b(?:19|20)\d{2}\b")
+    events = (
+        ("adoption", re.compile(r"(?i)\badopt(?:ed|ion|s)?\b")),
+        ("entry into force", re.compile(r"(?i)\bentr(?:y|ed) into force\b")),
+    )
+    notes: list[str] = []
+    blob = text or ""
+    for label, rx in events:
+        years: set[str] = set()
+        for match in rx.finditer(blob):
+            window = blob[max(0, match.start() - 90) : match.end() + 90]
+            years.update(years_re.findall(window))
+        if len(years) >= 2:
+            notes.append(f"mixed-claim: {label} years {sorted(years)}")
+    return notes
+
+
+_H2 = re.compile(r"^(#{2,3}) (.+)$", re.M)
+
+
+def _draft_blocks(text: str) -> tuple[str, list[tuple[str, str, str]], str]:
+    """Preamble, (heading_line, heading, body) sections, references tail."""
+    src = text or ""
+    refs_at = re.search(r"\n## References\b", src)
+    tail = src[refs_at.start() + 1 :] if refs_at else ""
+    body = src[: refs_at.start()] if refs_at else src
+    matches = list(_H2.finditer(body))
+    if not matches:
+        return body, [], tail
+    preamble = body[: matches[0].start()]
+    sections: list[tuple[str, str, str]] = []
+    for i, match in enumerate(matches):
+        start = match.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+        heading_line = match.group(0)
+        heading = match.group(2).strip()
+        sections.append((heading_line, heading, body[start:end]))
+    return preamble, sections, tail
+
+
+def compress_manuscript(text: str) -> tuple[str, dict[str, int]]:
+    """Drop near-duplicate, factory-voice, and fragment paragraphs. Markers may shrink."""
+    from .write import (
+        _body_paragraphs,
+        _is_factory_voice,
+        _is_fragment,
+        _word_count,
+        near_duplicate_paragraph,
+        section_word_cap,
+        split_draft_sentences,
+    )
+
+    preamble, sections, tail = _draft_blocks(text)
+    kept_paras: list[str] = []
+    dropped_paras = 0
+    dropped_sents = 0
+    out_sections: list[str] = []
+    for heading_line, heading, body in sections:
+        paras: list[str] = []
+        for para in _body_paragraphs(body):
+            kept_sents: list[str] = []
+            for sent in split_draft_sentences(para):
+                if _is_fragment(sent) or _is_factory_voice(sent):
+                    dropped_sents += 1
+                    continue
+                kept_sents.append(sent)
+            if not kept_sents:
+                dropped_paras += 1
+                continue
+            joined = " ".join(kept_sents)
+            if near_duplicate_paragraph(joined, kept_paras):
+                dropped_paras += 1
+                continue
+            paras.append(joined)
+            kept_paras.append(joined)
+        cap = section_word_cap(heading)
+        while len(paras) > 1 and _word_count("\n\n".join(paras)) > cap:
+            paras.pop()
+            dropped_paras += 1
+            if kept_paras:
+                kept_paras.pop()
+        block = heading_line + "\n\n" + "\n\n".join(paras) + "\n" if paras else heading_line + "\n"
+        out_sections.append(block)
+    rebuilt = preamble.rstrip() + "\n\n" + "\n".join(out_sections)
+    if tail:
+        rebuilt = rebuilt.rstrip() + "\n\n" + tail.lstrip()
+    stats = {"dropped_paragraphs": dropped_paras, "dropped_sentences": dropped_sents}
+    return rebuilt.strip() + "\n", stats
+
 
 def compose_manuscript(
-    cfg: Config, text: str, ctx: dict[str, Any]
+    cfg: Config,
+    text: str,
+    ctx: dict[str, Any],
+    *,
+    heading: str = "",
+    word_cap: int | None = None,
 ) -> str | None:
     """Marker-frozen compose rewrite. None means skip/revert."""
-    from ..llm import get_client
     from ..llm.client import ChatRequest, chat, ctx_tokens_for
     from ..rewrite_grounding import freeze_preserved, freeze_tokens, thaw
 
@@ -115,17 +222,28 @@ def compose_manuscript(
     selection = ctx.get("selection") or {}
     option = ctx.get("option") or {}
     question = str(selection.get("question") or option.get("question") or "")
+    if heading:
+        lead = COMPOSE_SECTION_PROMPT.format(
+            cap=int(word_cap or 1200),
+            heading=heading,
+            prompt=prompt,
+            question=question,
+        )
+    else:
+        lead = COMPOSE_PROMPT.format(prompt=prompt, question=question)
     try:
         client = ctx.get("llm_client")
         if client is None:
-            client = get_client(cfg)
+            client = _factory_llm_client(cfg)
+        if client is None:
+            ctx["compose_skip"] = "compose_unavailable:no_llm"
+            return None
         request = ChatRequest(
             model=cfg.llm_model,
             messages=(
                 {
                     "role": "user",
-                    "content": COMPOSE_PROMPT.format(prompt=prompt, question=question)
-                    + frozen,
+                    "content": lead + frozen,
                 },
             ),
             timeout_seconds=finish_llm_timeout(cfg),
@@ -154,6 +272,31 @@ def compose_manuscript(
         ctx["compose_skip"] = "compose_reverted"
         return None
     return thawed
+
+
+def compose_by_section(
+    cfg: Config, text: str, ctx: dict[str, Any]
+) -> tuple[str, dict[str, int]]:
+    from .write import section_word_cap
+
+    preamble, sections, tail = _draft_blocks(text)
+    rewritten = 0
+    reverted = 0
+    chunks: list[str] = [preamble.rstrip()]
+    for heading_line, heading, body in sections:
+        piece = heading_line + body
+        cap = section_word_cap(heading)
+        trial = compose_manuscript(cfg, piece, ctx, heading=heading, word_cap=cap)
+        if trial is None:
+            reverted += 1
+            chunks.append(piece.rstrip())
+        else:
+            rewritten += 1
+            chunks.append(trial.rstrip())
+    rebuilt = "\n\n".join(part for part in chunks if part is not None)
+    if tail:
+        rebuilt = rebuilt.rstrip() + "\n\n" + tail.lstrip()
+    return rebuilt.strip() + "\n", {"rewritten": rewritten, "reverted": reverted}
 
 
 def finish_llm_timeout(cfg: Config) -> float:
@@ -263,6 +406,10 @@ def apply_claim_check(
             notes_path,
             extra + "mixed claims:\n" + "\n".join(f"- {s}" for s in mixed_notes) + "\n",
         )
+    date_notes = mixed_date_notes(text)
+    if date_notes:
+        extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+        atomic_write_text(notes_path, extra + "\n".join(date_notes) + "\n")
     return "\n".join(kept) + ("\n" if kept else "")
 
 
@@ -1102,13 +1249,39 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             updated = updated.rstrip() + "\n" + "\n".join(comments) + "\n"
         return {"text": updated} if updated != text else {}
 
+    def compress(  # pragma: no cover
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        text = working.read_text(encoding="utf-8")
+        updated, stats = compress_manuscript(text)
+        dropped = int(stats.get("dropped_paragraphs") or 0) + int(
+            stats.get("dropped_sentences") or 0
+        )
+        notes_path = ctx.get("notes_path")
+        if dropped and isinstance(notes_path, Path):
+            extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+            atomic_write_text(
+                notes_path,
+                extra
+                + f"compress: dropped {stats.get('dropped_paragraphs', 0)} paragraphs, "
+                f"{stats.get('dropped_sentences', 0)} sentences\n",
+            )
+        if updated == text:
+            return {}
+        return {"text": updated}
+
     def compose(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
         text = working.read_text(encoding="utf-8")
-        updated = compose_manuscript(cfg, text, ctx)
-        if updated is None:
-            return {"skipped": ctx.get("compose_skip") or "compose_unavailable"}
+        sectional, stats = compose_by_section(cfg, text, ctx)
+        glued = compose_manuscript(cfg, sectional, ctx)
+        updated = glued if glued is not None else sectional
+        if glued is None:
+            skip = str(ctx.get("compose_skip") or "compose_unavailable")
+            if updated != text:
+                return {"text": updated, "skipped": skip}
+            return {"skipped": skip}
         if updated == text:
             return {}
         return {"text": updated}
@@ -1292,6 +1465,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
     return {
         "evidence": evidence,
         "stuff": stuff,
+        "compress": compress,
         "claim_check": claim_check,
         "cite_support": cite_support,
         "screen": screen,

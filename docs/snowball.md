@@ -46,6 +46,7 @@ paperful snowball run --profile doi-refs-gated
 paperful snowball apply <run-id> -C "Inbox/Snowball"
 paperful snowball hybrid "high seas EIA" --hybrid-seeds 5 --direction refs
 paperful snowball search "high seas EIA" --gate auto --fetch-pdfs fast -C "Inbox/Snowball"
+paperful snowball search "high seas EIA" --web -C "Inbox/Snowball"
 paperful snowball orcid 0000-0000-0000-0000 --gate auto --fetch-pdfs full -C "Snowball/0000-0000-0000-0000"
 paperful snowball search "high seas EIA" --gate dry-run --format json
 paperful snowball apply <run-id> -C "Inbox/Snowball" --format json

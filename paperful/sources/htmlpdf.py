@@ -126,12 +126,58 @@ def find(item: Item, ctx: Context) -> Candidate:
         )
         return Candidate.miss(NAME, Outcome.SKIPPED, f"proposal {path.name}")
 
+    body = capture.get("article") or capture.get("body") or ""
     return Candidate(
         url=final_url or url,
         source=NAME,
         note=note or "chromium print",
         content=pdf_bytes,
+        markdown=article_markdown(
+            title=item.title, url=final_url or url, body=body
+        ),
     )
+
+
+_ARTICLE_SELECTORS = (
+    "article",
+    "[role=main]",
+    "main",
+    ".post-content",
+    ".entry-content",
+    ".blog-post",
+)
+
+
+def article_markdown(*, title: str, url: str, body: str) -> str:
+    heading = (title or "").strip() or "Untitled"
+    text = (body or "").strip()
+    if not text:
+        return ""
+    return f"# {heading}\n\nSource: {url}\n\n{text}\n"
+
+
+def extract_article_from_page(page: object) -> str:
+    locator = getattr(page, "locator", None)
+    if callable(locator):
+        for sel in _ARTICLE_SELECTORS:
+            try:
+                loc = locator(sel)
+                count = loc.count() if hasattr(loc, "count") else 0
+                if not count:
+                    continue
+                node = loc.first if hasattr(loc, "first") else loc
+                text = str(node.inner_text() or "").strip()
+                if len(text) > 80:
+                    return text[:20_000]
+            except Exception:
+                continue
+    inner = getattr(page, "inner_text", None)
+    if callable(inner):
+        try:
+            return str(inner("body") or "").strip()[:20_000]
+        except Exception:
+            return ""
+    return ""
 
 
 def _render_pdf(
@@ -160,6 +206,7 @@ def _render_pdf(
             if capture is not None:
                 capture["body"] = body
                 capture["url"] = str(page.url)
+                capture["article"] = extract_article_from_page(page)
             low = body.lower()
             if any(h in low for h in _PAYWALL_HINTS):
                 return b"", str(page.url), "paywall"

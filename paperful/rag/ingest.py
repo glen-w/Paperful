@@ -33,6 +33,7 @@ from .ledger import (
     ACTION_REMOVE,
     ACTION_SKIP,
     ACTION_STUB,
+    ACTION_WEB,
     STATUS_FAILED,
     STATUS_OK,
     STATUS_STUB,
@@ -50,6 +51,7 @@ from .ledger import (
 # Row outcomes. A dry run reports the same words for what it would do.
 DONE_PDF = "pdf"  # indexed from the PDF's text layer
 DONE_OCR = "ocr"  # indexed after OCR added a text layer
+DONE_WEB = "web"  # indexed from htmlpdf sidecar markdown
 DONE_ABSTRACT = "abstract"  # no readable PDF; the abstract is indexed
 DONE_META = "meta"  # title / authors / folders refreshed
 DONE_REMOVED = "removed"
@@ -308,6 +310,7 @@ class _Run:
 def _dry_row(entry: MirrorEntry, plan: Plan) -> IngestRow:
     status = {
         ACTION_PDF: DONE_PDF,
+        ACTION_WEB: DONE_WEB,
         ACTION_STUB: DONE_ABSTRACT,
         ACTION_META: DONE_META,
         ACTION_REMOVE: DONE_REMOVED,
@@ -404,6 +407,26 @@ def ingest_entries(
                 )
             elif plan.action == ACTION_STUB or pdf is None:
                 batch.rows.append(run.index_stub(entry, pdf, plan.reason))
+            elif plan.action == ACTION_WEB:
+                md = pdf.path.with_suffix(".md")
+                try:
+                    text = md.read_text(encoding="utf-8")
+                    sha = file_sha256(md)
+                except OSError as exc:
+                    batch.rows.append(
+                        run.unreadable(entry, pdf, "", f"unreadable web sidecar: {exc}")
+                    )
+                    continue
+                batch.rows.append(
+                    run.index_pdf(
+                        entry,
+                        pdf,
+                        sha,
+                        [text],
+                        source="web",
+                        reason=plan.reason,
+                    )
+                )
             else:
                 sha = ""
                 try:

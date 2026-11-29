@@ -353,7 +353,53 @@ def test_default_grey_uses_distilled_query_list(
         remaining=0,
     )
     assert out["status"] == "ran"
-    assert seen == [["BBNJ Agreement", '"BBNJ" AND "MPA"']]
+    assert seen == [["BBNJ Agreement"], ['"BBNJ" AND "MPA"']]
+
+
+def test_default_grey_skips_suspended_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg = _cfg(tmp_path, factory_grey="on", searxng_base_url="http://127.0.0.1:8888")
+
+    def fake_grey_search(_cfg, queries, **_kwargs):
+        return {
+            "candidates": [],
+            "summary": {"engine_suspended": True, "reason": "engine_suspended"},
+            "partial": True,
+        }
+
+    monkeypatch.setattr("paperful.search.run.run_search", fake_grey_search)
+    out = _default_grey(cfg, ["BBNJ"], "Demo", remaining=0)
+    assert out["status"] == "skipped"
+    assert out["reason"] == "engine_suspended"
+
+
+def test_default_grey_review_inbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg = _cfg(tmp_path, factory_grey="on", searxng_base_url="http://127.0.0.1:8888")
+
+    def fake_grey_search(_cfg, queries, **_kwargs):
+        return {
+            "candidates": [
+                {
+                    "url": "https://www.rifs-potsdam.de/en/blog/x",
+                    "title": "RIFS",
+                    "status": "review",
+                    "item_type": "blogPost",
+                }
+            ],
+            "summary": {"engine_suspended": False, "kept": 1, "new": 0, "review": 1},
+        }
+
+    monkeypatch.setattr("paperful.search.run.run_search", fake_grey_search)
+    out = _default_grey(
+        cfg, ["BBNJ"], "Demo", remaining=5, factory_id="20261129T000000Z-abcd"
+    )
+    assert out["status"] == "ran"
+    assert out["review"] == ["https://www.rifs-potsdam.de/en/blog/x"]
+    assert out["watch"] == "factory-20261129T000000Z-abcd"
+    assert out["keys"] == []
 
 
 def test_default_grey_skips_empty_terms(tmp_path: Path):
@@ -501,5 +547,5 @@ def test_collect_passes_distilled_queries_into_default_path(
         ),
     )
     assert snow_queries == ["BBNJ Agreement", '"BBNJ" AND "MPA"']
-    assert grey_queries == [["BBNJ Agreement", '"BBNJ" AND "MPA"']]
+    assert grey_queries == [["BBNJ Agreement"], ['"BBNJ" AND "MPA"']]
     assert (tmp_path / "state" / "factory" / "run-grey" / "queries.json").is_file()

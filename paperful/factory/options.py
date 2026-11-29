@@ -56,6 +56,14 @@ _PROMPT_SECTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)cross[- ]cutting"), "cross-cutting"),
 )
 _REVIEW_SKELETON: tuple[str, ...] = ("abstract", "methods", "policy implication")
+_HEADING_DISPLAY: dict[str, str] = {
+    "marine genetic": "Marine genetic resources and benefit-sharing",
+    "area-based": "Area-based management tools, including marine protected areas",
+    "environmental impact": "Environmental impact assessments",
+    "capacity": "Capacity-building and transfer of marine technology",
+    "institutional": "Institutional arrangements",
+    "cross-cutting": "Cross-cutting themes",
+}
 _HEADING_ALIASES: dict[str, tuple[str, ...]] = {
     "marine genetic": (
         "mgr",
@@ -137,6 +145,35 @@ def prompt_required_headings(prompt: str) -> list[str]:
     return [label for pattern, label in _PROMPT_SECTIONS if pattern.search(text)]
 
 
+def display_heading_for(slug: str) -> str:
+    key = (slug or "").strip().casefold()
+    return _HEADING_DISPLAY.get(key, slug)
+
+
+def review_title_for(prompt: str, named: list[str]) -> str:
+    text = prompt or ""
+    match = re.search(
+        r"(?i)(?:narrative\s+)?review of (?:the )?literature on ([^.,]+)",
+        text,
+    )
+    if match:
+        topic = match.group(1).strip()
+        topic = re.split(r"\s+with\s+emphasis\b", topic, maxsplit=1)[0].strip()
+        if 8 <= len(topic) <= 80:
+            return f"Narrative review of the literature on {topic}"
+    named_review = re.search(r"(?i)narrative review of ([^.,;]+)", text)
+    if named_review:
+        topic = named_review.group(1).strip()
+        if topic and not topic.lower().startswith("literature") and 4 <= len(topic) <= 80:
+            return f"Narrative review of {topic}"
+    if not named:
+        return "Literature review (scaffolded)"
+    displays = [display_heading_for(label) for label in named]
+    if len(displays) <= 3:
+        return "Narrative review: " + "; ".join(displays)
+    return "Narrative review of the literature"
+
+
 def _headings_contain_label(headings: str, label: str) -> bool:
     low = (headings or "").lower()
     if label.lower() in low:
@@ -151,12 +188,16 @@ def _headings_contain_review_skeleton(headings: str) -> bool:
     return headings_are_review_skeleton(headings)
 
 
+COVER_FILL_PAGES = 12
+
+
 def review_key_floor(
     *,
     pool_len: int,
     covered_len: int,
     approach: str,
     prompt: str = "",
+    cfg: Config | None = None,
 ) -> int:
     if prompt_genre(prompt) == "briefing":
         return min(4, max(0, pool_len if pool_len < 4 else 4))
@@ -164,7 +205,8 @@ def review_key_floor(
         return 4
     if pool_len < 100:
         return min(4, max(0, pool_len))
-    return min(40, max(4, covered_len))
+    cap = cover_key_cap(pool_len, cfg)
+    return min(cap, max(4, covered_len))
 
 
 def listed_cover_keys(
@@ -210,13 +252,19 @@ def scaffold_review_option(
     keys = [k for k in covered_keys if _KEY_RE.match(str(k))]
     named = prompt_required_headings(prompt)
     section_specs: list[tuple[str, str]] = [
-        ("Abstract", "Summarise scope and synthesis from held work."),
-        ("Methods", "Describe search, inclusion, and analytic approach."),
+        (
+            "Abstract",
+            "Summarise the synthesis in at most eight sentences. Do not recap methods.",
+        ),
+        (
+            "Methods",
+            "One paragraph on inclusion from the held shelf and how the paper "
+            "is organised. Do not recap cited papers' search strategies.",
+        ),
     ]
     for label in named:
-        section_specs.append(
-            (label.title().replace("-", " "), f"Survey literature on {label}.")
-        )
+        heading = display_heading_for(label)
+        section_specs.append((heading, f"Survey literature on {heading.casefold()}."))
     section_specs.append(
         ("Policy implications", "Draw implications for policy and practice.")
     )
@@ -247,14 +295,12 @@ def scaffold_review_option(
                 "locators": locators,
             }
         )
-    title = "Literature review (scaffolded)"
-    if named:
-        title = f"Narrative review: {', '.join(named[:3])}"
+    title = review_title_for(prompt, named)
     return {
         "option_id": option_id,
         "title": title,
         "approach": approach,
-        "question": prompt[:500] if prompt else "What does held work show?",
+        "question": prompt[:500] if prompt else "What does the literature show?",
         "sections": sections,
         "will_not_claim": ["No claim of exhaustive global coverage beyond held PDFs."],
     }
@@ -333,7 +379,8 @@ def cover_library(
     """Stratified retrieve: unique keys plus a short snippet sample.
 
     Does not walk the key pool one-by-one. ``cap`` is snippet count; ``cap_keys``
-    is the bibliography cover.
+    is the bibliography cover. After one retrieve per query, extra pages search
+    the remaining keys so a small RAG ``top_k`` cannot freeze cover at ~30 papers.
     """
     pool = [k for k in keys if k]
     if not pool:
@@ -364,6 +411,10 @@ def cover_library(
             if key not in order:
                 order.append(key)
 
+    def _remaining() -> list[str]:
+        have = set(order)
+        return [k for k in pool if k not in have]
+
     seen_q: list[str] = []
     for raw in [prompt, *(queries or [])]:
         q = str(raw or "").strip()
@@ -373,6 +424,19 @@ def cover_library(
         if len(order) >= key_limit:
             break
         _take(list(retrieve_fn(q, pool) or []))
+    pages = 0
+    while len(order) < key_limit and pages < COVER_FILL_PAGES:
+        rest = _remaining()
+        if not rest:
+            break
+        fill_q = str(prompt or "").strip() or (seen_q[0] if seen_q else "")
+        if not fill_q:
+            break
+        before = len(order)
+        _take(list(retrieve_fn(fill_q, rest) or []))
+        pages += 1
+        if len(order) == before:
+            break
     snippets: list[dict[str, Any]] = []
     depth = 0
     while len(snippets) < cap:
@@ -615,6 +679,7 @@ def default_proposer(
             covered_len=n_keys,
             approach="review",
             prompt=prompt,
+            cfg=cfg,
         )
         genre = prompt_genre(prompt)
         if genre == "briefing":

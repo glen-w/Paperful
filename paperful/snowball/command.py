@@ -165,6 +165,7 @@ class SnowballRequest:
     orcid_public_works: bool | None = None
     orcid_author_works: bool | None = None
     auto_apply_max: int | None = None
+    web: bool | None = None
 
 
 @dataclass
@@ -172,6 +173,43 @@ class PathResult:
     run_dir: Any
     exit_code: int
     summary: dict[str, Any] | None = None
+
+
+def _with_web(
+    cfg: Config,
+    request: SnowballRequest,
+    query: str,
+    result: PathResult,
+    *,
+    console: Console,
+    backend: Any,
+) -> PathResult:
+    from ..search.web_lane import attach_web_hits, web_enabled
+
+    if not web_enabled(cfg, request.web):
+        return result
+    watch = ""
+    run_dir = getattr(result, "run_dir", None)
+    if run_dir is not None:
+        watch = f"snowball-{getattr(run_dir, 'name', '') or 'web'}"[:100]
+    web = attach_web_hits(
+        cfg,
+        [query],
+        gate=request.gate,
+        collection=request.collection,
+        console=console,
+        backend=backend,
+        watch_name=watch,
+    )
+    summary = dict(result.summary or {})
+    summary["web"] = {
+        "created": web.get("created"),
+        "review": len(web.get("review") or []),
+        "reason": web.get("reason") or "",
+        "skipped": web.get("skipped"),
+    }
+    result.summary = summary
+    return result
 
 
 def run_search(
@@ -205,7 +243,7 @@ def run_search(
         depth=depth,
     )
     hop_end = _arm_stop(cfg, request, depth)
-    return _execute(
+    result = _execute(
         cfg,
         request,
         console=console,
@@ -241,6 +279,7 @@ def run_search(
             prioritize=_prioritize_policy(cfg, request),
         ),
     )
+    return _with_web(cfg, request, query, result, console=console, backend=backend)
 
 
 def run_hybrid(
@@ -304,7 +343,7 @@ def run_hybrid(
             prioritize=_prioritize_policy(cfg, request),
         )
 
-    return _execute(
+    result = _execute(
         cfg,
         request,
         console=console,
@@ -321,6 +360,7 @@ def run_hybrid(
         refine_query=text,
         expand_neighbors=True,
     )
+    return _with_web(cfg, request, text, result, console=console, backend=backend)
 
 
 def run_doi(

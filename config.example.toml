@@ -548,6 +548,7 @@ concurrency = 2
 # stop_tau = 0.95
 # stop_min_points = 4
 # stop_max_screened = 0      # budget cap; 0 means unset
+# web = false                # SearXNG grey after snowball search / hybrid; CLI --web
 
 # People lists: `paperful authorwatch`. Caps are CLI flags on `authorwatch run`
 # (`--max-authors` 50, `--per-author-limit` 200). No [authorwatch] table is
@@ -565,6 +566,8 @@ concurrency = 2
 # [search]
 # max = 20                       # kept hits; CLI --max overrides
 # probe = true                   # HEAD/GET PDF vs HTML; --no-probe skips
+# auto_hosts = ["franciscoblaha.info"]  # extra known hosts (with playbook hosts)
+# gate = "dry-run"               # snowball --web apply: dry-run | auto
 
 # Text layer for scanned PDFs (paperful ocr). Needs ocrmypdf on PATH.
 # The Compose image ships English. Add tesseract language packs for the rest.

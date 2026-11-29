@@ -2,14 +2,14 @@
 
 `paperful factory` is a local, passage-bound working-paper pipeline. It is **off** until `[factory].enabled = true`. The files it writes are a draft a human revises. They are not a submission.
 
-This page is developer documentation. Public comparison / why / command tables do not describe the verb.
+Product copy: [Factory](factory.md). This page is developer documentation. Public comparison / why / command tables do not describe the verb.
 
 The implementation lives on the local branch `local/factory`. Do not push it as a public release until product copy is decided.
 
 ## Clock
 
 1. Preflight: `[factory]`, `[snowball]`, `[rag]`, `[llm]` already on. `-C` required (created if missing). Bare `preset eoi` without `--admit campus`/`all` refused. `plots = true` and `cap = 0` are config errors.
-2. Collect: distill the prompt into short OpenAlex queries (`[factory].query_distill`, default `auto`; artifact `queries.json`), then one snowball crawl per query with shared `cap` and `cites_query=core` (`depth` 1, `per_hop_limit` 3, `most-cited`), SearXNG grey on those queries if configured (skip recorded), auto-create new parents up to `cap` (including metadata-only), PDF `run` from `--admit` (default `oa`; `all`/`auto` adds campus, author_site, Scholar, Sci-Hub — see [scihub.md](scihub.md)), `gaps`, `rag ingest`. Corpus card at `state/factory/<id>/corpus.json` (`admit`, `fetch_sources`, `counts.held_by_label`).
+2. Collect: distill the prompt into short OpenAlex queries (`[factory].query_distill`, default `auto`; artifact `queries.json`), then one snowball crawl per query with shared `cap` and `cites_query=core` (`depth` 1, `per_hop_limit` 3, `most-cited`), one SearXNG grey search **per** distilled query if configured (`[factory].grey_filetype`, default `both`; skip recorded as `engine_suspended` when the engine is down), auto-create only auto-host `new` parents up to `cap` (review hits go to `search watch` inbox `factory-<id>`), PDF `run` from `--admit` (default `oa`, which includes `htmlpdf` for blog/webpage parents; `all`/`auto` adds campus, author_site, Scholar, Sci-Hub — see [scihub.md](scihub.md)), `gaps`, `rag ingest` (PDF plus htmlpdf `.md` sidecar as source `web`). Corpus card at `state/factory/<id>/corpus.json` (`admit`, `fetch_sources`, `counts.held_by_label`, `grey_review`).
 3. Options: three grounded framings (`review` / `argument` / `methods` / `policy`). Validator drops free-text keys, absence claims, and methods without method passages. Fewer than two survivors → `needs_human`, no draft.
 4. Default gate: stop for `paperful factory continue <id> --option N`. `--gates all` also pauses after corpus, outline revise, and claim-check. `--gates none` auto-picks the survivor with the best prompt-fit (title/headings/jobs vs the operator prompt). Hands-off collect+write: `--gates none --admit all`. Briefing/synthesis prompts do not use the journal Abstract/Methods/Policy skeleton.
 5. Strengthen: stuff + outline-lane review on the plan. Question and approach stay frozen. Gaps without a passage go to `notes.md`.

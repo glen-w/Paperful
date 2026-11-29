@@ -175,6 +175,7 @@ def _recount(bundle: dict[str, Any]) -> None:
     summary["kept"] = len(rows)
     summary["exists"] = sum(1 for row in rows if row.get("status") == "exists")
     summary["new"] = sum(1 for row in rows if row.get("status") == "new")
+    summary["review"] = sum(1 for row in rows if row.get("status") == "review")
     bundle["summary"] = summary
 
 

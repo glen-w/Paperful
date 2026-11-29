@@ -420,6 +420,9 @@ def apply_watch(
             continue
         pending.append(row)
     mark_exists(cfg, pending, backend=backend)
+    for row in pending:
+        if row.get("status") == "review":
+            row["status"] = "new"
     creatable = [row for row in pending if row.get("status") == "new"]
     skipped_exists = sum(1 for row in pending if row.get("status") == "exists")
     if not apply:

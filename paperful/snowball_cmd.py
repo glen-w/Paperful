@@ -57,6 +57,7 @@ def _snowball_request(
     stop_eps: float | None = None,
     stop_k: int | None = None,
     stop_max_screened: int | None = None,
+    web: bool | None = None,
 ) -> Any:
     from .snowball.command import SnowballRequest
     from .snowball.discover import parse_prioritize
@@ -119,6 +120,7 @@ def _snowball_request(
         stop_eps=stop_eps,
         stop_k=stop_k,
         stop_max_screened=stop_max_screened,
+        web=web,
     )
 
 
@@ -305,6 +307,7 @@ def run_snowball_search(
     stop_max_screened: Any,
     config: Any,
     fmt: Any,
+    web: Any = None,
 ) -> None:
     """Search OpenAlex and write a candidate queue. Creates items only with --gate auto."""
     from . import cli_runtime as cli_mod
@@ -346,6 +349,7 @@ def run_snowball_search(
         stop_eps=stop_eps,
         stop_k=stop_k,
         stop_max_screened=stop_max_screened,
+        web=web,
     )
     from .snowball.command import run_search
 
@@ -398,6 +402,7 @@ def run_snowball_hybrid(
     stop_max_screened: Any,
     config: Any,
     fmt: Any,
+    web: Any = None,
 ) -> None:
     """Keyword hits, then one hop from the top DOIs. Not a separate harvest command."""
     from . import cli_runtime as cli_mod
@@ -438,6 +443,7 @@ def run_snowball_hybrid(
         stop_eps=stop_eps,
         stop_k=stop_k,
         stop_max_screened=stop_max_screened,
+        web=web,
     )
     from .snowball.command import run_hybrid
 

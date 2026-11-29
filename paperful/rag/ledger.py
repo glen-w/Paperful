@@ -24,6 +24,7 @@ _STATUS_REMOVED = "removed"  # tombstone: the item left the mirror or lost its t
 
 ACTION_SKIP = "skip"
 ACTION_PDF = "pdf"  # (re)index from the PDF
+ACTION_WEB = "web"  # index htmlpdf sidecar markdown
 ACTION_STUB = "stub"  # (re)index from the abstract
 ACTION_META = "meta"  # content is current; refresh title / authors / folders
 ACTION_REMOVE = "remove"
@@ -33,7 +34,7 @@ ACTION_REMOVE = "remove"
 class LedgerRow:
     key: str
     status: str = STATUS_OK
-    source: str = ""  # pdf | ocr | abstract
+    source: str = ""  # pdf | ocr | abstract | web
     chunks: int = 0
     title: str = ""
     authors: list[str] = field(default_factory=list)
@@ -161,6 +162,18 @@ def describe(entry: MirrorEntry) -> dict[str, object]:
     }
 
 
+def sidecar_md(pdf: PdfStat | None) -> Path | None:
+    if pdf is None:
+        return None
+    path = pdf.path.with_suffix(".md")
+    try:
+        if path.is_file() and path.stat().st_size > 40:
+            return path
+    except OSError:
+        return None
+    return None
+
+
 def _pdf_unchanged(row: LedgerRow, pdf: PdfStat, hasher: Callable[[Path], str]) -> bool:
     if not row.pdf_sha256:
         return False
@@ -187,6 +200,8 @@ def plan_item(
 
     def from_scratch(reason: str) -> Plan:
         if pdf is not None:
+            if sidecar_md(pdf) is not None:
+                return Plan(ACTION_WEB, reason)
             return Plan(ACTION_PDF, reason)
         if abstract:
             return Plan(ACTION_STUB, reason)
@@ -210,7 +225,12 @@ def plan_item(
             return Plan(ACTION_STUB, "abstract changed")
     else:
         if not _pdf_unchanged(row, pdf, hasher):
-            return Plan(ACTION_PDF, "PDF changed" if row.pdf_sha256 else "PDF added")
+            why = "PDF changed" if row.pdf_sha256 else "PDF added"
+            if sidecar_md(pdf) is not None:
+                return Plan(ACTION_WEB, why)
+            return Plan(ACTION_PDF, why)
+        if sidecar_md(pdf) is not None and row.source != "web":
+            return Plan(ACTION_WEB, "web sidecar")
         if row.error:
             if retry_failed:
                 return Plan(ACTION_PDF, "retry")

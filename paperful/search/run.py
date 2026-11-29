@@ -14,11 +14,16 @@ from ..greyid import registrable_host
 from ..playbooks import looks_like_pdf_url
 from ..snowball.searxng import searxng_base_url
 from .rank import (
-    build_query,
+    auto_hosts_for,
     doi_from_text,
     fanout_queries,
     host_allowed,
+    host_is_auto,
+    item_type_for_hit,
+    keep_landing,
+    normalize_filetype,
     parse_hosts,
+    playbook_hosts,
     score_hit,
     year_from_text,
 )
@@ -30,6 +35,66 @@ from .store import (
     run_dir,
     write_run,
 )
+
+
+def merge_search_bundles(bundles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Union candidates by URL. Last meta wins for path/run_id."""
+    seen: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    hits: list[dict[str, Any]] = []
+    blocked = 0
+    dropped = 0
+    suspended = 0
+    raw_any = False
+    last: dict[str, Any] = {}
+    for bundle in bundles:
+        last = bundle
+        summary = bundle.get("summary") or {}
+        blocked += int(summary.get("blocked") or 0)
+        dropped += int(summary.get("dropped") or 0)
+        if summary.get("engine_suspended"):
+            suspended += 1
+        if not bundle.get("partial"):
+            raw_any = True
+        for row in bundle.get("hits") or []:
+            hits.append(row)
+        for row in bundle.get("candidates") or []:
+            url = str(row.get("url") or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            candidates.append(row)
+    last_summary = dict(last.get("summary") or {})
+    engine_suspended = bool(bundles) and suspended == len(bundles) and not candidates
+    last_summary.update(
+        {
+            "hits": len(hits),
+            "kept": len(candidates),
+            "exists": sum(1 for row in candidates if row.get("status") == "exists"),
+            "blocked": blocked,
+            "new": sum(1 for row in candidates if row.get("status") == "new"),
+            "review": sum(1 for row in candidates if row.get("status") == "review"),
+            "dropped": dropped,
+            "engine_suspended": engine_suspended,
+            "queries": len(bundles),
+        }
+    )
+    if engine_suspended:
+        last_summary["reason"] = "engine_suspended"
+    elif last_summary.get("reason") == "engine_suspended":
+        last_summary.pop("reason", None)
+    meta = dict(last.get("meta") or {})
+    meta["partial"] = not raw_any
+    return {
+        "schema": last.get("schema") or SCHEMA,
+        "run_id": last.get("run_id") or "",
+        "path": last.get("path") or "",
+        "meta": meta,
+        "hits": hits,
+        "candidates": candidates,
+        "summary": last_summary,
+        "partial": bool(meta.get("partial")),
+    }
 
 
 def engine_host(cfg: Config) -> str:
@@ -98,14 +163,11 @@ def run_search(
 ) -> dict[str, Any]:
     require_searxng(cfg)
     allow = parse_hosts(hosts)
-    playbook_hosts: list[str] = []
-    for pb in cfg.grey_playbooks or []:
-        for host in getattr(pb, "hosts", ()) or ():
-            h = str(host).strip().lower().removeprefix("www.")
-            if h and h not in playbook_hosts:
-                playbook_hosts.append(h)
+    file_kind = normalize_filetype(filetype)
+    pb_hosts = playbook_hosts(cfg)
+    auto = auto_hosts_for(cfg)
     queries = fanout_queries(
-        terms, filetype=filetype, hosts=allow, playbook_hosts=playbook_hosts
+        terms, filetype=file_kind, hosts=allow, playbook_hosts=pb_hosts
     )
     query = queries[0] if queries else ""
     if not query:
@@ -171,9 +233,16 @@ def run_search(
             dropped += 1
             continue
         kind = "pdf" if looks_like_pdf_url(rewritten) else "landing"
-        if kind == "landing" and not playbook and not allow:
+        approved = host_is_auto(rewritten, auto) or host_is_auto(url, auto)
+        if kind == "landing" and not keep_landing(
+            playbook=playbook,
+            allow=allow,
+            filetype=file_kind,
+            auto=approved,
+        ):
             dropped += 1
             continue
+        status = "new" if (approved or bool(playbook)) else "review"
         hits.append(
             _hit(
                 url=rewritten,
@@ -182,7 +251,7 @@ def run_search(
                 host=host,
                 playbook=playbook,
                 kind=kind,
-                status="new",
+                status=status,
                 source_url=url,
             )
         )
@@ -211,12 +280,16 @@ def run_search(
                 probed["reason"] = "html_not_pdf"
             if (
                 probed.get("kind") == "landing"
-                and not probed.get("playbook")
-                and not allow
+                and not keep_landing(
+                    playbook=str(probed.get("playbook") or ""),
+                    allow=allow,
+                    filetype=file_kind,
+                    auto=host_is_auto(str(probed.get("url") or ""), auto),
+                )
             ):
                 dropped += 1
                 continue
-        status = "new"
+        status = str(probed.get("status") or "new")
         if lookup is not None:
             hit = lookup(
                 doi=probed.get("doi") or None,
@@ -230,6 +303,10 @@ def run_search(
                     hit[0] if isinstance(hit, tuple) else str(hit)
                 )
         probed["status"] = status
+        probed["item_type"] = item_type_for_hit(
+            kind=str(probed.get("kind") or ""),
+            url=str(probed.get("url") or ""),
+        )
         candidates.append(probed)
         if len(candidates) >= cap:
             break
@@ -241,7 +318,7 @@ def run_search(
         "schema": SCHEMA,
         "run_id": rid,
         "query": query,
-        "filetype": (filetype or "pdf").strip().lower() or "pdf",
+        "filetype": file_kind,
         "hosts": allow,
         "engine_host": engine_host(cfg),
         "built_at": stamp,
@@ -257,6 +334,7 @@ def run_search(
         "exists": sum(1 for row in candidates if row.get("status") == "exists"),
         "blocked": blocked,
         "new": sum(1 for row in candidates if row.get("status") == "new"),
+        "review": sum(1 for row in candidates if row.get("status") == "review"),
         "dropped": dropped,
         "engine_suspended": engine_suspended,
         "playbook_gaps": gaps,
@@ -302,4 +380,5 @@ def _hit(
     }
     if source_url and source_url != url:
         row["source_url"] = source_url
+    row["item_type"] = item_type_for_hit(kind=kind, url=url)
     return row

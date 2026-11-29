@@ -31,6 +31,17 @@ _TOPICS = ("BBNJ", '"high seas"', "ABNJ", "ABMT", "PrepCom", "DOALOS")
 _FANOUT_MAX = 16
 _CLUSTER = 4
 _CLUSTER_MAX = 6
+_BLOG_PATHS = (
+    "/blog",
+    "/billet-de-blog",
+    "/blog-post",
+    "/news",
+    "/insight",
+    "/commentary",
+    "/analysis",
+)
+_PDF_FILETYPES = frozenset({"pdf", "true", "on", "1"})
+_HTML_FILETYPES = frozenset({"none", "both", "html", "off"})
 
 
 def parse_hosts(raw: str | list[str] | None) -> list[str]:
@@ -78,6 +89,21 @@ def _add_query(out: list[str], query: str) -> None:
         out.append(q)
 
 
+def normalize_filetype(raw: str | None) -> str:
+    kind = (raw or "pdf").strip().lower() or "pdf"
+    if kind in _PDF_FILETYPES:
+        return "pdf"
+    if kind in {"both", "all"}:
+        return "both"
+    if kind in _HTML_FILETYPES:
+        return "none"
+    return "pdf"
+
+
+def wants_html(filetype: str | None) -> bool:
+    return normalize_filetype(filetype) in {"none", "both"}
+
+
 def fanout_queries(
     terms: list[str],
     *,
@@ -87,23 +113,26 @@ def fanout_queries(
 ) -> list[str]:
     """Primary query plus recall variants (quoted name, grey types, playbook sites)."""
     allow = list(hosts or [])
+    kind = normalize_filetype(filetype)
     out: list[str] = []
-    _add_query(out, build_query(terms, filetype=filetype, hosts=allow or None))
+    primary = "pdf" if kind in {"pdf", "both"} else "none"
+    _add_query(out, build_query(terms, filetype=primary, hosts=allow or None))
+    if kind == "both":
+        _add_query(out, build_query(terms, filetype="none", hosts=allow or None))
     names = _person_names(terms)
     quoted = f'"{names[0]} {names[1]}"' if len(names) >= 2 else ""
     if quoted:
         last = names[1]
-        _add_query(out, build_query([quoted], filetype=filetype, hosts=None))
+        _add_query(out, build_query([quoted], filetype=primary, hosts=None))
         types = "(" + " OR ".join(_DOC_TYPES) + ")"
-        _add_query(out, build_query([quoted, types], filetype=filetype, hosts=None))
+        _add_query(out, build_query([quoted, types], filetype=primary, hosts=None))
         topics = "(" + " OR ".join(_TOPICS) + ")"
-        _add_query(out, build_query([quoted, topics], filetype=filetype, hosts=None))
-        _add_query(out, build_query([last, types], filetype=filetype, hosts=None))
-        _add_query(out, build_query([last, topics], filetype=filetype, hosts=None))
+        _add_query(out, build_query([quoted, topics], filetype=primary, hosts=None))
+        _add_query(out, build_query([last, types], filetype=primary, hosts=None))
+        _add_query(out, build_query([last, topics], filetype=primary, hosts=None))
     if allow:
-        _add_query(out, build_query(terms, filetype=filetype, hosts=None))
-    none = (filetype or "pdf").strip().lower()
-    if none in {"pdf", "true", "on", "1"}:
+        _add_query(out, build_query(terms, filetype=primary, hosts=None))
+    if kind == "pdf":
         _add_query(out, build_query(terms, filetype="none", hosts=None))
     cluster_src = list(allow)
     for host in playbook_hosts or []:
@@ -113,7 +142,9 @@ def fanout_queries(
     seed = [quoted] if quoted else [str(t).strip() for t in terms if str(t).strip()]
     if seed and cluster_src:
         for group in _host_clusters(cluster_src):
-            _add_query(out, build_query(seed, filetype=filetype, hosts=group))
+            _add_query(out, build_query(seed, filetype=primary, hosts=group))
+            if kind == "both":
+                _add_query(out, build_query(seed, filetype="none", hosts=group))
     return out
 
 
@@ -122,10 +153,9 @@ def build_query(
 ) -> str:
     bits = [str(t).strip() for t in terms if str(t).strip()]
     q = " ".join(bits).strip()
-    kind = (filetype or "pdf").strip().lower()
-    if kind in {"pdf", "true", "on", "1"}:
-        if "filetype:" not in q.lower():
-            q = f"{q} filetype:pdf".strip()
+    kind = normalize_filetype(filetype)
+    if kind == "pdf" and "filetype:" not in q.lower():
+        q = f"{q} filetype:pdf".strip()
     if hosts:
         sites = " OR ".join(f"site:{h}" for h in hosts)
         q = f"{q} ({sites})".strip()
@@ -191,7 +221,58 @@ def score_hit(
     path = (urlparse(url).path or "").lower()
     if "/publications/" in path or "/documents/" in path or "/resources/" in path:
         score += 5
+    if looks_like_blog_path(path):
+        score += 8
     return score, playbook, rewritten
+
+
+def looks_like_blog_path(path: str) -> bool:
+    low = (path or "").lower()
+    return any(tok in low for tok in _BLOG_PATHS)
+
+
+def item_type_for_hit(*, kind: str, url: str) -> str:
+    if looks_like_pdf_url(url) or kind == "pdf":
+        return "report"
+    path = (urlparse(url).path or "").lower()
+    if looks_like_blog_path(path):
+        return "blogPost"
+    return "webpage"
+
+
+def playbook_hosts(cfg: Any) -> list[str]:
+    out: list[str] = []
+    for pb in getattr(cfg, "grey_playbooks", None) or []:
+        for host in getattr(pb, "hosts", ()) or ():
+            h = str(host).strip().lower().removeprefix("www.")
+            if h and h not in out:
+                out.append(h)
+    return out
+
+
+def auto_hosts_for(cfg: Any) -> list[str]:
+    extra = parse_hosts(getattr(cfg, "search_auto_hosts", None) or ())
+    out = playbook_hosts(cfg)
+    for host in extra:
+        if host not in out:
+            out.append(host)
+    return out
+
+
+def host_is_auto(url: str, auto: list[str]) -> bool:
+    return host_allowed(url, auto) if auto else False
+
+
+def keep_landing(
+    *,
+    playbook: str,
+    allow: list[str],
+    filetype: str,
+    auto: bool,
+) -> bool:
+    if playbook or allow or auto:
+        return True
+    return wants_html(filetype)
 
 
 def host_allowed(url: str, allow: list[str]) -> bool:

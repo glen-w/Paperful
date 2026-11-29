@@ -50,6 +50,7 @@ exclude_patterns = [
     "e2e-nba.md",
     "e2e-stack.md",
     "developer-factory.md",
+    "factory.md",
 ]
 
 source_suffix = {

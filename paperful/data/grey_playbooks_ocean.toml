@@ -85,5 +85,5 @@ href_re = '''(?i)\.pdf(?:\?|$)|/sites/default/files/|/wp-content/uploads/|/resou
 name = "thinktank-ocean"
 kind = "scrape"
 # High Seas Alliance stays on bbnj-doalos-prepcom — do not list it here.
-hosts = ["iddri.org", "pewtrusts.org"]
+hosts = ["iddri.org", "pewtrusts.org", "pew.org"]
 href_re = '''(?i)\.pdf(?:\?|$)|/sites/default/files/|/wp-content/uploads/|/en/publications/|download'''

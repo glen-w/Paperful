@@ -798,10 +798,14 @@ def _live_complete(cfg: Config) -> Any:  # pragma: no cover
 
 
 def _live_retrieve(cfg: Config) -> Any:  # pragma: no cover
+    from .factory.options import cover_key_cap
     from .rag.retrieve import search
 
     def _retrieve(query: str, keys: list[str]) -> list[dict[str, Any]]:
-        hits = search(cfg, query, keys=set(keys) if keys else None)
+        n = len(keys or [])
+        want = cover_key_cap(n, cfg) if n else int(cfg.rag_top_k or 10)
+        k = max(int(cfg.rag_top_k or 10), want)
+        hits = search(cfg, query, k=k, keys=set(keys) if keys else None)
         rows: list[dict[str, Any]] = []
         for h in hits:
             source = str(getattr(h, "source", "") or "")

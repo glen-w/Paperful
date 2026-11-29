@@ -26,9 +26,11 @@ from paperful.factory.finish import (
     apply_marker_safe_edits,
     comment_retracted,
     compose_manuscript,
+    compress_manuscript,
     default_finish_steps,
     finish_draft,
     finish_step_order,
+    mixed_date_notes,
     revise_keeps,
     tell_loop_keep,
 )
@@ -42,9 +44,11 @@ from paperful.factory.genre import (
 from paperful.factory.lanes import FACTORY_FULL_LANES, resolve_factory_lanes
 from paperful.factory.options import (
     FactoryOptionsError,
+    display_heading_for,
     load_option,
     propose_options,
     review_key_floor,
+    review_title_for,
     scaffold_briefing_option,
     scaffold_review_option,
     validate_option,
@@ -196,12 +200,13 @@ def test_cover_library_does_not_walk_every_key():
         cap_keys=100,
         queries=["mgr", "eia"],
     )
-    assert len(calls) <= 3
-    assert all(n == 200 for _q, n in calls)
+    assert len(calls) <= 20
+    assert calls[0][1] == 200
     assert cover_key_cap(1709) == 100
     assert cover_key_cap(6) == 6
     assert len(snippets) <= 24
     assert len(covered) <= 100
+    assert len(covered) >= 1
 
 
 def test_cover_library_stratifies_queries_and_recency():
@@ -1022,8 +1027,28 @@ def test_oneshot_score_flags_journal_skeleton_briefing():
     assert "lamotrigine" in good["interventions"]
 
 
+def test_cover_library_fills_unique_keys_from_remaining():
+    from paperful.factory.options import cover_library
+
+    def retrieve(_query, keys):
+        return [
+            {"item_key": k, "pages": "abstract", "text": "t"} for k in keys[:10]
+        ]
+
+    pool = [f"{i:08X}"[-8:] for i in range(200)]
+    covered, snippets = cover_library(
+        retrieve,
+        "narrative review",
+        pool,
+        cap=24,
+        cap_keys=100,
+    )
+    assert len(covered) == 100
+    assert len(snippets) <= 24
+
+
 def test_review_key_floor_uses_covered_not_full_pool():
-    assert review_key_floor(pool_len=1709, covered_len=100, approach="review") == 40
+    assert review_key_floor(pool_len=1709, covered_len=100, approach="review") == 100
     assert review_key_floor(pool_len=1709, covered_len=30, approach="review") == 30
     assert review_key_floor(pool_len=12, covered_len=12, approach="review") == 4
     assert (
@@ -1041,9 +1066,16 @@ def test_validate_heading_aliases_bbnj(tmp_path: Path):
     pool = {f"K{i:07d}" for i in range(120)}
     keys = sorted(pool)
     floor = review_key_floor(pool_len=120, covered_len=80, approach="review")
-    section_keys = keys[: max(floor, 45)]
-    per = max(5, len(section_keys) // 9)
-    chunks = [section_keys[i * per : (i + 1) * per] for i in range(9)]
+    section_keys = keys[: max(floor, 80)]
+    per = max(3, (len(section_keys) + 8) // 9)
+    cursor = 0
+    chunks: list[list[str]] = []
+    for _ in range(9):
+        chunk: list[str] = []
+        for _ in range(per):
+            chunk.append(section_keys[cursor % len(section_keys)])
+            cursor += 1
+        chunks.append(list(dict.fromkeys(chunk)))
     headings = [
         "Abstract",
         "Methods",
@@ -1106,9 +1138,15 @@ def test_scaffold_review_option_survives_validator():
     assert len(used) >= review_key_floor(
         pool_len=150, covered_len=len(covered), approach="review"
     )
+    headings = [s["heading"] for s in opt["sections"]]
+    assert "Marine genetic resources and benefit-sharing" in headings
+    assert "Capacity-building and transfer of marine technology" in headings
+    assert "held work" not in " ".join(s["job"] for s in opt["sections"]).lower()
+    assert "BBNJ" in opt["title"] or "capacity-building" in opt["title"].casefold()
 
 
 def test_finish_order_compose_before_style():
+    assert FINISH_STEP_ORDER.index("compress") < FINISH_STEP_ORDER.index("compose")
     assert FINISH_STEP_ORDER.index("compose") < FINISH_STEP_ORDER.index("claim_check")
     assert FINISH_STEP_ORDER.index("claim_check") < FINISH_STEP_ORDER.index(
         "cite_support"
@@ -1312,3 +1350,175 @@ def test_finish_assess_deepens_once(tmp_path: Path, monkeypatch):
     assess = json.loads((paper / "assess.json").read_text(encoding="utf-8"))
     assert assess.get("deepened") is True
     assert assess.get("deepen") is False
+
+
+def test_scaffold_review_title_names_topic():
+    prompt = (
+        "Narrative review of the BBNJ Agreement. marine genetic resources; "
+        "area-based management; environmental impact assessments; capacity-building."
+    )
+    assert "BBNJ" in review_title_for(prompt, ["marine genetic", "capacity"])
+    assert (
+        display_heading_for("capacity")
+        == "Capacity-building and transfer of marine technology"
+    )
+
+
+def test_filter_factory_voice_and_quote_fragment():
+    from paperful.factory.write import filter_sentence
+
+    allowed = {"AAAAAAAA": {"abstract"}}
+    dropped, reason = filter_sentence(
+        "Held work shows a package deal [@AAAAAAAA, abstract].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert dropped is None and reason == "factory_voice"
+    dropped, reason = filter_sentence(
+        '"The BBNJ Agreement seeks [@AAAAAAAA, abstract]',
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"AAAAAAAA"},
+    )
+    assert dropped is None and reason == "fragment"
+
+
+def test_keep_body_drops_repeated_claim():
+    from paperful.factory.write import _keep_body
+
+    para = (
+        "The package deal links genetic resources, area-based tools, impact "
+        "assessments, and capacity-building in one instrument [@AAAAAAAA, abstract]."
+    )
+    added, drop_n, _cites, dropped = _keep_body(
+        para + "\n\n" + para,
+        section_allowed={"AAAAAAAA": {"abstract"}},
+        public=set(),
+        unread_keys=set(),
+        retrieved_keys={"AAAAAAAA"},
+        hay=para,
+        passages=[{"item_key": "AAAAAAAA", "pages": "abstract", "text": para}],
+        cites=[],
+        dropped_lines=[],
+        drop_n=0,
+    )
+    assert len(added) == 1
+    assert drop_n >= 1
+    assert any("repeated_claim" in line for line in dropped)
+
+
+def test_compress_fixture_drops_dups_voice_and_fragments():
+    from paperful.factory.assess import assess_draft, word_count, heading_word_counts
+    from paperful.factory.write import MARKER_RE
+
+    raw = (
+        Path(__file__).parent / "fixtures" / "factory_compress_v1" / "draft.md"
+    ).read_text(encoding="utf-8")
+    out, stats = compress_manuscript(raw)
+    assert stats["dropped_paragraphs"] >= 1
+    assert "held work" not in out.lower()
+    assert '"The BBNJ Agreement seeks' not in out
+    methods = heading_word_counts(out).get("Methods", 0)
+    assert methods > 0
+    assert out.lower().count("inclusion followed the held shelf") == 1
+    assert "Marine genetic resources and benefit-sharing" in out
+    assert all(
+        MARKER_RE.search(sent)
+        for sent in out.split("\n")
+        if sent.strip() and not sent.startswith("#") and not sent.startswith("<!--") and not sent.startswith("-")
+    )
+    payload = assess_draft(out, prompt="Narrative review of the BBNJ Agreement", approach="review")
+    abstract_words = heading_word_counts(out).get("Abstract", 0)
+    assert abstract_words < 300
+    assert word_count(out) < 9000
+    fat = assess_draft(
+        raw.replace(
+            "The BBNJ Agreement seeks to conserve marine biodiversity beyond national jurisdiction [@Q4PBFLDW, abstract].",
+            ("The BBNJ Agreement seeks to conserve marine biodiversity beyond national jurisdiction [@Q4PBFLDW, abstract]. " * 40),
+        ),
+        prompt="Narrative review of the BBNJ Agreement",
+        approach="review",
+    )
+    assert fat["fat_abstract"] is True
+    assert any("fat abstract" in n for n in fat["notes"])
+    assert fat["deepen"] is False
+    assert mixed_date_notes(out)
+
+
+def test_write_draft_resumes_from_work_file(tmp_path: Path):
+    from paperful.factory.schemas import BANNER, factory_dir
+    from paperful.factory.write import write_draft
+    from tests.test_factory import _cfg, _enable
+
+    cfg = _enable(_cfg(tmp_path))
+    paper = factory_dir(cfg, "run-resume") / "paper"
+    paper.mkdir(parents=True)
+    paper.joinpath("draft.work.md").write_text(
+        f"<!-- {BANNER} -->\n\n# T\n\n## Background\n\n"
+        "First section kept [@AAAAAAAA, p. 1].\n",
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+
+    def retrieve(_q, _keys):
+        return [{"item_key": "AAAAAAAA", "pages": "1", "text": "later"}]
+
+    def complete(prompt):
+        seen.append(prompt)
+        return "Second section kept [@AAAAAAAA, p. 1]."
+
+    result = write_draft(
+        cfg,
+        factory_id="run-resume",
+        option={
+            "title": "T",
+            "sections": [
+                {
+                    "heading": "Background",
+                    "job": "One.",
+                    "item_keys": ["AAAAAAAA"],
+                    "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+                },
+                {
+                    "heading": "Later",
+                    "job": "Two.",
+                    "item_keys": ["AAAAAAAA"],
+                    "locators": [{"item_key": "AAAAAAAA", "pages": "1"}],
+                },
+            ],
+        },
+        selection={"allowed_keys": ["AAAAAAAA"], "public_metadata_dois": []},
+        retrieve=retrieve,
+        complete=complete,
+    )
+    text = result.draft_path.read_text(encoding="utf-8")
+    assert "First section kept" in text
+    assert "Second section kept" in text
+    assert all("Heading: Background" not in p for p in seen)
+
+
+def test_section_prompt_skips_operator_prompt_on_body():
+    from paperful.factory.write import _section_prompt
+
+    body = _section_prompt(
+        "Marine genetic resources and benefit-sharing",
+        {"job": "Survey literature."},
+        [{"item_key": "AAAAAAAA", "pages": "abstract", "text": "x"}],
+        [],
+        question="Narrative review of the BBNJ Agreement with every package element listed",
+    )
+    assert "Operator prompt:" not in body
+    assert "Develop the section job" in body
+    abstract = _section_prompt(
+        "Abstract",
+        {"job": "Summarise."},
+        [{"item_key": "AAAAAAAA", "pages": "abstract", "text": "x"}],
+        [],
+        question="Narrative review of the BBNJ Agreement",
+    )
+    assert "Operator prompt:" in abstract
+    assert "Develop the section job" not in abstract
+    assert "250 words" in abstract

@@ -32,11 +32,15 @@ paperful search watch due           # watches whose interval has elapsed
 ```
 
 `--filetype pdf` (default) appends `filetype:pdf` to the query. Pass
-`--filetype none` to skip. `--hosts` is an allowlist and is also injected as
-`site:` ORs. Dry-run prints a table (`new` / `exists` / `blocked`). `--apply -C`
-creates `report` parents (URL + Extra provenance `web:searxng` or
-`grey:<playbook>`). `--out-dir` writes the `paperful.search.v1` pack only; it
-does not imply `--apply`.
+`--filetype none` to skip that suffix, or `--filetype both` to run one query
+with `filetype:pdf` and one without. `--hosts` is an allowlist and is also
+injected as `site:` ORs. Known hosts (`[search].auto_hosts` plus playbook
+hosts) land as `status=new`; other HTML landings land as `review` (inbox, not
+auto-create). Dry-run prints a table (`new` / `review` / `exists` / `blocked`).
+`--apply -C` creates only `new` rows as `blogPost` / `webpage` / `report`
+parents (URL + Extra provenance `web:searxng` or `grey:<playbook>`).
+`search watch apply --apply` also creates `review` inbox rows. `--out-dir`
+writes the `paperful.search.v1` pack only; it does not imply `--apply`.
 
 Exit **2** when SearXNG is unset (`paperful doctor` shows the same amber row).
 
@@ -44,9 +48,10 @@ Exit **2** when SearXNG is unset (`paperful doctor` shows the same amber row).
 
 Blocked hosts (Scholar, ResearchGate, Wikipedia, doi.org, …) and large
 publisher platforms are dropped. Remaining hits prefer `.pdf` / playbook
-rewrites, then HTML landings on known grey hosts. Optional HEAD/GET probe
-(`--no-probe` to skip) distinguishes PDF from HTML. Empty SearXNG / HTTP 429
-is a **partial** run, not a crash.
+rewrites, then HTML landings (blog/post paths score higher). Optional HEAD/GET
+probe (`--no-probe` to skip) distinguishes PDF from HTML. Empty SearXNG /
+HTTP 429 is a **partial** run (`engine_suspended` when the engine is down),
+not a crash. Cite-support NLI is not used as a relevance judge.
 
 ## Store
 
@@ -98,4 +103,8 @@ paperful search "BBNJ" OR "biodiversity beyond national jurisdiction" \
 ```
 
 Then `--apply -C ocean/BBNJ` (or the collection chip on Discover → Web) and
-`paperful run` / Wanted for PDFs.
+`paperful run` / Wanted for PDFs. Blog and webpage parents print through the
+`htmlpdf` lane (PDF snapshot plus a `.md` sidecar next to the file). Factory
+collect runs one SearXNG search per distilled query (`[factory].grey_filetype`,
+default `both`) and auto-applies only `new` rows. Snowball uses the same helper
+with `--web` / `[snowball].web`.

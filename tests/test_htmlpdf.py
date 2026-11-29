@@ -65,6 +65,46 @@ def test_htmlpdf_uses_embedded_render(ctx_factory, monkeypatch):
     assert cand.source == "htmlpdf"
 
 
+def test_article_markdown_and_extract():
+    md = htmlpdf.article_markdown(
+        title="MCS in MPAs",
+        url="http://www.franciscoblaha.info/blog/x",
+        body="A long enough article body for markdown capture of practitioner blogs.",
+    )
+    assert md.startswith("# MCS in MPAs")
+    assert "Source: http://www.franciscoblaha.info/blog/x" in md
+    assert htmlpdf.article_markdown(title="", url="u", body="") == ""
+
+    class _Loc:
+        def __init__(self, text: str, n: int):
+            self._text, self._n = text, n
+
+        def count(self) -> int:
+            return self._n
+
+        @property
+        def first(self):
+            return self
+
+        def inner_text(self) -> str:
+            return self._text
+
+    class _Page:
+        def locator(self, sel: str):
+            if sel == "article":
+                return _Loc(
+                    "Practitioner MCS notes on high-seas MPAs and boarding. " * 4,
+                    1,
+                )
+            return _Loc("", 0)
+
+        def inner_text(self, sel: str) -> str:
+            return "fallback body"
+
+    text = htmlpdf.extract_article_from_page(_Page())
+    assert "Practitioner MCS" in text
+
+
 def test_htmlpdf_paywall_note(ctx_factory, monkeypatch):
     monkeypatch.setattr(htmlpdf, "playwright_available", lambda: True)
     monkeypatch.setattr(

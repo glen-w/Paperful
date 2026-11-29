@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from rich.markup import escape
 
 from .download import Download
+from .fsio import atomic_write_text
 from .pdfid import doi_from_pdf as _pdfid_doi_from_pdf
 from .store import (
     REASON_SHORT_PDF,
@@ -140,6 +141,12 @@ def commit_download(
     short_verdict: str,
 ) -> bool:
     primary, extras = save_pdf(pipe.cfg.out_dir, item, dl.content, dl.md5)
+    md = (getattr(cand, "markdown", "") or "").strip()
+    if md and cand.source == "htmlpdf":
+        sidecar = primary.with_suffix(".md")
+        atomic_write_text(
+            sidecar, md if md.endswith("\n") else md + "\n", encoding="utf-8"
+        )
     pdf_doi = _doi_from_pdf(primary)
     write_fetch_records(
         [primary, *extras],

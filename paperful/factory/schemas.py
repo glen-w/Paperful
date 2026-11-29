@@ -41,6 +41,7 @@ CORPUS_KEYS = frozenset(
         "year_span",
         "grey",
         "grey_reason",
+        "grey_review",
         "admit",
         "fetch_sources",
         "fingerprint",

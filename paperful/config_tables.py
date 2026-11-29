@@ -1024,6 +1024,15 @@ def apply_search(raw: dict[str, Any], cfg: "Config") -> None:
         cfg.search_max = max(1, int(block["max"]))
     if "probe" in block:
         cfg.search_probe = bool(block["probe"])
+    if "auto_hosts" in block:
+        from .search.rank import parse_hosts
+
+        cfg.search_auto_hosts = tuple(parse_hosts(block.get("auto_hosts")))
+    if "gate" in block and str(block.get("gate") or "").strip():
+        gate = str(block["gate"]).strip().lower()
+        if gate not in {"dry-run", "auto", "approve-batch"}:
+            raise ValueError("[search].gate must be dry-run, auto, or approve-batch")
+        cfg.search_gate = gate
 
 
 def apply_keepup(raw: dict[str, Any], cfg: "Config") -> None:
@@ -1114,6 +1123,7 @@ FACTORY_TOML_KEYS = frozenset(
         "preset",
         "admit",
         "grey",
+        "grey_filetype",
         "hop_depth",
         "per_hop_limit",
         "per_hop_rank",
@@ -1180,6 +1190,15 @@ def _factory_grey(value: Any) -> str:
     return raw
 
 
+def _factory_grey_filetype(value: Any) -> str:
+    from .search.rank import normalize_filetype
+
+    kind = normalize_filetype(str(value or "both"))
+    if kind not in {"pdf", "none", "both"}:
+        raise ValueError("[factory].grey_filetype must be pdf, none, or both")
+    return kind
+
+
 def _factory_preset(value: Any) -> str:
     raw = str(value or "oa").strip().lower() or "oa"
     if raw not in ("oa", "eoi"):
@@ -1237,6 +1256,7 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
             ("preset", "factory_preset", _factory_preset),
             ("admit", "factory_admit", _factory_admit),
             ("grey", "factory_grey", _factory_grey),
+            ("grey_filetype", "factory_grey_filetype", _factory_grey_filetype),
             ("hop_depth", "factory_hop_depth", lambda v: max(0, int(v))),
             (
                 "per_hop_limit",

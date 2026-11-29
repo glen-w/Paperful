@@ -9,6 +9,7 @@
   "year_span": [2020, 2021],
   "grey": "skipped",
   "grey_reason": "grey_search_skipped",
+  "grey_review": [],
   "admit": "oa",
   "fetch_sources": ["unpaywall"],
   "fingerprint": "abc",

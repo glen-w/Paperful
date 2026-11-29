@@ -79,8 +79,11 @@ def apply_candidates(
         if row.get("doi"):
             extra += f"\nDOI: {row['doi']}"
         year = row.get("year")
+        item_type = str(row.get("item_type") or "").strip() or "report"
+        if item_type not in {"report", "blogPost", "webpage", "document"}:
+            item_type = "report"
         record = {
-            "item_type": "report",
+            "item_type": item_type,
             "title": title,
             "date": str(year) if year else "",
             "doi": row.get("doi") or "",

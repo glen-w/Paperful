@@ -56,7 +56,7 @@ def search_cmd(
     filetype: str = typer.Option(
         "pdf",
         "--filetype",
-        help="Append filetype:pdf to the query (default). Pass none to skip.",
+        help="pdf (default), none (HTML), or both.",
     ),
     max_hits: int | None = typer.Option(
         None,
@@ -124,7 +124,7 @@ def search_watch_save(
         help="Grey query terms (same as paperful search). Optional with --from-run.",
     ),
     hosts: str = typer.Option("", "--hosts", help="Comma-separated allowlist."),
-    filetype: str = typer.Option("pdf", "--filetype", help="pdf (default) or none."),
+    filetype: str = typer.Option("pdf", "--filetype", help="pdf, none, or both."),
     max_hits: int | None = typer.Option(None, "--max", help="Max kept hits."),
     probe: bool | None = typer.Option(
         None,

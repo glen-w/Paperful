@@ -128,17 +128,19 @@ def retrieve_section_passages(
     *,
     heading: str = "",
     job: str = "",
+    cap: int | None = None,
 ) -> list[dict[str, Any]]:
     """Stratified cover so write is not a single rag_top_k window."""
     from .options import cover_passages
 
     extra = [part for part in (heading, job) if part]
+    limit = cap if cap is not None else write_cover_cap(cfg)
     try:
         return cover_passages(
             retrieve,
             query or heading,
             keys,
-            cap=write_cover_cap(cfg),
+            cap=limit,
             per_key=write_per_key(cfg),
             queries=extra,
         )
@@ -319,12 +321,39 @@ def filter_sentence(
             return None, "invented_number"
     if _is_fragment(text):
         return None, "fragment"
+    if _is_factory_voice(text):
+        return None, "factory_voice"
     return text, None
 
 
 _AUTHOR_YEAR_FRAG = re.compile(
     r"^[A-Z][A-Za-z''’-]+(?:\s+et al\.?)\s*\.?$"
 )
+
+
+_HELD_VOICE = re.compile(
+    r"\bheld (?:work|literature|corpus|studies|pdfs?)\b|\bthe held\b(?!\s+shelf)",
+    re.I,
+)
+_FRONT_HEADINGS = frozenset({"abstract", "methods"})
+_PROMPT_HEADINGS = frozenset(
+    {
+        "abstract",
+        "cross-cutting themes",
+        "cross cutting",
+        "cross-cutting",
+        "policy implications",
+    }
+)
+ABSTRACT_WORD_CAP = 250
+METHODS_WORD_CAP = 400
+BODY_SECTION_WORD_CAP = 1500
+NEAR_DUP_JACCARD = 0.82
+
+
+def _is_factory_voice(sentence: str) -> bool:
+    body = MARKER_RE.sub("", sentence or "")
+    return bool(_HELD_VOICE.search(body))
 
 
 def _is_fragment(sentence: str) -> bool:
@@ -339,7 +368,107 @@ def _is_fragment(sentence: str) -> bool:
         "http://" in stripped[:120] or "https://" in stripped[:120]
     ):
         return True
+    if stripped.startswith('"') or stripped.startswith("“"):
+        if stripped.count('"') + stripped.count("“") + stripped.count("”") == 1:
+            return True
+        if not re.search(r'[.?!]["”]?\s*$', body):
+            return True
     return bool(_AUTHOR_YEAR_FRAG.match(body))
+
+
+def _para_tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9']{3,}", MARKER_RE.sub("", text or "").lower()))
+
+
+def near_duplicate_paragraph(
+    para: str, prior: list[str], *, threshold: float = NEAR_DUP_JACCARD
+) -> bool:
+    a = _para_tokens(para)
+    if len(a) < 8:
+        return False
+    for other in prior:
+        b = _para_tokens(other)
+        if not b:
+            continue
+        denom = len(a | b)
+        if denom and len(a & b) / denom >= threshold:
+            return True
+    return False
+
+
+def section_word_cap(heading: str) -> int:
+    key = (heading or "").strip().casefold()
+    if key == "abstract":
+        return ABSTRACT_WORD_CAP
+    if key == "methods":
+        return METHODS_WORD_CAP
+    return BODY_SECTION_WORD_CAP
+
+
+def _word_count(text: str) -> int:
+    return len(re.findall(r"[A-Za-z0-9']+", MARKER_RE.sub("", text or "")))
+
+
+def _inject_operator_prompt(heading: str, question: str) -> bool:
+    if not (question or "").strip():
+        return False
+    key = (heading or "").strip().casefold()
+    if key in _PROMPT_HEADINGS:
+        return True
+    from .genre import prompt_genre
+
+    return prompt_genre(question) == "briefing"
+
+
+def _work_resume(text: str) -> tuple[list[str], set[str]]:
+    lines = (text or "").splitlines()
+    heading_at: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if line.startswith("### "):
+            heading_at.append((i, line[4:].strip()))
+        elif line.startswith("## "):
+            heading_at.append((i, line[3:].strip()))
+    if heading_at:
+        last_i, last_h = heading_at[-1]
+        rest = "\n".join(lines[last_i + 1 :])
+        if last_h.casefold() != "references" and not rest.strip():
+            lines = lines[:last_i]
+            heading_at = heading_at[:-1]
+    done = {
+        name
+        for _, name in heading_at
+        if name.casefold() not in {"references", "not read"}
+    }
+    return lines, done
+
+
+def _flush_work(path: Path, lines: list[str]) -> None:
+    atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
+
+
+def _record_years(
+    records: dict[str, Any] | None, keys: list[str] | set[str]
+) -> list[int]:
+    years: list[int] = []
+    blob = records or {}
+    for key in keys:
+        rec = blob.get(str(key)) if isinstance(blob, dict) else None
+        if not isinstance(rec, dict):
+            continue
+        raw = rec.get("year")
+        try:
+            year = int(raw) if raw is not None and str(raw).strip() else None
+        except (TypeError, ValueError):
+            year = None
+        if year:
+            years.append(year)
+    return years
+
+
+def mixed_year_span(years: list[int], *, delta: int = 8) -> bool:
+    if len(years) < 2:
+        return False
+    return max(years) - min(years) >= delta
 
 
 def write_draft(
@@ -368,11 +497,24 @@ def write_draft(
     unused_snippets: list[dict[str, Any]] = []
     used_locators: list[dict[str, str]] = []
     section_meta: list[dict[str, Any]] = []
-
-    kept_lines.append(f"<!-- {BANNER} -->")
-    kept_lines.append("")
-    kept_lines.append(f"# {option.get('title') or 'Draft'}")
-    kept_lines.append("")
+    abstract_paras: list[str] = []
+    mixed_date_notes: list[str] = []
+    work_path = dest / "draft.work.md"
+    resume_text = work_path.read_text(encoding="utf-8") if work_path.is_file() else ""
+    done_headings: set[str] = set()
+    if resume_text.strip():
+        kept_lines, done_headings = _work_resume(resume_text)
+        prior = list(done_headings)
+        kept_n = sum(
+            1
+            for sent in split_draft_sentences("\n".join(kept_lines))
+            if MARKER_RE.search(sent)
+        )
+    else:
+        kept_lines.append(f"<!-- {BANNER} -->")
+        kept_lines.append("")
+        kept_lines.append(f"# {option.get('title') or 'Draft'}")
+        kept_lines.append("")
 
     units = write_units(list(option.get("sections") or []))
     total_sections = len(units)
@@ -383,6 +525,8 @@ def write_draft(
         heading = str(section.get("heading") or "Section")
         level = int(section.get("level") or 2)
         md_head = "#" * max(2, min(level, 3)) + f" {heading}"
+        if heading in done_headings:
+            continue
         section_kept_start = kept_n
         section_drop_start = drop_n
         keys = [
@@ -398,16 +542,20 @@ def write_draft(
                 {"phase": "start", "keys": len(keys)},
             )
         question = str(selection.get("question") or option.get("question") or "")
-        retrieve_q = " ".join(
-            part for part in (question, heading, section.get("job") or "") if part
-        )
+        job = str(section.get("job") or "")
+        if _inject_operator_prompt(heading, question):
+            retrieve_q = " ".join(part for part in (question, heading, job) if part)
+        else:
+            retrieve_q = " ".join(part for part in (heading, job) if part)
+        front = heading.casefold() in _FRONT_HEADINGS
         passages = retrieve_section_passages(
             cfg,
             retrieve,
             retrieve_q or heading,
             keys,
             heading=heading,
-            job=str(section.get("job") or ""),
+            job=job,
+            cap=8 if front else None,
         )
         pool_keys = set(keys) | allowed_keys
         section_allowed = expand_allowed_locators(
@@ -437,8 +585,21 @@ def write_draft(
         kept_lines.append("")
         section_kept = False
         already: list[str] = []
+        section_paras: list[str] = []
         cited_ids: set[tuple[str, str]] = set()
+        cap = section_word_cap(heading)
+        dup_against = list(abstract_paras) if heading.casefold() != "abstract" else []
+        years = _record_years(records, retrieved_all)
+        mixed_dates = mixed_year_span(years)
+        if mixed_dates:
+            mixed_date_notes.append(
+                f"mixed-claim: {heading} years {sorted(set(years))}"
+            )
         for batch in passage_batches(passages, write_batch_size(cfg)):
+            if section_paras and _word_count("\n\n".join(section_paras)) >= cap:
+                break
+            if front and section_paras:
+                break
             retrieved_keys = {
                 str(p.get("item_key") or "") for p in batch if p.get("item_key")
             }
@@ -449,6 +610,7 @@ def write_draft(
                 prior,
                 question=question,
                 already_covered=already,
+                mixed_dates=mixed_dates,
             )
             body = complete(prompt)
             added, drop_n, cites, dropped_lines = _keep_body(
@@ -462,10 +624,17 @@ def write_draft(
                 cites=cites,
                 dropped_lines=dropped_lines,
                 drop_n=drop_n,
+                already_paras=dup_against + section_paras,
             )
             for para in added:
-                kept_lines.append(para)
-                kept_lines.append("")
+                trial = "\n\n".join(section_paras + [para])
+                if section_paras and _word_count(trial) > cap:
+                    drop_n += 1
+                    dropped_lines.append(para)
+                    dropped_lines.append("reason: over_cap")
+                    dropped_lines.append("")
+                    continue
+                section_paras.append(para)
                 already.extend(split_draft_sentences(para))
                 kept_n += len(split_draft_sentences(para))
                 section_kept = True
@@ -485,7 +654,8 @@ def write_draft(
         }
         cover_ids = {_locator_id(p) for p in passages if p.get("item_key")}
         qa_passages: list[dict[str, Any]] = []
-        if section_kept and write_qa_enabled(cfg):
+        over_cap = _word_count("\n\n".join(section_paras)) >= cap
+        if section_kept and write_qa_enabled(cfg) and not front and not over_cap:
             qa = _section_qa(
                 cfg,
                 heading=heading,
@@ -516,11 +686,28 @@ def write_draft(
             dropped_lines.extend(qa.get("dropped_lines") or [])
             cites.extend(qa.get("cites") or [])
             for para in qa.get("added") or []:
-                kept_lines.append(para)
-                kept_lines.append("")
+                trial = "\n\n".join(section_paras + [para])
+                if _word_count(trial) > cap:
+                    drop_n += 1
+                    dropped_lines.append(para)
+                    dropped_lines.append("reason: over_cap")
+                    dropped_lines.append("")
+                    continue
+                if near_duplicate_paragraph(para, dup_against + section_paras):
+                    drop_n += 1
+                    dropped_lines.append(para)
+                    dropped_lines.append("reason: repeated_claim")
+                    dropped_lines.append("")
+                    continue
+                section_paras.append(para)
                 already.extend(split_draft_sentences(para))
                 kept_n += len(split_draft_sentences(para))
             cited_ids |= set(qa.get("cited_ids") or set())
+        for para in section_paras:
+            kept_lines.append(para)
+            kept_lines.append("")
+        if heading.casefold() == "abstract":
+            abstract_paras = list(section_paras)
         all_passages = list(passages) + qa_passages
         unused_here = [
             {
@@ -566,6 +753,8 @@ def write_draft(
                     "omitted": 0 if section_kept else 1,
                 },
             )
+        if section_kept:
+            _flush_work(work_path, kept_lines)
 
     if kept_n == 0:
         notes = dest / "notes.md"
@@ -601,12 +790,19 @@ def write_draft(
             qa_notes.append(f"qa_dropped_absence: {heading}: {probe}")
     if qa_notes:
         notes_extra += "\n".join(qa_notes) + "\n"
+    if mixed_date_notes:
+        notes_extra += "\n".join(mixed_date_notes) + "\n"
 
     draft_path = dest / "draft.md"
     dropped_path = dest / "dropped.md"
     cites_path = dest / "cites.jsonl"
     meta_path = dest / "write_meta.json"
     atomic_write_text(draft_path, "\n".join(kept_lines).rstrip() + "\n")
+    if work_path.is_file():
+        try:
+            work_path.unlink()
+        except OSError:
+            pass
     atomic_write_text(
         dropped_path,
         ("\n".join(dropped_lines).rstrip() + "\n") if dropped_lines else "",
@@ -771,8 +967,10 @@ def _keep_body(
     cites: list[dict[str, str]],
     dropped_lines: list[str],
     drop_n: int,
+    already_paras: list[str] | None = None,
 ) -> tuple[list[str], int, list[dict[str, str]], list[str]]:
     added: list[str] = []
+    seen = list(already_paras or [])
     for para in _body_paragraphs(body):
         para_kept: list[str] = []
         for sentence in split_draft_sentences(para):
@@ -808,7 +1006,15 @@ def _keep_body(
                     }
                 )
         if para_kept:
-            added.append(" ".join(para_kept))
+            joined = " ".join(para_kept)
+            if near_duplicate_paragraph(joined, seen):
+                drop_n += 1
+                dropped_lines.append(joined)
+                dropped_lines.append("reason: repeated_claim")
+                dropped_lines.append("")
+                continue
+            added.append(joined)
+            seen.append(joined)
     return added, drop_n, cites, dropped_lines
 
 
@@ -1060,6 +1266,7 @@ def _section_qa(
         cites=[],
         dropped_lines=[],
         drop_n=0,
+        already_paras=list(already),
     )
     kept_paras: list[str] = []
     cited_ids: set[tuple[str, str]] = set()
@@ -1107,24 +1314,46 @@ def _section_prompt(
     question: str = "",
     already_covered: list[str] | None = None,
     extra_rules: list[str] | None = None,
+    mixed_dates: bool = False,
 ) -> str:
     keys = sorted(
         {str(row.get("item_key") or "") for row in passages if row.get("item_key")}
     )
+    head = (heading or "").strip().casefold()
     lines = [
         "Write this section from the passages only.",
         "Write paragraphs separated by blank lines, not one sentence per line.",
         "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract].",
         "Copy KEY characters exactly. Do not invent numbers, DOIs, or keys.",
-        "Develop the section job: mechanisms, disagreements, and how institutions interact.",
         "Do not pad. Do not repeat claims already covered.",
         f"Allowed keys: {', '.join(keys)}",
         f"Heading: {heading}",
         f"Job: {section.get('job') or ''}",
     ]
+    if head == "abstract":
+        lines.append("At most eight sentences and about 250 words.")
+        lines.append("Do not recap methods or restate every outline heading.")
+    elif head == "methods":
+        lines.append(
+            "One paragraph on inclusion from the held shelf and how the paper "
+            "is organised."
+        )
+        lines.append(
+            "Do not recap cited papers' search strategies or database hit counts."
+        )
+    else:
+        lines.append(
+            "Develop the section job: mechanisms, disagreements, and how "
+            "institutions interact."
+        )
+    if mixed_dates:
+        lines.append(
+            "Passages span distant years; do not collapse distinct dates into "
+            "one event."
+        )
     for rule in extra_rules or []:
         lines.append(rule)
-    if question:
+    if question and _inject_operator_prompt(heading, question):
         lines.append(f"Operator prompt: {question}")
         lines.append(
             "Answer that prompt in this section. Do not recap cited papers' "

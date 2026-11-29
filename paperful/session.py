@@ -1134,6 +1134,9 @@ class BrowserSession:
             if capture is not None:
                 capture["body"] = body
                 capture["url"] = str(page.url)
+                from .sources.htmlpdf import extract_article_from_page
+
+                capture["article"] = extract_article_from_page(page)
             low = body.lower()
             if any(h in low for h in paywall_hints):
                 return b"", str(page.url), "paywall"

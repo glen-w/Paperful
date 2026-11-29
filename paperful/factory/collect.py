@@ -82,6 +82,7 @@ class CollectResult:
     year_max: int | None = None
     grey: str = "skipped"
     grey_reason: str = ""
+    grey_review: list[str] = field(default_factory=list)
     admit: str = "oa"
     fetch_sources: list[str] = field(default_factory=list)
     held_by_label: dict[str, int] = field(default_factory=dict)
@@ -106,6 +107,7 @@ class CollectResult:
             "year_span": [self.year_min, self.year_max],
             "grey": self.grey,
             "grey_reason": self.grey_reason,
+            "grey_review": list(self.grey_review),
             "admit": self.admit,
             "fetch_sources": list(self.fetch_sources),
             "fingerprint": self.fingerprint,
@@ -116,6 +118,7 @@ class CollectResult:
                 "new_parents": len(self.new_parents),
                 "missing_pdfs": len(self.missing_pdfs),
                 "held_by_label": dict(self.held_by_label),
+                "grey_review": len(self.grey_review),
             },
             "indexed_keys": list(self.indexed_keys),
             "methods_passages": self.methods_passages,
@@ -140,6 +143,7 @@ def result_from_card(card: dict[str, Any]) -> CollectResult:
         year_max=int(year_max) if year_max is not None else None,
         grey=str(card.get("grey") or "skipped"),
         grey_reason=str(card.get("grey_reason") or ""),
+        grey_review=list(card.get("grey_review") or []),
         admit=str(card.get("admit") or "oa"),
         fetch_sources=list(card.get("fetch_sources") or []),
         held_by_label=dict((card.get("counts") or {}).get("held_by_label") or {}),
@@ -428,16 +432,25 @@ def _default_grey(
     *,
     backend: Any = None,
     remaining: int = 0,
+    factory_id: str = "",
 ) -> dict[str, Any]:
     from ..search.apply import apply_candidates, mark_exists
-    from ..search.run import run_search as grey_search
+    from ..search.rank import normalize_filetype
+    from ..search.run import merge_search_bundles, run_search as grey_search
     from ..search.store import SearchError
+    from ..search.watch import append_inbox, save_watch
 
     log = _factory_console()
     mode = (cfg.factory_grey or "if_configured").strip().lower()
     if mode == "off":
         log.print("[dim]grey search off[/]")
-        return {"status": "skipped", "reason": "grey_off", "rows": [], "keys": []}
+        return {
+            "status": "skipped",
+            "reason": "grey_off",
+            "rows": [],
+            "keys": [],
+            "review": [],
+        }
     if not (cfg.searxng_base_url or "").strip() and mode != "on":
         log.print("[dim]grey search skipped (SearXNG unset)[/]")
         return {
@@ -445,6 +458,7 @@ def _default_grey(
             "reason": "grey_search_skipped",
             "rows": [],
             "keys": [],
+            "review": [],
         }
     terms = [str(q).strip() for q in queries if str(q).strip()]
     if not terms:
@@ -453,27 +467,60 @@ def _default_grey(
             "reason": "grey_search_skipped",
             "rows": [],
             "keys": [],
+            "review": [],
         }
+    file_kind = normalize_filetype(getattr(cfg, "factory_grey_filetype", None) or "both")
+    bundles: list[dict[str, Any]] = []
     try:
-        log.print(f"factory: grey search {terms!r}")
-        bundle = grey_search(
-            cfg,
-            terms,
-            hosts="",
-            filetype="pdf",
-            max_hits=cfg.search_max,
-            probe=False,
-        )
+        for query in terms:
+            log.print(f"factory: grey search {query!r}")
+            bundles.append(
+                grey_search(
+                    cfg,
+                    [query],
+                    hosts="",
+                    filetype=file_kind,
+                    max_hits=cfg.search_max,
+                    probe=cfg.search_probe,
+                )
+            )
     except SearchError as exc:
         return {
             "status": "skipped",
             "reason": str(exc) or "grey_search_skipped",
             "rows": [],
             "keys": [],
+            "review": [],
+        }
+    bundle = merge_search_bundles(bundles)
+    summary = bundle.get("summary") or {}
+    if summary.get("engine_suspended"):
+        return {
+            "status": "skipped",
+            "reason": "engine_suspended",
+            "rows": [],
+            "keys": [],
+            "review": [],
         }
     rows = list(bundle.get("candidates") or [])
     if backend is not None:
         mark_exists(cfg, rows, backend=backend)
+    review = [row for row in rows if str(row.get("status") or "") == "review"]
+    watch_name = ""
+    if review and factory_id:
+        watch_name = f"factory-{factory_id}"[:100]
+        try:
+            save_watch(
+                cfg,
+                watch_name,
+                terms=terms[:1],
+                filetype=file_kind,
+                interval_days=0,
+            )
+            append_inbox(cfg, watch_name, review)
+        except SearchError as exc:
+            log.print(f"[dim]grey review inbox skipped ({exc})[/]")
+            watch_name = ""
     keys: list[str] = []
     if cfg.factory_auto_apply and remaining > 0 and backend is not None:
         sliced = [row for row in rows if str(row.get("status") or "") == "new"][
@@ -482,7 +529,14 @@ def _default_grey(
         if sliced:
             applied = apply_candidates(cfg, sliced, collection, backend=backend)
             keys = [str(k) for k in (applied.get("keys") or []) if k]
-    return {"status": "ran", "reason": "", "rows": rows, "keys": keys}
+    return {
+        "status": "ran",
+        "reason": "",
+        "rows": rows,
+        "keys": keys,
+        "review": [str(r.get("url") or "") for r in review if r.get("url")],
+        "watch": watch_name,
+    }
 
 
 def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:  # pragma: no cover
@@ -806,16 +860,24 @@ def collect(
             collection,
             backend=backend,
             remaining=remaining,
+            factory_id=factory_id,
         )
     grey_status = str(grey_pack.get("status") or "skipped")
     grey_reason = str(grey_pack.get("reason") or "")
     grey_keys = [str(k) for k in (grey_pack.get("keys") or []) if k]
+    grey_review = [
+        str(u) for u in (grey_pack.get("review") or []) if str(u).strip()
+    ]
     if grey_status == "ran":
         extra = list(grey_pack.get("rows") or [])
         for row in extra:
+            status = str(row.get("status") or "new").lower()
+            if status == "review":
+                rows.append(row)
+                continue
             if remaining <= 0:
                 break
-            if str(row.get("status") or "new").lower() == "new":
+            if status in {"new", "created"}:
                 remaining -= 1
             rows.append(row)
     else:
@@ -890,6 +952,7 @@ def collect(
         year_max=max(years) if years else None,
         grey=grey_status,
         grey_reason=grey_reason,
+        grey_review=grey_review,
         admit=admit_label,
         fetch_sources=fetch_sources,
         held_by_label=_held_by_label(cfg, keys),

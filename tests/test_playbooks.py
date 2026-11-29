@@ -312,6 +312,7 @@ def test_example_pack_host_ownership():
     assert names("www.dosi-project.org") == ["iucn-dosi"]
     assert names("www.iddri.org") == ["thinktank-ocean"]
     assert names("www.pewtrusts.org") == ["thinktank-ocean"]
+    assert names("www.pew.org") == ["thinktank-ocean"]
 
     builtin = load_builtin_pack()
     assert scrape_playbooks_for_host("www.iea.org", builtin) == []

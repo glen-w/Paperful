@@ -46,6 +46,7 @@ class Candidate:
     content: bytes | None = (
         None  # pre-fetched PDF bytes (e.g. htmlpdf); skips HTTP download
     )
+    markdown: str = ""  # htmlpdf article text sidecar
     playbook: str = ""  # grey playbook name when the direct lane hit one
     oa_stamp: dict[str, str] = field(default_factory=dict)
 
