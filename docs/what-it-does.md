@@ -39,6 +39,7 @@ New here: [first 10 minutes](first-10-minutes.md). Click-through jobs:
 | [Briefs](ai.md) ⚙️🤖 | Per-item summary and a collection review from the mirror. CLI `summarize --receipts` drops sentences that cannot quote the PDF | [guide](llm.md) |
 | [Index](rag.md) ⚙️ | Ingest the mirror, search passages, extract questions, see what is already answered, pull IMRaD-style sections | [guide](rag.md) |
 | [Claim check](rag.md#claim-check) | Per-sentence support vs the index (CLI `ask --claim-check`; no chat model) | [guide](rag.md#claim-check) |
+| [Cite support](rag.md#cite-support) | Per-`[@key]` TRACE vs that work’s held pages (CLI `ask --cite-support`; no chat model; optional NLI extra) | [guide](rag.md#cite-support) |
 | [Evidence](evidence.md) | Sourced n / method / finding table over PDFs you hold; each cell is a quote or `check this`. No chat model. CLI only | [guide](evidence.md) |
 | [Metrics](metrics.md) | Citation counts for items already in the library (OpenAlex, then Crossref). Library column + `metrics refresh`. `--apply` writes a child note | [guide](metrics.md) |
 

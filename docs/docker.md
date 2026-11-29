@@ -119,9 +119,9 @@ outside the git root as sibling dirs.
 | **light** | `light` (Compose default when unset) | `[serve]` | CI, small stranger image |
 | **heavy** | `heavy` (set in `.env.example`) | `[serve]` `[llm]` `[rag]` `[browser-agent]` | Full local env |
 
-`rag-docling` (Torch) and `rag-liteparse` are not in either image; use host
-`uv sync --extra rag-docling` or `--extra rag-liteparse` if you need those
-parsers.
+`rag-docling` (Torch), `rag-liteparse`, and `cite-nli` (sentence-transformers)
+are not in either image; use host `uv sync --extra rag-docling`,
+`--extra rag-liteparse`, or `--extra cite-nli` if you need those extras.
 
 ```sh
 # Local full pack (recommended after cp .env.example .env):
@@ -150,7 +150,8 @@ so a shared `.env` does not break host `uv run`.
 **heavy** also installs `[llm]`, `[rag]` (LanceDB), and `[browser-agent]`
 (`browser-use`), so `rag` / `ask`, LiteLLM, and the `browser_agent` lane work
 inside the container. Headed `session login` still stays on the host (shared
-`state/` vault).
+`state/` vault). Optional `[cite-nli]` stays a host extra (Torch); TRACE
+cite-support runs without it.
 
 ### Optional GROBID sidecar
 

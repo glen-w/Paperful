@@ -316,7 +316,7 @@ Factory finish comments misses; it does not drop sentences (whole-index
 `ask --claim-check` still drops unsupported). Writes
 `state/cite-support/<stamp>/` (`paperful.cite_support.v1` + `pack.md`).
 `--apply` and `--from-file` are not valid here. Exclusive with
-`--claim-check`.
+`--claim-check`. Not on `/ask`.
 
 Held full text: content-word overlap and TRACE numbers/units **are** the
 check. Optional `[cite_support].nli` (`paperful[cite-nli]`) is **not** a
@@ -329,6 +329,20 @@ better search of the PDF. It exists for three jobs string search misses:
 
 Skip if the extra is missing (`nli_skipped: extra_missing`). TRACE
 `numeric_mismatch` wins over NLI entailment. Not a truth verdict.
+
+Pack statuses include `supported`, `thin`, `unsupported`, `unchecked`,
+`numeric_mismatch`, `contradicted`, `unrelated`, and (NLI only)
+`nli_abstract_entailed`. Factory HTML comments cover misses and
+contradictions (`cite_source_unsupported`, `cite_source_contradicted`,
+`cite_numeric_mismatch`, `cite_source_unrelated`); `thin` and
+`nli_abstract_entailed` stay in the pack. Screen later adds
+`cited_retracted` and `cited_preprint_has_vor` (published DOI named; the
+cite is not rewritten). Suggest edits treats those cite codes as comments
+only ([rewrite](rewrite.md#areas)).
+
+`paperful[cite-nli]` is a host extra (`uv sync --extra cite-nli`). It is
+not in the light or heavy Compose image. `paperful doctor` ambers the
+row only when `[cite_support].nli` is on and the extra is missing.
 
 The marker in the text, the paper, the pages the passages came from, and the
 item key. When the model cites nothing, the retrieved papers are listed as
@@ -421,8 +435,9 @@ prompts on Ask/batch, in order:
 
 Batch packs list under `state/ask-batch/`; answered packs under
 `state/rq-answered/` (`pack.md`). Routes: [gui.md](gui.md). CLI still owns TTY
-multi-turn, `--show-context`, `--show-trace`, named run profiles, `ask --claim-check`, and
-`paperful all`. Claim-check is not on `/ask` (stage 1 is the pack on disk).
+multi-turn, `--show-context`, `--show-trace`, named run profiles, `ask --claim-check`,
+`ask --cite-support`, and
+`paperful all`. Claim-check and cite-support are not on `/ask` (packs on disk).
 
 Answers are only as good as the passages found. The model is told to answer
 from the excerpts alone and to say when they do not contain the answer, but a

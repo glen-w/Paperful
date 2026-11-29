@@ -73,6 +73,7 @@ unusable for a 1,500-PDF collection overnight.
 | `peer-review --lane outline` | One outline / plan | Yes (same band as reviewers) | One JSON plan-review turn plus a section skeleton. Not a finished-paper verdict |
 | `peer-review --lane claims` | One manuscript | Yes (same band as reviewers) | Claim extract + optional downgrade; intra-doc labels are deterministic overlap; cited-source locators use `state/rag/text` (no extra model) |
 | `ask --claim-check` | One manuscript | **No model** | Per-sentence retrieve + overlap labels vs the local index |
+| `ask --cite-support` | One manuscript | **No model** (optional `[cite-nli]` extra) | Per-`[@key]` TRACE vs that work’s held pages; NLI only for held-abstract paraphrase, opposite-verb, unrelated |
 | `peer-review --lane verify` | One manuscript | Yes locally; slower (per-segment) | Density-budgeted section swarm + local synthesis. Not Deep Review |
 | `peer-review --lane context` | One manuscript | Yes locally; several extra turns | Summary, 3-round retrieve, historian, scout, novelty Q then A, soundness. Local RAG; `context-web` may call OpenAlex / SearXNG |
 | `rewrite` | One peer-review pack | Style-only: no model (glossary/Vale plus discourse and overlap comments). Other areas: yes (same 7B–12B band) | One JSON call per area still lacking a glossary/Vale swap. Overlap comments name a held item; no cite insert. Optional XtraGPT Ollama tag. Not a generated paper |

@@ -68,9 +68,9 @@ PDF sticky notes. Library PDFs are read-only; output is always new files.
 | Id | Default | What it does |
 | --- | --- | --- |
 | `style` | on | Vale, glossary/acronyms, `long_sentence` / `hedge_words` / `passive_voice`, plus academic discourse (`weasel_citation`, `hype_copy`, `chatbot_residue`, `marketing_closer`, `discourse_scaffold`) and unquoted library overlap (`text_overlap`). Glossary `suggested` and obvious Vale swaps are deterministic. Discourse and overlap are comments (chatbot leftovers may drop). Overlap comments name a held item key and pages; they do not insert a cite |
-| `cites` | off | Bibliography locators. Cite keys only from the extract/pack. Retracted / withdrawn / EoC cites are comments, never deletes. `text_overlap` comments also run here if style is off |
+| `cites` | off | Bibliography locators. Cite keys only from the extract/pack. Retracted / withdrawn / EoC / preprint→VoR (`cited_preprint_has_vor`) cites are comments, never deletes. `text_overlap` comments also run here if style is off |
 | `structure` | off | Missing section headings, float caption/mention, missing ethics/data mentions. No invented results |
-| `comments` | off | Suggested findings and reviewer notes as comments on a unique span or heading |
+| `comments` | off | Suggested findings and reviewer notes as comments on a unique span or heading. Cite-support TRACE codes (`cite_source_unsupported`, `cite_source_contradicted`, `cite_numeric_mismatch`, `cite_source_unrelated`) stay comments; they do not rewrite the marker |
 
 Always skip: dismissed rows, direct quotations, AI-tells / Binoculars,
 PaperGuard, file-health, metrics summaries, identity lint, non-actionable praise.

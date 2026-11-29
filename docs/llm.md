@@ -284,6 +284,8 @@ multi-agent pass. `--lane adversary` adds a structured validity red-team.
 `--lane claims` builds an intra-doc claim ledger (support in this extract only)
 and, with `-C`, locators against held cited PDF text. `ask --claim-check` is
 the per-sentence index check and does not call a chat model.
+`ask --cite-support` is the per-`[@key]` TRACE pack against held pages of
+**that** work ([Cite-support](rag.md#cite-support)).
 `--lane verify` is a local section-swarm stress-test (not Deep Review; local
 models will not match hosted proof recall). `--lane context` adds a
 ScholarPeer-inspired local historian /

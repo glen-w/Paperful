@@ -30,6 +30,7 @@ The implementation lives on the local branch `local/factory`. Do not push it as 
 | `state/factory/<id>/paper/dropped.md` | rejected sentences |
 | `state/factory/<id>/paper/cites.jsonl` | item_key / citekey / pages |
 | `state/factory/<id>/paper/draft.styled.md` | citeproc display copy |
+| `state/cite-support/<stamp>/` | `paperful.cite_support.v1` pack from finish `cite_support` |
 
 Golden cursor: `tests/fixtures/factory_cursor_v1/cursor.json`.
 

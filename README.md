@@ -80,6 +80,7 @@ machine can run it, or hosted APIs via
 | [Briefs](docs/ai.md) ⚙️🤖 | Per-item summary and a collection review from the mirror. CLI `summarize --receipts` drops sentences that cannot quote the PDF | [guide](docs/llm.md) |
 | [Index](docs/rag.md) ⚙️ | Ingest the mirror, search passages, extract questions, see what is already answered, pull IMRaD-style sections | [guide](docs/rag.md) |
 | [Claim check](docs/rag.md#claim-check) | Per-sentence support vs the index (CLI `ask --claim-check`; no chat model) | [guide](docs/rag.md#claim-check) |
+| [Cite support](docs/rag.md#cite-support) | Per-`[@key]` TRACE vs that work’s held pages (CLI `ask --cite-support`; no chat model; optional NLI extra) | [guide](docs/rag.md#cite-support) |
 | [Evidence](docs/evidence.md) | Sourced n / method / finding table over PDFs you hold; each cell is a quote or `check this`. No chat model. CLI only | [guide](docs/evidence.md) |
 | [Metrics](docs/metrics.md) | Citation counts for items already in the library (OpenAlex, then Crossref). Library column + `metrics refresh`. `--apply` writes a child note | [guide](docs/metrics.md) |
 
