@@ -968,7 +968,7 @@ def test_publisher_403_retries_via_browser_and_proxifies(pipe_factory, cfg):
     )
     pipe, manifest = pipe_factory(
         {"unpaywall": src},
-        ["unpaywall"],
+        ["unpaywall", "ezproxy"],
         handler=lambda r: httpx.Response(403),
     )
     pipe.browser = browser
@@ -1127,7 +1127,7 @@ def test_vault_sso_misses_trip_ezproxy_and_skip_proxify(pipe_factory, cfg):
     )
     pipe, manifest = pipe_factory(
         {"unpaywall": src},
-        ["unpaywall"],
+        ["unpaywall", "ezproxy"],
         handler=lambda r: httpx.Response(403),
     )
     pipe.cfg.concurrency_oa = 1
@@ -1138,7 +1138,61 @@ def test_vault_sso_misses_trip_ezproxy_and_skip_proxify(pipe_factory, cfg):
     wraps = [u for u in browser.urls if "idm.oclc.org" in u]
     assert len(wraps) == 1
     assert any("session expired" in a for a in manifest.get("A").attempts)
-    assert any("skipped(session expired)" in a for a in manifest.get("B").attempts)
+    assert any(
+        "skipped(ezproxy wrap, session expired)" in a
+        for a in manifest.get("B").attempts
+    )
+
+
+def test_publisher_login_on_proxy_host_does_not_kill_ezproxy(pipe_factory, cfg):
+    """Springer login on a rewritten proxy host silences Springer, not Wiley."""
+    from paperful.session import SessionError
+
+    cfg.ezproxy_base = "https://scpo.idm.oclc.org/login?url="
+    pubs = {
+        "A": "https://link.springer.com/content/pdf/10.1007/a.pdf",
+        "B": "https://link.springer.com/content/pdf/10.1007/b.pdf",
+        "C": "https://www.wiley.com/doi/pdf/10.1002/x",
+    }
+
+    class SpringerLoginBrowser:
+        def __init__(self):
+            self.urls: list[str] = []
+
+        def available(self) -> bool:
+            return True
+
+        def fetch_pdf(self, url, timeout_ms=60_000):
+            self.urls.append(url)
+            if "wiley.com" in url:
+                return PDF_BYTES, url, "body"
+            raise SessionError("login @link-springer-com.scpo.idm.oclc.org")
+
+        def close(self) -> None:
+            return
+
+    browser = SpringerLoginBrowser()
+    src = StubSource(
+        "unpaywall",
+        {key: Candidate(url=url, source="unpaywall") for key, url in pubs.items()},
+    )
+    pipe, manifest = pipe_factory(
+        {"unpaywall": src},
+        ["unpaywall", "ezproxy"],
+        handler=lambda r: httpx.Response(403),
+    )
+    pipe.cfg.concurrency_oa = 1
+    pipe.browser = browser
+    pipe.ctx.browser = browser
+    pipe.run([make_item(key="A"), make_item(key="B"), make_item(key="C")])
+    assert pipe._ezproxy_down is False
+    assert pipe._vault_sso_misses == 0
+    wraps = [u for u in browser.urls if "idm.oclc.org" in u]
+    assert any("wiley.com" in u for u in wraps)
+    assert any("host already blocked" in a for a in manifest.get("B").attempts)
+    rec_c = manifest.get("C")
+    assert rec_c.status == STATUS_OK
+    assert "unpaywall:browser" in rec_c.attempts
 
 
 def test_dead_vault_landing_skips_browser_across_items(pipe_factory):
@@ -1264,7 +1318,7 @@ def test_ezproxy_down_hook_fires_between_batches(pipe_factory, cfg):
     )
     pipe, manifest = pipe_factory(
         {"unpaywall": src},
-        ["unpaywall"],
+        ["unpaywall", "ezproxy"],
         handler=lambda r: httpx.Response(403),
     )
     pipe.on_ezproxy_down = on_down
@@ -1277,7 +1331,10 @@ def test_ezproxy_down_hook_fires_between_batches(pipe_factory, cfg):
     assert pipe._ezproxy_down is True
     assert hooks == [True]
     assert any("session expired" in a for a in manifest.get("A").attempts)
-    assert any("skipped(session expired)" in a for a in manifest.get("B").attempts)
+    assert any(
+        "skipped(ezproxy wrap, session expired)" in a
+        for a in manifest.get("B").attempts
+    )
 
 
 def test_ezproxy_down_hook_recovery_clears_skip(pipe_factory, cfg):
@@ -1321,7 +1378,7 @@ def test_ezproxy_down_hook_recovery_clears_skip(pipe_factory, cfg):
     )
     pipe, manifest = pipe_factory(
         {"unpaywall": src},
-        ["unpaywall"],
+        ["unpaywall", "ezproxy"],
         handler=lambda r: httpx.Response(403),
     )
     pipe.on_ezproxy_down = on_down
@@ -1608,6 +1665,8 @@ def _vault_pipe(pipe_factory, browser, **cfg_overrides):
     pipe, manifest = pipe_factory({}, [])
     for key, value in cfg_overrides.items():
         setattr(pipe.cfg, key, value)
+    if pipe.cfg.ezproxy_base and "ezproxy" not in pipe.sources:
+        pipe.sources = [*pipe.sources, "ezproxy"]
     pipe.browser = browser
     return pipe, manifest
 
@@ -1653,14 +1712,28 @@ def test_browser_pdf_skips_the_proxy_lane_while_the_campus_session_is_down(
     pipe, _ = _vault_pipe(pipe_factory, browser, ezproxy_base=_PROXY)
     pipe._ezproxy_down = True
     attempts: list[str] = []
+    got = pipe._browser_pdf(make_item(), _cand(), _PUB, attempts)
+    assert browser.calls == [_PUB]
+    assert got is not None and got.content == PDF_BYTES
+    assert attempts[0] == "unpaywall:skipped(ezproxy wrap, session expired)"
+    assert attempts[-1] == "unpaywall:browser"
+
+
+def test_browser_pdf_skips_vault_for_oa_publisher_when_ezproxy_not_on_run(
+    pipe_factory,
+):
+    browser = _VaultBrowser({_PUB: PDF_BYTES})
+    pipe, _ = _vault_pipe(pipe_factory, browser, ezproxy_base=_PROXY)
+    pipe.sources = [name for name in pipe.sources if name != "ezproxy"]
+    attempts: list[str] = []
     assert pipe._browser_pdf(make_item(), _cand(), _PUB, attempts) is None
     assert browser.calls == []
-    assert attempts == ["unpaywall:skipped(session expired)"]
+    assert attempts == []
 
 
 def test_browser_pdf_skips_a_host_already_marked_dead(pipe_factory):
     browser = _VaultBrowser({_PUB: PDF_BYTES})
-    pipe, _ = _vault_pipe(pipe_factory, browser)
+    pipe, _ = _vault_pipe(pipe_factory, browser, ezproxy_base=_PROXY)
     pipe._mark_host_dead(*pipe._host_keys(_PUB))
     attempts: list[str] = []
     assert pipe._browser_pdf(make_item(), _cand(), _PUB, attempts) is None
@@ -1673,10 +1746,10 @@ def test_browser_pdf_skips_a_host_already_marked_dead(pipe_factory):
 )
 def test_browser_pdf_rejects_bytes_that_are_not_a_usable_pdf(pipe_factory, body):
     browser = _VaultBrowser({_PUB: body})
-    pipe, _ = _vault_pipe(pipe_factory, browser)
+    pipe, _ = _vault_pipe(pipe_factory, browser, ezproxy_base=_PROXY)
     attempts: list[str] = []
     assert pipe._browser_pdf(make_item(), _cand(), _PUB, attempts) is None
-    assert attempts == ["unpaywall:browser-failed(not a PDF)"]
+    assert attempts[-1] == "unpaywall:browser-failed(not a PDF)"
 
 
 def test_attach_record_with_a_missing_file_is_an_attach_failure(pipe_factory):

@@ -766,12 +766,19 @@ def test_collect_pdf_from_page_fails_fast_on_stuck_sso(monkeypatch):
 
 
 def test_looks_like_vault_login_miss():
-    from paperful.page_signals import looks_like_vault_login_miss
+    from paperful.page_signals import looks_like_dead_vault_miss, looks_like_vault_login_miss
 
     assert looks_like_vault_login_miss("login @sso.example.edu")
     assert looks_like_vault_login_miss("no download control @sso.example.edu")
+    assert looks_like_vault_login_miss("no download control @federation.example.edu")
+    assert looks_like_vault_login_miss("login @scpo.idm.oclc.org")
+    assert looks_like_vault_login_miss("browser-failed(/cas/login)")
+    assert not looks_like_vault_login_miss("login @link-springer-com.scpo.idm.oclc.org")
+    assert not looks_like_vault_login_miss("login @wiley.com")
     assert not looks_like_vault_login_miss("blocked @linkinghub.elsevier.com")
     assert not looks_like_vault_login_miss("no download control @wiley.com")
+    assert looks_like_dead_vault_miss("login @link-springer-com.scpo.idm.oclc.org")
+    assert looks_like_dead_vault_miss("login @wiley.com")
 
 
 def test_miss_host_and_dead_vault_miss():

@@ -117,22 +117,37 @@ def looks_like_login_page(url: str, body: str) -> bool:
     return False
 
 
-def looks_like_vault_login_miss(note: str) -> bool:
-    """True for vault browser misses that landed on campus SSO / CAS.
+def _campus_sso_host(host: str) -> bool:
+    """True for an IdP / EZProxy-apex hostname, not a rewritten publisher host."""
+    host = (host or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return False
+    if any(h in host for h in _SSO_HOST_HINTS):
+        return True
+    # ``prefix.idm.oclc.org`` (four labels). Publisher rewrites add a fifth
+    # (``link-springer-com.prefix.idm.oclc.org``) and are not session death.
+    if host == "idm.oclc.org" or host.endswith(".idm.oclc.org"):
+        return host.count(".") <= 3
+    return False
 
-    Matches ``login @host`` and older ``no download control @federation…``
-    notes where French CAS copy never hit ``classify_page_block``.
+
+def looks_like_vault_login_miss(note: str) -> bool:
+    """True for vault misses that landed on campus SSO / CAS / EZProxy apex.
+
+    Publisher login walls (including rewritten ``host.prefix.idm.oclc.org``)
+    are not session death — they only silence that host via
+    ``looks_like_dead_vault_miss``.
     """
     raw = (note or "").strip()
     if not raw:
         return False
-    if miss_label(raw).lower() == "login":
-        return True
     low = raw.lower()
     if any(h in low for h in _LOGIN_URL_HINTS):
         return True
     host = miss_host(raw)
-    return bool(host) and any(h in host for h in _SSO_HOST_HINTS)
+    return bool(host) and _campus_sso_host(host)
 
 
 # Exact miss buckets that should silence a vault host for the rest of a run.
