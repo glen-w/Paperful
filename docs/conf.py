@@ -51,6 +51,7 @@ exclude_patterns = [
     "e2e-stack.md",
     "developer-factory.md",
     "factory.md",
+    "_internal/**",
 ]
 
 source_suffix = {

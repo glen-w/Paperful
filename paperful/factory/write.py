@@ -16,14 +16,14 @@ from .schemas import BANNER, factory_dir
 
 RetrieveFn = Callable[[str, list[str]], list[dict[str, Any]]]
 CompleteFn = Callable[[str], str]
-WriteSectionCb = Callable[[str, int, int, dict[str, int]], None]
+WriteSectionCb = Callable[[str, int, int, dict[str, Any]], None]
 
 MARKER_RE = re.compile(
-    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*-\s*\d+)?|abstract|body))?\]",
+    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]",
     re.I,
 )
 SENTENCE_MARKER_RE = re.compile(
-    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*-\s*\d+)?|abstract|body))?\]\s*[.?!]?\s*$",
+    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]\s*[.?!]?\s*$",
     re.I,
 )
 LATEX_CITE_RE = re.compile(r"\\cite\{", re.I)
@@ -36,8 +36,14 @@ class FactoryWriteError(ValueError):
         self.code = code
 
 
+_ABBREV_DOT_RE = re.compile(
+    r"\b(?:pp?|et\s+al|e\.g|i\.e|cf|vs?|viz|paras?|arts?|secs?|figs?|nos?|vols?|eds?|ch|inc|ltd|co|dr|prof|mr|mrs|ms)\.",
+    re.I,
+)
+
+
 def split_draft_sentences(text: str) -> list[str]:
-    """Split sentences without treating ``p. 12`` / ``pp. 2-3`` as a boundary."""
+    """Split sentences without treating scholarly abbreviations (``p.``, ``et al.``, ``Art.``) as boundaries."""
     blobs: list[str] = []
 
     def _stash(match: re.Match[str]) -> str:
@@ -45,13 +51,12 @@ def split_draft_sentences(text: str) -> list[str]:
         return f"\x00{len(blobs) - 1}\x00"
 
     protected = MARKER_RE.sub(_stash, text or "")
-    protected = re.sub(r"\bpp?\.", lambda m: m.group(0).replace(".", "·"), protected)
+    protected = _ABBREV_DOT_RE.sub(lambda m: m.group(0).replace(".", "\x01"), protected)
     parts = re.split(r"(?<=[.?!])\s+", protected)
     out: list[str] = []
     for part in parts:
         restored = re.sub(r"\x00(\d+)\x00", lambda m: blobs[int(m.group(1))], part)
-        restored = restored.replace("pp·", "pp.").replace("p·", "p.")
-        restored = restored.strip()
+        restored = restored.replace("\x01", ".").strip()
         if restored:
             out.append(restored)
     return out
@@ -63,8 +68,22 @@ def _body_paragraphs(text: str) -> list[str]:
 
 
 def _page_token(raw: str) -> str:
-    token = (raw or "").strip().lower().replace(" ", "")
+    token = (raw or "").strip().lower().replace("–", "-").replace(" ", "")
     return re.sub(r"^pp?\.", "", token)
+
+
+def _expand_page_tokens(raw: str) -> set[str]:
+    token = _page_token(raw)
+    if not token:
+        return set()
+    out = {token}
+    m = re.match(r"^(\d+)-(\d+)$", token)
+    if m:
+        start, end = int(m.group(1)), int(m.group(2))
+        if 0 < start <= end and (end - start) <= 12:
+            for p in range(start, end + 1):
+                out.add(str(p))
+    return out
 
 
 def _locator_id(row: dict[str, Any]) -> tuple[str, str]:
@@ -120,6 +139,42 @@ def write_units(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return units
 
 
+def prioritize_uncited_passages(
+    passages: list[dict[str, Any]],
+    already_cited_keys: set[str] | None = None,
+    *,
+    section_keys: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Lead Round-1 passages with section-bound keys not yet cited in earlier sections."""
+    if not passages:
+        return []
+    cited = set(already_cited_keys or ())
+    bound = set(section_keys or ())
+    seen_first: set[str] = set()
+    b_uncited: list[dict[str, Any]] = []
+    other_uncited: list[dict[str, Any]] = []
+    b_cited: list[dict[str, Any]] = []
+    other_cited: list[dict[str, Any]] = []
+    followups: list[dict[str, Any]] = []
+    for row in passages:
+        pkey = str(row.get("item_key") or "").strip()
+        if not pkey or pkey in seen_first:
+            followups.append(row)
+            continue
+        seen_first.add(pkey)
+        is_bound = not bound or pkey in bound
+        is_cited = pkey in cited
+        if is_bound and not is_cited:
+            b_uncited.append(row)
+        elif not is_cited:
+            other_uncited.append(row)
+        elif is_bound:
+            b_cited.append(row)
+        else:
+            other_cited.append(row)
+    return [*b_uncited, *other_uncited, *b_cited, *other_cited, *followups]
+
+
 def retrieve_section_passages(
     cfg: Config,
     retrieve: RetrieveFn,
@@ -129,6 +184,7 @@ def retrieve_section_passages(
     heading: str = "",
     job: str = "",
     cap: int | None = None,
+    already_cited_keys: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Stratified cover so write is not a single rag_top_k window."""
     from .options import cover_passages
@@ -136,7 +192,7 @@ def retrieve_section_passages(
     extra = [part for part in (heading, job) if part]
     limit = cap if cap is not None else write_cover_cap(cfg)
     try:
-        return cover_passages(
+        rows = cover_passages(
             retrieve,
             query or heading,
             keys,
@@ -150,6 +206,11 @@ def retrieve_section_passages(
         if missing_lance_fragment(exc):
             return []
         raise
+    return prioritize_uncited_passages(
+        rows,
+        already_cited_keys,
+        section_keys=keys,
+    )
 
 
 def expand_allowed_locators(
@@ -169,9 +230,7 @@ def expand_allowed_locators(
             continue
         pages = str(passage.get("pages") or "abstract").strip().lower()
         out.setdefault(pkey, set()).add(pages)
-        token = _page_token(pages)
-        if token:
-            out[pkey].add(token)
+        out[pkey].update(_expand_page_tokens(pages))
     return out
 
 
@@ -272,7 +331,11 @@ def locator_ok(
     if loc in {"abstract", "body", ""}:
         return "abstract" in pages or loc in pages
     want = _page_token(loc)
-    return any(want == _page_token(p) or loc == p.strip().lower() for p in pages)
+    expanded: set[str] = set()
+    for p in pages:
+        expanded.add(p.strip().lower())
+        expanded.update(_expand_page_tokens(p))
+    return want in expanded or loc in expanded
 
 
 def filter_sentence(
@@ -323,12 +386,29 @@ def filter_sentence(
         return None, "fragment"
     if _is_factory_voice(text):
         return None, "factory_voice"
+    if _is_hijacked_method(text):
+        return None, "hijacked_method"
     return text, None
 
 
-_AUTHOR_YEAR_FRAG = re.compile(
-    r"^[A-Z][A-Za-z''’-]+(?:\s+et al\.?)\s*\.?$"
+_HIJACKED_METHOD_RE = re.compile(
+    r"\b(?:this\s+(?:study|review|paper|research|article|synthesis)|we)\s+"
+    r"(?:observed|interviewed|recruited|surveyed|conducted\s+(?:fieldwork|interviews|ethnograph|a\s+survey|trials|experiments)|"
+    r"attended\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)|"
+    r"collected\s+(?:field|primary\s+data|samples)|coded\s+field)\b|"
+    r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several)\s+"
+    r"researchers\s+observed\b|"
+    r"\bempirical\s+foundation\s+for\s+this\s+review\s+is\s+derived\s+from\s+direct\s+observation\b",
+    re.I,
 )
+
+
+def _is_hijacked_method(sentence: str) -> bool:
+    body = MARKER_RE.sub("", sentence or "")
+    return bool(_HIJACKED_METHOD_RE.search(body))
+
+
+_AUTHOR_YEAR_FRAG = re.compile(r"^[A-Z][A-Za-z''’-]+(?:\s+et al\.?)\s*\.?$")
 
 
 _HELD_VOICE = re.compile(
@@ -336,14 +416,9 @@ _HELD_VOICE = re.compile(
     re.I,
 )
 _FRONT_HEADINGS = frozenset({"abstract", "methods"})
-_PROMPT_HEADINGS = frozenset(
-    {
-        "abstract",
-        "cross-cutting themes",
-        "cross cutting",
-        "cross-cutting",
-        "policy implications",
-    }
+_FRAMING_HEADING_RE = re.compile(
+    r"(?i)^(?:abstract|introduction|overview|discussion|conclusions?|synthesis|summary)\b|"
+    r"\b(?:implications?|outlook|future\s+directions?)\b"
 )
 ABSTRACT_WORD_CAP = 250
 METHODS_WORD_CAP = 400
@@ -412,8 +487,7 @@ def _word_count(text: str) -> int:
 def _inject_operator_prompt(heading: str, question: str) -> bool:
     if not (question or "").strip():
         return False
-    key = (heading or "").strip().casefold()
-    if key in _PROMPT_HEADINGS:
+    if _FRAMING_HEADING_RE.search((heading or "").strip()):
         return True
     from .genre import prompt_genre
 
@@ -446,18 +520,66 @@ def _flush_work(path: Path, lines: list[str]) -> None:
     atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
 
 
+_TITLE_PAREN_YEAR_RE = re.compile(r"\((?:[A-Za-z]{3,9}\s+)?((?:19|20)\d{2})\)")
+
+
+def _lookup_record(
+    key: str,
+    records: dict[str, Any] | None,
+    cfg: Config | None,
+    cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    k = str(key or "").strip()
+    if not k:
+        return {}
+    if isinstance(records, dict) and isinstance(records.get(k), dict):
+        return records[k]
+    if cache is not None and k in cache:
+        return cache[k]
+    rec: dict[str, Any] = {}
+    if cfg is not None:
+        try:
+            from ..mirror import load_record
+
+            rec = load_record(cfg.out_dir, k) or {}
+        except Exception:
+            rec = {}
+    if cache is not None:
+        cache[k] = rec
+    return rec
+
+
+def _record_year_str(rec: dict[str, Any]) -> str:
+    raw = rec.get("year")
+    if raw is not None and str(raw).strip():
+        return str(raw).strip()
+    raw_data = rec.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+    date_raw = str(rec.get("date") or data.get("date") or "").strip()
+    if date_raw:
+        dm = re.search(r"\b((?:19|20)\d{2})\b", date_raw)
+        if dm:
+            return dm.group(1)
+    title_raw = str(rec.get("title") or data.get("title") or "")
+    m = _TITLE_PAREN_YEAR_RE.search(title_raw)
+    return m.group(1) if m else ""
+
+
 def _record_years(
-    records: dict[str, Any] | None, keys: list[str] | set[str]
+    records: dict[str, Any] | None,
+    keys: list[str] | set[str],
+    *,
+    cfg: Config | None = None,
 ) -> list[int]:
     years: list[int] = []
-    blob = records or {}
+    cache: dict[str, dict[str, Any]] = {}
     for key in keys:
-        rec = blob.get(str(key)) if isinstance(blob, dict) else None
-        if not isinstance(rec, dict):
+        rec = _lookup_record(str(key), records, cfg, cache)
+        if not rec:
             continue
-        raw = rec.get("year")
+        raw = _record_year_str(rec)
         try:
-            year = int(raw) if raw is not None and str(raw).strip() else None
+            year = int(raw) if raw else None
         except (TypeError, ValueError):
             year = None
         if year:
@@ -469,6 +591,107 @@ def mixed_year_span(years: list[int], *, delta: int = 8) -> bool:
     if len(years) < 2:
         return False
     return max(years) - min(years) >= delta
+
+
+def write_corpus_methods(
+    *,
+    corpus: dict[str, Any],
+    queries_pack: dict[str, Any] | None,
+    option: dict[str, Any],
+    selection: dict[str, Any],
+) -> str:
+    """Render deterministic, card-grounded Methods prose from run artifacts."""
+    from .contract import CORPUS_METHODS_CLOSE, CORPUS_METHODS_OPEN
+
+    collection = str(corpus.get("collection") or "the target collection").strip()
+    n_held = len(corpus.get("held_pdfs") or [])
+    n_unread = len(corpus.get("held_no_file") or [])
+    n_new = len(corpus.get("new_parents") or [])
+    allowed_n = len(selection.get("allowed_keys") or option.get("allowed_keys") or [])
+    year_span = corpus.get("year_span") or [None, None]
+    y_start = (
+        year_span[0] if isinstance(year_span, list) and len(year_span) >= 1 else None
+    )
+    y_end = (
+        year_span[1] if isinstance(year_span, list) and len(year_span) >= 2 else None
+    )
+    grey_mode = str(corpus.get("grey") or "skipped")
+    grey_reason = str(corpus.get("grey_reason") or "")
+    library_only = grey_reason == "library_only" or (
+        n_new == 0
+        and "library_only" in " ".join(str(x) for x in (corpus.get("notes") or []))
+    )
+
+    sents: list[str] = []
+    span_clause = (
+        f" spanning publication years {y_start} to {y_end}"
+        if y_start and y_end and y_start != y_end
+        else (f" published in {y_start}" if y_start else "")
+    )
+    if library_only:
+        sents.append(
+            f"This review synthesises full-text sources held in the local `{collection}` "
+            f"collection ({n_held} indexed full-text items{span_clause}), without "
+            "automated external citation snowballing during this run."
+        )
+    else:
+        q_terms = list((queries_pack or {}).get("queries") or [])
+        q_clause = f" across {len(q_terms)} search queries" if q_terms else ""
+        sents.append(
+            f"This review synthesises sources assembled into the `{collection}` "
+            f"collection{q_clause}, comprising {n_held} full-text items"
+            + (f" ({n_new} newly added)" if n_new else "")
+            + f"{span_clause}."
+        )
+        if grey_mode and grey_mode not in {"skipped", "library_only"}:
+            sents.append(
+                "Configured web discovery was included alongside bibliographic indexing."
+            )
+
+    if n_unread > 0:
+        sents.append(
+            f"An additional {n_unread} metadata-only records without full-text files "
+            "were excluded from page-level synthesis and recorded separately."
+        )
+    n_quar = len(corpus.get("excluded_synthetic_keys") or [])
+    n_dedup = len(corpus.get("deduplicated_keys") or {})
+    if n_quar > 0 and n_dedup > 0:
+        sents.append(
+            f"Automated eligibility screening excluded {n_quar} non-bibliographic or "
+            f"synthetic records and collapsed {n_dedup} duplicate items prior to synthesis."
+        )
+    elif n_quar > 0:
+        sents.append(
+            f"Automated eligibility screening excluded {n_quar} non-bibliographic or "
+            "synthetic records prior to synthesis."
+        )
+    elif n_dedup > 0:
+        sents.append(
+            f"Automated eligibility screening collapsed {n_dedup} duplicate items "
+            "prior to synthesis."
+        )
+
+    theme_heads = [
+        str(s.get("heading") or "").strip()
+        for s in (option.get("sections") or [])
+        if isinstance(s, dict)
+        and str(s.get("heading") or "").strip().casefold()
+        not in {"abstract", "methods", "references", "not read"}
+    ]
+    if theme_heads and allowed_n > 0:
+        sents.append(
+            f"Across the {allowed_n} covered sources selected for this framing, "
+            "passages were retrieved through stratified hybrid indexing and "
+            "organised across thematic sections covering "
+            + "; ".join(theme_heads)
+            + "."
+        )
+    sents.append(
+        "Every substantive claim in the body sections is restricted to retrieved "
+        "passages with explicit source and page or abstract locators, and "
+        "unretrieved absence claims are excluded."
+    )
+    return f"{CORPUS_METHODS_OPEN}\n" + " ".join(sents) + f"\n{CORPUS_METHODS_CLOSE}"
 
 
 def write_draft(
@@ -483,11 +706,28 @@ def write_draft(
     records: dict[str, Any] | None = None,
     on_section: WriteSectionCb | None = None,
 ) -> WriteResult:
-    dest = factory_dir(cfg, factory_id) / "paper"
+    run_root = factory_dir(cfg, factory_id)
+    dest = run_root / "paper"
     dest.mkdir(parents=True, exist_ok=True)
     allowed = allowed_locators(option)
-    public = set(selection.get("public_metadata_dois") or [])
+    public = set(selection.get("public_metadata_keys") or []) | set(
+        selection.get("public_metadata_dois") or []
+    )
     unread_keys = set(unread or [])
+    corpus_card_path = run_root / "corpus.json"
+    corpus_card: dict[str, Any] | None = None
+    queries_card: dict[str, Any] | None = None
+    if corpus_card_path.is_file():
+        try:
+            corpus_card = json.loads(corpus_card_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            corpus_card = None
+    q_path = run_root / "queries.json"
+    if q_path.is_file():
+        try:
+            queries_card = json.loads(q_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            queries_card = None
     prior: list[str] = []
     kept_lines: list[str] = []
     dropped_lines: list[str] = []
@@ -505,11 +745,15 @@ def write_draft(
     if resume_text.strip():
         kept_lines, done_headings = _work_resume(resume_text)
         prior = list(done_headings)
+        resumed_blob = "\n".join(kept_lines)
         kept_n = sum(
-            1
-            for sent in split_draft_sentences("\n".join(kept_lines))
-            if MARKER_RE.search(sent)
+            1 for sent in split_draft_sentences(resumed_blob) if MARKER_RE.search(sent)
         )
+        for found in MARKER_RE.finditer(resumed_blob):
+            rk = found.group("key").strip()
+            rloc = (found.group("loc") or "abstract").strip().lower()
+            if rk:
+                cites.append({"item_key": rk, "citekey": rk, "pages": rloc})
     else:
         kept_lines.append(f"<!-- {BANNER} -->")
         kept_lines.append("")
@@ -542,7 +786,61 @@ def write_draft(
                 {"phase": "start", "keys": len(keys)},
             )
         question = str(selection.get("question") or option.get("question") or "")
+        approach = (
+            str(selection.get("approach") or option.get("approach") or "review")
+            .strip()
+            .lower()
+        )
         job = str(section.get("job") or "")
+        if (
+            heading.casefold() == "methods"
+            and approach in {"review", "policy", "argument"}
+            and isinstance(corpus_card, dict)
+        ):
+            methods_block = write_corpus_methods(
+                corpus=corpus_card,
+                queries_pack=queries_card,
+                option=option,
+                selection=selection,
+            )
+            kept_lines.append(md_head)
+            kept_lines.append("")
+            kept_lines.append(methods_block)
+            kept_lines.append("")
+            n_m_sents = len(
+                [
+                    s
+                    for line in methods_block.splitlines()
+                    if not line.strip().startswith("<!--")
+                    for s in split_draft_sentences(line)
+                ]
+            )
+            kept_n += max(1, n_m_sents)
+            prior.append(heading)
+            section_meta.append(
+                {
+                    "heading": heading,
+                    "kept": max(1, n_m_sents),
+                    "dropped": 0,
+                    "passages": 0,
+                    "unused": [],
+                    "corpus_methods": True,
+                }
+            )
+            if on_section is not None:
+                on_section(
+                    heading,
+                    sec_i,
+                    total_sections,
+                    {
+                        "kept": max(1, n_m_sents),
+                        "dropped": 0,
+                        "passages": 0,
+                        "omitted": 0,
+                    },
+                )
+            _flush_work(work_path, kept_lines)
+            continue
         if _inject_operator_prompt(heading, question):
             retrieve_q = " ".join(part for part in (question, heading, job) if part)
         else:
@@ -555,7 +853,12 @@ def write_draft(
             keys,
             heading=heading,
             job=job,
-            cap=8 if front else None,
+            cap=8 if front else max(24, min(32, len(keys))),
+            already_cited_keys=(
+                None
+                if front
+                else {str(c.get("item_key") or "") for c in cites if c.get("item_key")}
+            ),
         )
         pool_keys = set(keys) | allowed_keys
         section_allowed = expand_allowed_locators(
@@ -565,7 +868,7 @@ def write_draft(
             unread=unread_keys,
             public=public,
         )
-        hay = _hay_for(passages, records)
+        hay = _hay_for(passages, records, cfg=cfg)
         retrieved_all = {
             str(p.get("item_key") or "") for p in passages if p.get("item_key")
         }
@@ -589,20 +892,58 @@ def write_draft(
         cited_ids: set[tuple[str, str]] = set()
         cap = section_word_cap(heading)
         dup_against = list(abstract_paras) if heading.casefold() != "abstract" else []
-        years = _record_years(records, retrieved_all)
-        mixed_dates = mixed_year_span(years)
+        years = _record_years(records, retrieved_all, cfg=cfg)
+        for p in passages:
+            raw_py = p.get("year")
+            try:
+                py = (
+                    int(str(raw_py))
+                    if raw_py is not None and str(raw_py).strip()
+                    else None
+                )
+            except (TypeError, ValueError):
+                py = None
+            if py:
+                years.append(py)
+        mixed_dates = mixed_year_span(years, delta=3)
         if mixed_dates:
             mixed_date_notes.append(
                 f"mixed-claim: {heading} years {sorted(set(years))}"
             )
-        for batch in passage_batches(passages, write_batch_size(cfg)):
-            if section_paras and _word_count("\n\n".join(section_paras)) >= cap:
+        batches = list(passage_batches(passages, write_batch_size(cfg)))
+        multi_batch = len(batches) >= 2 and not front
+        qa_reserve = 0.16 if (multi_batch and write_qa_enabled(cfg)) else 0.0
+        target_pool = int(cap * (1.0 - qa_reserve)) if multi_batch else cap
+        for batch_idx, batch in enumerate(batches):
+            current_words = _word_count("\n\n".join(section_paras))
+            if section_paras and current_words >= int(cap * 0.85):
                 break
             if front and section_paras:
                 break
-            retrieved_keys = {
-                str(p.get("item_key") or "") for p in batch if p.get("item_key")
-            }
+            remaining_batches = max(1, len(batches) - batch_idx)
+            slot_cap = (
+                max(
+                    120,
+                    min(
+                        cap - current_words,
+                        max(120, target_pool - current_words) // remaining_batches,
+                    ),
+                )
+                if multi_batch
+                else max(80, cap - current_words)
+            )
+            budget_rules: list[str] = []
+            if multi_batch:
+                budget_rules.append(
+                    f"Word budget for this passage batch ({batch_idx + 1} of "
+                    f"{len(batches)}): write at most {slot_cap} words across concise "
+                    "multi-source paragraphs."
+                )
+            elif current_words > 0:
+                rem = max(80, cap - current_words)
+                budget_rules.append(
+                    f"Word budget remaining for this section: at most {rem} words."
+                )
             prompt = _section_prompt(
                 heading,
                 section,
@@ -610,7 +951,10 @@ def write_draft(
                 prior,
                 question=question,
                 already_covered=already,
+                extra_rules=budget_rules or None,
                 mixed_dates=mixed_dates,
+                records=records,
+                cfg=cfg,
             )
             body = complete(prompt)
             added, drop_n, cites, dropped_lines = _keep_body(
@@ -618,7 +962,7 @@ def write_draft(
                 section_allowed=section_allowed,
                 public=public,
                 unread_keys=unread_keys,
-                retrieved_keys=retrieved_keys,
+                retrieved_keys=retrieved_all,
                 hay=hay,
                 passages=passages,
                 cites=cites,
@@ -626,7 +970,20 @@ def write_draft(
                 drop_n=drop_n,
                 already_paras=dup_against + section_paras,
             )
+            batch_kept_n = 0
+            batch_words = 0
             for para in added:
+                para_words = _word_count(para)
+                if (
+                    multi_batch
+                    and batch_kept_n >= 1
+                    and (batch_words + para_words) > int(slot_cap * 1.18)
+                ):
+                    drop_n += 1
+                    dropped_lines.append(para)
+                    dropped_lines.append("reason: batch_over_cap")
+                    dropped_lines.append("")
+                    continue
                 trial = "\n\n".join(section_paras + [para])
                 if section_paras and _word_count(trial) > cap:
                     drop_n += 1
@@ -635,6 +992,8 @@ def write_draft(
                     dropped_lines.append("")
                     continue
                 section_paras.append(para)
+                batch_kept_n += 1
+                batch_words += para_words
                 already.extend(split_draft_sentences(para))
                 kept_n += len(split_draft_sentences(para))
                 section_kept = True
@@ -654,7 +1013,7 @@ def write_draft(
         }
         cover_ids = {_locator_id(p) for p in passages if p.get("item_key")}
         qa_passages: list[dict[str, Any]] = []
-        over_cap = _word_count("\n\n".join(section_paras)) >= cap
+        over_cap = _word_count("\n\n".join(section_paras)) >= int(cap * 0.88)
         if section_kept and write_qa_enabled(cfg) and not front and not over_cap:
             qa = _section_qa(
                 cfg,
@@ -866,7 +1225,8 @@ def deepen_draft(
     question = str(selection.get("question") or option.get("question") or "")
     leftover = list(unused_snippets or [])
     units = {
-        str(u.get("heading") or ""): u for u in write_units(option.get("sections") or [])
+        str(u.get("heading") or ""): u
+        for u in write_units(option.get("sections") or [])
     }
     for heading in headings:
         section = units.get(heading) or {"heading": heading, "job": ""}
@@ -904,11 +1264,12 @@ def deepen_draft(
         section_allowed = expand_allowed_locators(
             allowed,
             snippets,
-            allowed_keys=allowed_keys | {str(k) for k in section.get("item_keys") or []},
+            allowed_keys=allowed_keys
+            | {str(k) for k in section.get("item_keys") or []},
             unread=unread_keys,
             public=public,
         )
-        hay = _hay_for(snippets, records)
+        hay = _hay_for(snippets, records, cfg=cfg)
         already = _section_sentences(text, heading)
         paras: list[str] = []
         for batch in passage_batches(snippets, write_batch_size(cfg)):
@@ -922,6 +1283,8 @@ def deepen_draft(
                 [],
                 question=question,
                 already_covered=already,
+                records=records,
+                cfg=cfg,
             )
             body = complete(prompt)
             added, _drop, _cites, _dropped = _keep_body(
@@ -937,22 +1300,195 @@ def deepen_draft(
                 drop_n=0,
             )
             paras.extend(added)
-            already.extend(sent for para in added for sent in split_draft_sentences(para))
+            already.extend(
+                sent for para in added for sent in split_draft_sentences(para)
+            )
         if paras:
             text = _inject_paragraphs(text, heading, paras)
     atomic_write_text(draft_path, text if text.endswith("\n") else text + "\n")
     return text
 
 
+_PAIR_STOPWORDS = frozenset(
+    {
+        "about",
+        "above",
+        "across",
+        "after",
+        "against",
+        "although",
+        "among",
+        "analysis",
+        "approach",
+        "argues",
+        "argued",
+        "article",
+        "author",
+        "authors",
+        "because",
+        "before",
+        "between",
+        "beyond",
+        "concerning",
+        "context",
+        "current",
+        "despite",
+        "different",
+        "during",
+        "example",
+        "existing",
+        "first",
+        "following",
+        "further",
+        "furthermore",
+        "general",
+        "given",
+        "however",
+        "important",
+        "including",
+        "indicate",
+        "indicates",
+        "moreover",
+        "notably",
+        "overall",
+        "paper",
+        "particular",
+        "particularly",
+        "present",
+        "provide",
+        "provides",
+        "rather",
+        "recent",
+        "regarding",
+        "remain",
+        "remains",
+        "review",
+        "second",
+        "section",
+        "several",
+        "should",
+        "significant",
+        "similar",
+        "specific",
+        "specifically",
+        "still",
+        "study",
+        "studies",
+        "suggest",
+        "suggests",
+        "their",
+        "there",
+        "therefore",
+        "these",
+        "those",
+        "through",
+        "under",
+        "various",
+        "whereas",
+        "whether",
+        "which",
+        "while",
+        "within",
+        "without",
+        "would",
+    }
+)
+
+
+def _pair_content_tokens(text: str) -> set[str]:
+    cleaned = MARKER_RE.sub("", text or "").lower()
+    return {
+        tok
+        for tok in re.findall(r"[a-z]{5,}", cleaned)
+        if tok not in _PAIR_STOPWORDS
+    }
+
+
 def _hay_for(
-    passages: list[dict[str, Any]], records: dict[str, Any] | None
+    passages: list[dict[str, Any]],
+    records: dict[str, Any] | None,
+    *,
+    cfg: Config | None = None,
 ) -> str:
-    return " ".join(
-        str(p.get("text") or "")
-        + " "
-        + str((records or {}).get(str(p.get("item_key") or ""), {}).get("year") or "")
-        for p in passages
+    cache: dict[str, dict[str, Any]] = {}
+    parts: list[str] = []
+    for p in passages:
+        key = str(p.get("item_key") or "").strip()
+        rec = _lookup_record(key, records, cfg, cache)
+        rec_yr = _record_year_str(rec)
+        parts.append(
+            " ".join(
+                bit
+                for bit in (
+                    str(p.get("text") or ""),
+                    str(p.get("pages") or ""),
+                    str(p.get("year") or ""),
+                    rec_yr,
+                )
+                if bit
+            )
+        )
+    return " ".join(parts)
+
+
+def _recover_pair_marker(
+    sentence: str,
+    next_sentence: str,
+    *,
+    passages: list[dict[str, Any]],
+    section_allowed: dict[str, set[str]],
+    public: set[str],
+    unread_keys: set[str],
+    retrieved_keys: set[str],
+    hay: str,
+) -> str | None:
+    """Attach the next sentence's single ``[@KEY, loc]`` when passage-supported."""
+    raw = (sentence or "").strip()
+    if (
+        "[@" in raw
+        or len(re.findall(r"[A-Za-z0-9']+", raw)) < 7
+        or has_absence_claim(raw)
+    ):
+        return None
+    next_markers = list(MARKER_RE.finditer(next_sentence or ""))
+    if len(next_markers) != 1:
+        return None
+    next_kept, _ = filter_sentence(
+        next_sentence,
+        allowed=section_allowed,
+        public_dois=public,
+        unread=unread_keys,
+        retrieved_keys=retrieved_keys,
+        hay=hay,
     )
+    if next_kept is None:
+        return None
+    inh_key = next_markers[0].group("key").strip()
+    inh_marker = next_markers[0].group(0).strip()
+    sent_toks = _pair_content_tokens(raw)
+    if len(sent_toks) < 2:
+        return None
+    passage_blob = " ".join(
+        str(p.get("text") or "")
+        for p in passages
+        if str(p.get("item_key") or "").strip() == inh_key
+    )
+    pass_toks = _pair_content_tokens(passage_blob)
+    overlap = sent_toks & pass_toks
+    if len(overlap) < 2 or (len(overlap) / len(sent_toks)) < 0.25:
+        return None
+    repaired = re.sub(r"([.!?]+)$", f" {inh_marker}\\1", raw)
+    if repaired == raw:
+        repaired = f"{raw} {inh_marker}."
+    kept, _ = filter_sentence(
+        repaired,
+        allowed=section_allowed,
+        public_dois=public,
+        unread=unread_keys,
+        retrieved_keys=retrieved_keys,
+        hay=hay,
+    )
+    return kept
 
 
 def _keep_body(
@@ -973,7 +1509,8 @@ def _keep_body(
     seen = list(already_paras or [])
     for para in _body_paragraphs(body):
         para_kept: list[str] = []
-        for sentence in split_draft_sentences(para):
+        sents = split_draft_sentences(para)
+        for idx, sentence in enumerate(sents):
             kept, reason = filter_sentence(
                 sentence,
                 allowed=section_allowed,
@@ -982,10 +1519,27 @@ def _keep_body(
                 retrieved_keys=retrieved_keys,
                 hay=hay,
             )
+            if kept is None and reason == "no_marker" and idx + 1 < len(sents):
+                kept = _recover_pair_marker(
+                    sentence,
+                    sents[idx + 1],
+                    passages=passages,
+                    section_allowed=section_allowed,
+                    public=public,
+                    unread_keys=unread_keys,
+                    retrieved_keys=retrieved_keys,
+                    hay=hay,
+                )
             if kept is None:
                 drop_n += 1
                 dropped_lines.append(sentence.strip())
                 dropped_lines.append(f"reason: {reason}")
+                dropped_lines.append("")
+                continue
+            if has_absence_claim(kept):
+                drop_n += 1
+                dropped_lines.append(kept)
+                dropped_lines.append("reason: absence_claim")
                 dropped_lines.append("")
                 continue
             if DOI_RE.search(MARKER_RE.sub("", kept)) and not _doi_in_passages(
@@ -1056,6 +1610,8 @@ def _inject_paragraphs(text: str, heading: str, paras: list[str]) -> str:
 
 
 def _reference_line(cfg: Config, key: str, records: dict[str, Any] | None) -> str:
+    from .cite_render import clean_author_label, clean_record_title
+
     rec: dict[str, Any] = {}
     if records and key in records:
         rec = dict(records[key] or {})
@@ -1066,18 +1622,15 @@ def _reference_line(cfg: Config, key: str, records: dict[str, Any] | None) -> st
             rec = load_record(cfg.out_dir, key) or {}
         except Exception:
             rec = {}
-    title = str(rec.get("title") or key)
-    year = rec.get("year") or ""
+    title = clean_record_title(str(rec.get("title") or "")) or key
+    year = _record_year_str(rec)
     doi = rec.get("doi") or ""
-    creators = rec.get("creators") or []
-    author = key
-    if isinstance(creators, list) and creators:
-        first = creators[0] if isinstance(creators[0], dict) else {}
-        author = str(first.get("lastName") or first.get("name") or key)
-    elif rec.get("first_author"):
-        author = str(rec["first_author"])
+    author = clean_author_label(rec, key=key)
     extra = f" DOI: {doi}" if doi else ""
-    return f"- {author} ({year}). {title}.{extra} [{key}]"
+    year_str = f" ({year})" if year else ""
+    if author:
+        return f"- {author}{year_str}. {title}.{extra} [{key}]"
+    return f"- {title}{year_str}.{extra} [{key}]"
 
 
 def _unique_cites(
@@ -1236,7 +1789,7 @@ def _section_qa(
         unread=unread_keys,
         public=public,
     )
-    hay = _hay_for(new_passages, records)
+    hay = _hay_for(new_passages, records, cfg=cfg)
     prompt = _section_prompt(
         heading,
         section,
@@ -1250,6 +1803,8 @@ def _section_qa(
             "Questions:",
             *[f"- {q}" for q in asked],
         ],
+        records=records,
+        cfg=cfg,
     )
     body = complete(prompt)
     retrieved_keys = {
@@ -1290,7 +1845,9 @@ def _section_qa(
                     )
                 )
         if keep_sents:
-            kept_paras.append(" ".join(keep_sents) if len(keep_sents) > 1 else keep_sents[0])
+            kept_paras.append(
+                " ".join(keep_sents) if len(keep_sents) > 1 else keep_sents[0]
+            )
     return {
         "qa_questions": posed,
         "qa_dropped_absence": dropped_absence,
@@ -1306,6 +1863,35 @@ def _section_qa(
     }
 
 
+def _passage_provenance_tag(
+    row: dict[str, Any],
+    *,
+    records: dict[str, Any] | None = None,
+    cfg: Config | None = None,
+) -> str:
+    from .cite_render import clean_author_label
+
+    key = str(row.get("item_key") or "").strip()
+    rec: dict[str, Any] = {}
+    if isinstance(records, dict) and isinstance(records.get(key), dict):
+        rec = records[key]
+    elif cfg is not None and key:
+        try:
+            from ..mirror import load_record
+
+            rec = load_record(cfg.out_dir, key) or {}
+        except Exception:
+            rec = {}
+    year = str(row.get("year") or rec.get("year") or "").strip()
+    author = clean_author_label(
+        rec, key=key, fallback_author=str(row.get("author") or "").strip()
+    )
+    itype = str(row.get("item_type") or rec.get("item_type") or "").strip()
+    who = author or ("Unattributed" if year else "")
+    bits = [b for b in (" ".join(x for x in (who, year) if x), itype) if b]
+    return f" [{', '.join(bits)}]" if bits else ""
+
+
 def _section_prompt(
     heading: str,
     section: dict[str, Any],
@@ -1315,6 +1901,8 @@ def _section_prompt(
     already_covered: list[str] | None = None,
     extra_rules: list[str] | None = None,
     mixed_dates: bool = False,
+    records: dict[str, Any] | None = None,
+    cfg: Config | None = None,
 ) -> str:
     keys = sorted(
         {str(row.get("item_key") or "") for row in passages if row.get("item_key")}
@@ -1326,6 +1914,7 @@ def _section_prompt(
         "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract].",
         "Copy KEY characters exactly. Do not invent numbers, DOIs, or keys.",
         "Do not pad. Do not repeat claims already covered.",
+        "Never adopt a cited study's empirical fieldwork, interviews, or observations as your own methodology.",
         f"Allowed keys: {', '.join(keys)}",
         f"Heading: {heading}",
         f"Job: {section.get('job') or ''}",
@@ -1343,13 +1932,21 @@ def _section_prompt(
         )
     else:
         lines.append(
-            "Develop the section job: mechanisms, disagreements, and how "
-            "institutions interact."
+            "Develop the section job: core arguments, mechanisms, evidence, and "
+            "points of disagreement."
+        )
+        lines.append(
+            "Synthesize related sources together (2-3 distinct [@KEY, loc] markers "
+            "per paragraph where passages share a theme) rather than summarizing a "
+            "single source across 5+ consecutive sentences, and never write an "
+            "unmarked setup sentence expecting the next sentence's [@KEY] to cover it."
         )
     if mixed_dates:
         lines.append(
-            "Passages span distant years; do not collapse distinct dates into "
-            "one event."
+            "Passages span multiple publication years; attribute time-sensitive or "
+            "superseded claims to their source year in past tense (e.g., 'Writing in "
+            "2020, ...'), and never state in present tense that a milestone or outcome "
+            "is still pending when a newer passage reports its completion."
         )
     for rule in extra_rules or []:
         lines.append(rule)
@@ -1365,10 +1962,12 @@ def _section_prompt(
     if already_covered:
         lines.append("Already covered in this section (do not repeat):")
         for sent in already_covered[-12:]:
-            lines.append(f"- {sent}")
+            clean_sent = MARKER_RE.sub("", sent).strip()
+            lines.append(f"- {clean_sent or sent}")
     lines.append("Passages:")
     for row in passages:
         key = row.get("item_key")
         pages = row.get("pages") or "abstract"
-        lines.append(f"- {key} {pages}: {row.get('text') or ''}")
+        prov = _passage_provenance_tag(row, records=records, cfg=cfg)
+        lines.append(f"- {key}{prov} {pages}: {row.get('text') or ''}")
     return "\n".join(lines)

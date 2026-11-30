@@ -43,9 +43,7 @@ def drop_absence_findings(findings: list[Any]) -> list[Any]:
         if not isinstance(row, dict):
             out.append(row)
             continue
-        blob = " ".join(
-            str(row.get(key) or "") for key in ("detail", "quote", "code")
-        )
+        blob = " ".join(str(row.get(key) or "") for key in ("detail", "quote", "code"))
         if has_absence_claim(blob) or is_absence_question(blob):
             continue
         out.append(row)

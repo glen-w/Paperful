@@ -429,6 +429,28 @@ def test_scholar_session_blocked(cfg, tmp_path, ctx_factory):
     assert "HTTP" in detail
 
 
+def test_scholar_session_cookies_file_not_loaded_into_client(
+    cfg, tmp_path, ctx_factory
+):
+    cookie_file = tmp_path / "scholar-cookies.txt"
+    cookie_file.write_text(".google.com\tTRUE\t/\tTRUE\t0\tSID\ttest\n")
+    cfg.scholar_cookies = cookie_file
+    ctx = ctx_factory(lambda r: httpx.Response(200, text='<div class="gs_r">ok</div>'))
+    ctx.config = cfg
+    ok, detail = scholar.session_ok(ctx)
+    assert not ok
+    assert "not loaded" in detail
+
+
+def test_ezproxy_session_ok_needs_base(cfg, ctx_factory):
+    cfg.ezproxy_base = ""
+    ctx = ctx_factory(lambda r: httpx.Response(200))
+    ctx.config = cfg
+    ok, detail = ezproxy.session_ok(ctx)
+    assert not ok
+    assert "not set" in detail
+
+
 def test_scholar_session_missing_cookies_file(cfg, tmp_path, ctx_factory):
     cfg.scholar_cookies = tmp_path / "missing.txt"
     ctx = ctx_factory(lambda r: httpx.Response(200))

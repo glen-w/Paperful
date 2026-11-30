@@ -14,12 +14,29 @@ from .schemas import BANNER, factory_dir
 from .write import MARKER_RE
 
 _HEADING = re.compile(r"^(#{2,3})\s+(.+)$", re.M)
+_ANY_HEADING = re.compile(r"^(#{1,3})\s+(.+)$", re.M)
 THIN_SECTION_WORDS = 120
 THIN_BODY_WORDS = 2500
 FAT_ABSTRACT_WORDS = 300
 FAT_SECTION_WORDS = 1800
 FAT_BODY_WORDS = 9000
 DEEPEN_APPROACHES = frozenset({"review", "argument", "policy"})
+
+
+def _demote_body_h1(body: str) -> str:
+    """Promote accidental body `# Section` lines (after the first `# Title`) to `##`."""
+    seen_title = False
+    out: list[str] = []
+    for line in (body or "").splitlines():
+        if line.startswith("# ") and not line.startswith("## "):
+            if not seen_title:
+                seen_title = True
+                out.append(line)
+                continue
+            out.append("#" + line)
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def body_markdown(text: str) -> str:
@@ -40,7 +57,7 @@ def word_count(text: str) -> int:
 
 
 def heading_word_counts(text: str) -> dict[str, int]:
-    body = body_markdown(text)
+    body = _demote_body_h1(body_markdown(text))
     matches = list(_HEADING.finditer(body))
     out: dict[str, int] = {}
     for i, match in enumerate(matches):
@@ -185,10 +202,15 @@ def should_deepen(
     if not unused:
         return False
     approach_l = (approach or "").strip().lower()
-    if approach_l and approach_l not in DEEPEN_APPROACHES and genre not in {
-        "review",
-        "other",
-    }:
+    if (
+        approach_l
+        and approach_l not in DEEPEN_APPROACHES
+        and genre
+        not in {
+            "review",
+            "other",
+        }
+    ):
         return False
     if thin:
         return True

@@ -12,6 +12,11 @@ OPTION_SCHEMA = "paperful.factory.option.v1"
 SELECTION_SCHEMA = "paperful.factory.selection.v1"
 CORPUS_SCHEMA = "paperful.factory.corpus.v1"
 QUERIES_SCHEMA = "paperful.factory.queries.v1"
+TELEMETRY_SCHEMA = "paperful.factory.telemetry.v1"
+
+CURSOR_OPTIONAL_KEYS = frozenset(
+    {"gates", "resume_after", "finish_step", "degraded_steps", "pid", "stage_timings"}
+)
 
 CURSOR_KEYS = frozenset(
     {
@@ -81,10 +86,16 @@ SELECTION_KEYS = frozenset(
 STAGES = (
     "preflight",
     "collect",
+    "collect_run",
     "options",
     "needs_human",
     "strengthen",
     "write",
+    "compose",
+    "review",
+    "rewrite",
+    "polish",
+    "assess",
     "finish",
     "cite",
     "done",
@@ -102,9 +113,7 @@ BANNER = (
     "This file is machine-written from held passages. It is not a submission. "
     "A human has to revise it."
 )
-PLAIN_SIDECAR_NOTE = (
-    "Readability sidecar. Not the record. Canonical draft is draft.md."
-)
+PLAIN_SIDECAR_NOTE = "Readability sidecar. Not the record. Canonical draft is draft.md."
 
 GATE_NAMES = frozenset({"option", "corpus", "outline", "claims"})
 ADMIT_NAMES = frozenset({"oa", "campus", "author_site", "scholar", "scihub"})

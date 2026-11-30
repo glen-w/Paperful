@@ -337,10 +337,12 @@ def suggested_from_verify(
                 }
             )
             continue
+        from .peer_review_llm import utc_date_header
+
         turns = _TURNS.get(seg.budget, 1)
         system = _LIGHT_SYSTEM if seg.budget == "light" else _VERIFY_SYSTEM
         user = (
-            f"Title: {title}\nSegment: {seg.heading or seg.loc} ({seg.budget})\n"
+            f"{utc_date_header()}Title: {title}\nSegment: {seg.heading or seg.loc} ({seg.budget})\n"
             f"Checked findings: {json.dumps(checked, ensure_ascii=False)}\n\n"
             f"Full excerpt:\n{excerpt}\n\nSegment:\n{seg.text}"
         )

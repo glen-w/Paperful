@@ -76,6 +76,20 @@ def test_solve_altcha_roundtrip():
     assert payload["salt"] == salt and payload["signature"] == "sig"
 
 
+def test_solve_altcha_sha1():
+    salt, number = "s?", 7
+    challenge = {
+        "algorithm": "SHA-1",
+        "salt": salt,
+        "challenge": hashlib.sha1(f"{salt}{number}".encode()).hexdigest(),
+        "maxNumber": 20,
+        "signature": "sig",
+    }
+    payload = json.loads(base64.b64decode(solve_altcha(challenge)))
+    assert payload["number"] == number
+    assert payload["algorithm"] == "SHA-1"
+
+
 def test_solve_altcha_raises_when_unsolvable():
     import pytest
 
@@ -130,6 +144,25 @@ def test_article_with_robot_strings_is_not_captcha_when_citation_pdf_present():
     res = parse_page(html, BASE)
     assert res.outcome is Outcome.FOUND
     assert res.pdf_url == "https://sci-hub.ru/storage/x.pdf"
+
+
+def test_parse_not_found_from_title_marker_only():
+    res = parse_page(
+        "<html><head><title>статья отсутствует в базе</title></head>"
+        "<body></body></html>",
+        BASE,
+    )
+    assert res.outcome is Outcome.NOT_FOUND
+
+
+def test_captcha_beats_not_found_when_there_is_no_pdf():
+    html = (
+        "<html><head><title>Sci-Hub</title></head>"
+        "<body>Unfortunately, Sci-Hub doesn't have the requested document. "
+        "Are you a robot?</body></html>"
+    )
+    assert is_captcha_page(html)
+    assert parse_page(html, BASE).outcome is Outcome.CAPTCHA
 
 
 def test_parse_not_found_from_body_marker_only():

@@ -18,7 +18,12 @@ from typing import Any
 from .config import Config
 from .peer_review import Finding, make_finding
 from .peer_review_extract import ExtractedDoc
-from .peer_review_llm import findings_from_comments, grounded, parse_llm_json
+from .peer_review_llm import (
+    findings_from_comments,
+    grounded,
+    parse_llm_json,
+    utc_date_header,
+)
 from .peer_review_units import Unit, units_from_doc, units_from_markdown
 from .zot import Item
 
@@ -290,7 +295,7 @@ def _leader_user(
         for c in chunks
     ]
     return (
-        f"Title: {title}\nAspect: {aspect}\nTask: {_ASPECT_TASK[aspect]}\n"
+        f"{utc_date_header()}Title: {title}\nAspect: {aspect}\nTask: {_ASPECT_TASK[aspect]}\n"
         f"Workers: {json.dumps(index, ensure_ascii=False)}\n"
         f"Checked findings: {json.dumps(checked, ensure_ascii=False)}\n"
         "Plan briefly, then broadcast or finalize."
@@ -323,6 +328,7 @@ def _run_group(
         stats["skipped"] = "timeout"
         return [], "", stats
 
+    date_hdr = utc_date_header()
     leader: list[dict[str, str]] = [
         {"role": "system", "content": _LEADER_SYSTEM},
         {"role": "user", "content": _leader_user(aspect, chunks, checked, title)},
@@ -336,14 +342,14 @@ def _run_group(
             },
             {
                 "role": "user",
-                "content": f"Your chunk ({chunk.loc}):\n{chunk.text}",
+                "content": f"{date_hdr}Your chunk ({chunk.loc}):\n{chunk.text}",
             },
         ]
     expert_hist: list[dict[str, str]] = [
         {"role": "system", "content": _EXPERT_SYSTEM[aspect]},
         {
             "role": "user",
-            "content": "Chunks:\n"
+            "content": f"{date_hdr}Chunks:\n"
             + "\n\n".join(f"{c.worker_id} ({c.loc}): {c.text[:1500]}" for c in chunks)[
                 :8000
             ],

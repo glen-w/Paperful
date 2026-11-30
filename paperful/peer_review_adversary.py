@@ -83,13 +83,19 @@ def suggested_from_adversary(
         for f in findings
         if f.lane == "checked" and not f.dismissed
     ][:40]
-    user = f"Title: {title}\n\nExcerpt:\n{excerpt}\n\nChecked findings:\n" + json.dumps(
-        checked, ensure_ascii=False
+    from .peer_review_llm import (
+        chat_with_json_retry,
+        peer_review_chat_request,
+        utc_date_header,
+    )
+
+    user = (
+        f"{utc_date_header()}Title: {title}\n\nExcerpt:\n{excerpt}\n\nChecked findings:\n"
+        + json.dumps(checked, ensure_ascii=False)
     )
     prompt_sha = sha256((_SYSTEM + user[:2000]).encode("utf-8")).hexdigest()[:12]
     meta["prompt_sha"] = prompt_sha
     say("Adversary lane…")
-    from .peer_review_llm import chat_with_json_retry, peer_review_chat_request
 
     request = peer_review_chat_request(
         model=model,

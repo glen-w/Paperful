@@ -227,6 +227,13 @@ Sources and caveats: repo `reports/AI academic paper factories.md` (Oct 2026) an
 - **Fit:** LLM-facing search, PDF text, create items, sometimes Unpaywall attach. Some forks OCR scans (Docling) or write reading notes from chat. In-Zotero AI chat / RAG (not MCP): [PapersGPT](https://github.com/papersgpt/papersgpt-for-zotero), [SeerAI](https://github.com/dralkh/seerai), [ZotSeek](https://github.com/introfini/ZotSeek).
 - **With Paperful:** MCP / in-app AI when a person is in the loop; Paperful for unattended collection runs, the disk ledger, `ocr` on image PDFs, and batch `summarize` / `synthesize`.
 
+### Scholar MCP (hosted-corpus MCP + library sync)
+
+- **Sites:** [scholar-mcp on PyPI](https://pypi.org/project/scholar-mcp/) · [GitHub](https://github.com/Liyux3/scholar-mcp)
+- **Fit:** Multi-source academic search, citation traversal, `read_paper` / `download_paper`, and a local SQLite paper library under `~/.scholar-mcp/`. **v0.11** (Nov 2026) continues the Zotero connector: `scholar-mcp library sync zotero --collection … --apply` via **web API** keys (`ZOTERO_API_KEY`, `ZOTERO_LIBRARY_ID`), not the Zotero local HTTP API. Optional institutional EZProxy for licensed PDFs. PolyForm noncommercial license.
+- **With Paperful:** Scholar MCP when the job is “search the public graph and chat-read papers” inside an MCP client. Paperful when the job is **your Zotero tree on disk**: local API, bulk missing-PDF `run`, collection manifests, grey playbooks, and `out/` restore. Typical stack: Scholar for wide discovery → save keepers → Paperful `ingest-dois` / snowball → `run` so PDFs and provenance live in the ledger.
+- **Not a substitute for:** unattended attach from a collection-scoped manifest, Sci-Hub opt-in stack, or mirror-first write-back without a separate SQLite library.
+
 ### Valency MCP Bond and Hub
 
 - **Sites:** [valency.io](https://www.valency.io/)
@@ -276,7 +283,7 @@ Sources and caveats: repo `reports/AI academic paper factories.md` (Oct 2026) an
 ### Citation maps
 
 - **Sites:** [Litmaps](https://www.litmaps.com/) · [ResearchRabbit](https://www.researchrabbit.ai/) (same company as Litmaps) · [Connected Papers](https://www.connectedpapers.com/)
-- **Fit:** Visual citation neighbourhoods and seed-paper exploration. ResearchRabbit is often one-way into Zotero; Litmaps offers two-way sync on some plans. They **link out**; they do not run Paperful’s download + restore ledger.
+- **Fit:** Visual citation neighbourhoods and seed-paper exploration. **Two-way Zotero collection sync** is becoming table stakes here: ResearchRabbit **RR+** shipped ↔ Zotero sync in the [2026-11-05 major release](https://www.researchrabbit.ai/releases/major-release-2026-11-05); Litmaps already positioned two-way sync on some plans (same company). They **link out** or sync metadata/collections; they do not run Paperful’s missing-PDF fetch, campus/grey playbooks, or disk **restore ledger**.
 - **With Paperful:** map first if you want the graph; then snowball / `ingest-dois` → `run` when the keepers should live in your collection.
 
 (summarizepaper)=

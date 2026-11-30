@@ -45,7 +45,7 @@ def factory(
     skip_collect: bool = typer.Option(
         False,
         "--skip-collect",
-        help="With --resume: build corpus from the collection as-is (no snowball or PDF fetch).",
+        help="Build corpus from the collection as-is (no snowball, grey search, or PDF fetch).",
     ),
     style: str | None = typer.Option(
         None,
@@ -115,3 +115,27 @@ def factory_continue(
         style=style,
         csl=str(csl) if csl else None,
     )
+
+
+@factory_app.command("list")
+def factory_list(
+    limit: int = typer.Option(20, "--limit", "-n", help="Max runs to display."),
+    config: Path | None = ConfigOpt,
+    fmt: str = AgentFormatOpt,
+) -> None:
+    """List recent factory runs and reconcile stale running cursors."""
+    from paperful.factory_cmd import run_factory_list
+
+    run_factory_list(console, config=config, fmt=fmt, limit=limit)
+
+
+@factory_app.command("status")
+def factory_status(
+    factory_id: str = typer.Argument(..., help="Factory run id under state/factory/."),
+    config: Path | None = ConfigOpt,
+    fmt: str = AgentFormatOpt,
+) -> None:
+    """Show stage, deliverables, contract check, and timings for one factory run."""
+    from paperful.factory_cmd import run_factory_status
+
+    run_factory_status(console, factory_id=factory_id, config=config, fmt=fmt)

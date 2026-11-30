@@ -270,7 +270,11 @@ class Index:
             for index in self._table.list_indices()
         ):
             self._table.create_index("text", config=FTS())
-        self._table.optimize(cleanup_older_than=timedelta(0))
+        # delete_unverified drops leftover data/index files from a failed or
+        # interrupted write. Paperful is the only writer of this table.
+        self._table.optimize(
+            cleanup_older_than=timedelta(0), delete_unverified=True
+        )
 
 
 def _hit(

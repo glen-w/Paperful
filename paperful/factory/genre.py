@@ -6,8 +6,8 @@ import re
 from typing import Any
 
 _NARRATIVE_REVIEW = re.compile(
-    r"(?i)\bnarrative\s+review\b|\borganis(e|z)e\b.{0,40}\bpaper\b|"
-    r"\bliterature\s+review\b"
+    r"(?i)\b(?:narrative|literature|critical|scoping|systematic|integrative|analytical)\s+review\b|"
+    r"\borganis(e|z)e\b.{0,40}\bpaper\b"
 )
 _BRIEFING = re.compile(
     r"(?i)\bbriefings?\b|\bsynthes[ei]s\b|"
@@ -64,18 +64,96 @@ def prompt_genre(prompt: str) -> str:
     return "other"
 
 
+_LEAD_REQUEST_PREFIX_RE = re.compile(
+    r"(?i)^(?:please\s+)?(?:write|draft|produce|prepare|create|compile|provide|give(?:\s+me)?)\s+"
+)
+_LEAD_GENRE_PREFIX_RE = re.compile(
+    r"(?i)^(?:a|an|the)?\s*(?:comprehensive|concise|short|brief|critical|open[- ]ended|"
+    r"systematic|scoping|narrative|analytical|in[- ]depth)?\s*(?:literature\s+)?"
+    r"(?:review|briefing|synthesis|working\s+paper|paper|overview|summary|survey|essay|analysis)\s+"
+    r"(?:of\s+(?:the\s+literature\s+on\s+)?|"
+    r"on\s+(?:proven\s+(?:techniques?(?:/approaches?)?|approaches?)\s+for\s+)?|"
+    r"about\s+|covering\s+|examining\s+|for\s+)?"
+)
+
+
 def prompt_topic_core(text: str, *, max_tokens: int = 8) -> str:
-    blob = text or ""
+    blob = " ".join((text or "").split()).strip()
+    if not blob:
+        return ""
     quoted = re.search(r'"([^"]{2,80})"', blob)
     if quoted:
         return quoted.group(1).strip()
-    tokens = blob.replace("\n", " ").split()
+    lead_sentence = re.split(r"[.!?;]", blob, maxsplit=1)[0].strip()
+    if ":" in lead_sentence:
+        before_colon = lead_sentence.split(":", 1)[0].strip()
+        if len(before_colon.split()) >= 2:
+            lead_sentence = before_colon
+    lead_clause = lead_sentence.split(",", 1)[0].strip() or lead_sentence
+    stripped = _LEAD_REQUEST_PREFIX_RE.sub("", lead_clause).strip()
+    stripped = _LEAD_GENRE_PREFIX_RE.sub("", stripped).strip()
+    stripped = re.sub(r"(?i)^(?:the|a|an)\s+", "", stripped).strip()
+    candidate = stripped or lead_clause
+    tokens = candidate.split()
     kept = [tok for tok in tokens if tok.strip(".,;:").casefold() not in _STOP]
     if not kept:
-        kept = tokens
+        kept = [
+            tok for tok in blob.split() if tok.strip(".,;:").casefold() not in _STOP
+        ] or blob.split()
     if len(kept) > max_tokens:
-        kept = kept[-max_tokens:]
+        kept = kept[:max_tokens]
     return " ".join(kept).rstrip(".,;:")
+
+
+_TASK_WORDS = frozenset(
+    {
+        "write",
+        "draft",
+        "produce",
+        "prepare",
+        "create",
+        "organise",
+        "organize",
+        "organized",
+        "organised",
+        "around",
+        "section",
+        "sections",
+        "dedicated",
+        "including",
+        "covering",
+        "managing",
+        "using",
+        "approach",
+        "approaches",
+        "technique",
+        "techniques",
+        "method",
+        "methods",
+        "overview",
+        "summary",
+        "synthesis",
+        "analysis",
+        "study",
+        "studies",
+        "research",
+        "recent",
+        "current",
+        "key",
+        "main",
+        "effective",
+        "emphasis",
+        "element",
+        "elements",
+        "facet",
+        "facets",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+    }
+)
 
 
 def prompt_fit_tokens(text: str) -> set[str]:
@@ -86,9 +164,16 @@ def prompt_fit_tokens(text: str) -> set[str]:
     }
 
 
+def prompt_subject_tokens(text: str) -> set[str]:
+    """Substantive domain/topic tokens from a prompt, excluding generic task verbs."""
+    base = prompt_fit_tokens(text)
+    subj = {tok for tok in base if tok not in _TASK_WORDS}
+    return subj or base
+
+
 def headings_are_review_skeleton(headings: str) -> bool:
     low = (headings or "").lower()
-    return "abstract" in low and "method" in low and "policy implication" in low
+    return "abstract" in low and "method" in low
 
 
 def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:

@@ -121,6 +121,7 @@ ENTRIES = [
     ),
     ("rag_ingest", rag_cmd, "run_rag_ingest", "rag_cmd"),
     ("rag_status", rag_cmd, "run_rag_status", "rag_cmd"),
+    ("rag_compact", rag_cmd, "run_rag_compact", "rag_cmd"),
     ("rag_search", rag_cmd, "run_rag_search", "rag_cmd"),
     ("rag_questions", rag_cmd, "run_rag_questions", "rag_cmd"),
     ("rag_answered", rag_cmd, "run_rag_answered", "rag_cmd"),

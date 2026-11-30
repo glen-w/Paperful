@@ -292,7 +292,18 @@ class _FactoryGroup(TyperGroup):
     ):
         args = list(args or [])
         names = set(self.list_commands(ctx))
-        if args and args[0] in names:
+        if (
+            args
+            and args[0] in names
+            and not (
+                args[0] in {"list", "status"}
+                and any(
+                    a in {"-C", "--collection", "--prompt"}
+                    or a.startswith(("--collection=", "--prompt="))
+                    for a in args[1:]
+                )
+            )
+        ):
             return super().resolve_command(ctx, args)
         return super().resolve_command(ctx, ["run", *args])
 

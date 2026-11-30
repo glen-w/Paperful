@@ -122,11 +122,7 @@ class MirrorCatalogue:
                 log.warning("skipping unreadable mirror folder %s: %s", folder, exc)
                 continue
             found.extend(
-                sorted(
-                    d
-                    for d in children
-                    if d.is_dir() and is_item_dirname(d.name)
-                )
+                sorted(d for d in children if d.is_dir() and is_item_dirname(d.name))
             )
         return found
 
@@ -579,6 +575,7 @@ def open_library(
     *,
     live: Any | None = None,
     offline: bool = False,
+    read_only: bool = False,
     status: Callable[[str], None] | None = None,
 ) -> LibraryBackend:
     """The library for a command: the mirror, refreshed when the manager answers.
@@ -613,12 +610,18 @@ def open_library(
     if cfg.mirror_refresh == "auto":
         if catalogue.state() is None:
             say("First refresh of the mirror: reading the whole library once.")
+        import httpx
+
         try:
             run_sync(cfg, live, backfill=False, status=status)
-        except LibraryError as exc:
+        except (LibraryError, OSError, httpx.HTTPError) as exc:
             if not catalogue.usable():
-                raise
+                if isinstance(exc, LibraryError):
+                    raise
+                raise LibraryError(str(exc)) from exc
             say(f"Could not refresh ({exc}). Working from {catalogue.age_line()}.")
+            if read_only:
+                live = None
     elif not catalogue.usable():
         raise LibraryError("The mirror is empty. Run paperful sync.")
-    return MirrorFirstBackend(cfg, catalogue, live)  # type: ignore[return-value]
+    return MirrorFirstBackend(cfg, catalogue, None if read_only else live)  # type: ignore[return-value]

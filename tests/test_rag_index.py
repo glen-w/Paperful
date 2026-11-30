@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import math
+from datetime import timedelta
 
 import pytest
 
@@ -168,6 +169,18 @@ def test_replace_item_is_idempotent_and_can_shrink(index):
     index.delete_items(set())
     assert index.count() == 0
     index.finish()
+
+
+def test_finish_asks_lancedb_to_drop_unverified_files(index):
+    seen: dict = {}
+
+    def capture(**kwargs):
+        seen.update(kwargs)
+
+    index._table.optimize = capture
+    index.finish()
+    assert seen["delete_unverified"] is True
+    assert seen["cleanup_older_than"] == timedelta(0)
 
 
 def test_finish_keeps_new_rows_searchable_by_text(index):

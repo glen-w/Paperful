@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import random
 import re
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +13,7 @@ from typing import Any
 
 from urllib.parse import unquote, urlparse
 
+import httpx
 from pyzotero import zotero
 
 from .resolve import extract_arxiv_id, extract_doi, extract_pmid, normalize_doi
@@ -246,27 +249,48 @@ class ZoteroLocal:
 
         Pages by ``start``. A write that lands between pages changes the
         version header; the read starts again so the rows are one state.
+        Retries transient 5xx/transport contention with short backoff.
         """
-        for _attempt in range(3):
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            if attempt > 0:
+                delay = min(
+                    2.0,
+                    (0.35 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.15),  # noqa: S311
+                )
+                time.sleep(delay)
             rows: list[dict[str, Any]] = []
             version: int | None = None
             moved = False
             start = 0
-            while True:
-                resp = self.get(path, limit=page, start=start, **params)
-                seen = _header_int(resp, "Last-Modified-Version")
-                if version is None:
-                    version = seen
-                elif seen is not None and seen != version:
-                    moved = True
-                    break
-                batch = resp.json()
-                rows.extend(row for row in batch if isinstance(row, dict))
-                if len(batch) < page:
-                    break
-                start += page
+            try:
+                while True:
+                    resp = self.get(path, limit=page, start=start, **params)
+                    seen = _header_int(resp, "Last-Modified-Version")
+                    if version is None:
+                        version = seen
+                    elif seen is not None and seen != version:
+                        moved = True
+                        break
+                    batch = resp.json()
+                    rows.extend(row for row in batch if isinstance(row, dict))
+                    if len(batch) < page:
+                        break
+                    start += page
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {500, 502, 503, 504} and attempt < 3:
+                    last_exc = exc
+                    continue
+                raise
+            except httpx.TransportError as exc:
+                if attempt < 3:
+                    last_exc = exc
+                    continue
+                raise
             if not moved:
                 return rows, version
+        if last_exc is not None:
+            raise last_exc
         raise ConnectionError("the library kept changing while it was being read")
 
     def file_path(self, key: str) -> Path | None:

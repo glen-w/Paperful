@@ -62,6 +62,7 @@ uv run paperful ocr --item ITEMKEY --apply --attach   # also upload beside the s
 # reads the mirror only; never calls the reference manager
 uv run paperful rag ingest -C ocean/BBNJ --dry-run   # what would be indexed
 uv run paperful rag ingest --library                 # index PDFs + abstracts; OCR for scans only
+uv run paperful rag compact                          # drop leftover LanceDB files
 uv run paperful rag status                           # index vs mirror
 uv run paperful rag search "impact assessment thresholds" -C ocean/BBNJ   # passages, no chat model
 uv run paperful stuff --file ./draft.docx -C ocean/BBNJ --k 3
@@ -234,6 +235,7 @@ uv run paperful pack show
 | `ocr` | Text layer for scanned PDFs (`ocrmypdf`). Dry-run unless `--apply`. `--max-minutes` stops a long pass early. Rewrites the PDF under `out/` (exports a manager-only file there first). `--attach` uploads that file as a new attachment and does not trash the scan. Languages: `[ocr].languages` (default `eng`). Failed or missing items land in `state/ocr-ignore.jsonl` after `--apply` unless `--no-auto-ignore-failures`. `--force-retry` includes ignored keys. Not in the default `all` chain; add it with `--steps`. |
 | `ocr-ignore` | Skip list for `paperful ocr` in any scope (`list`, `add`, `remove`, `import-failures`). Ledger: `state/ocr-ignore.jsonl`. |
 | `rag ingest` | Build the library index from the mirror (`out/`): PDF text, or the abstract when there is no readable PDF. Scans get OCR first (`[rag].ocr = "auto"` rewrites them under `out/`, without `--apply`); PDFs with a text layer do not. `--item` / `-C` (a folder path under `out/`) / `--library`, `--year-from` / `--year-to`, `--type`, `--limit`, `--dry-run`, `--no-ocr`, `--retry-failed`, `--force`. Incremental and resumable. Never calls the reference manager. Needs `[rag].enabled` and `paperful[rag]`. See [rag.md](rag.md). |
+| `rag compact` | Vacuum leftover LanceDB data and full-text index files. Does not re-embed. Needs `[rag].enabled` and an existing index. If disk stays huge, delete that fingerprint folder under `state_dir/rag/` (keep `text/`) and ingest again. See [rag.md](rag.md). |
 | `rag status` | What the index holds and how far it is behind the mirror (items indexed, scans waiting for OCR, failures, PDFs held only by the reference manager). `--json`. Works with `[rag].enabled = false`. |
 | `rag search` | Indexed passages closest to a query, with paper and pages. No chat model. `-k`, `--item` / `-C`, `--year-from` / `--year-to`, `--type`, `--json`. |
 | `rag questions` | Extract research questions from indexed papers (rules; optional `--llm` / `[rag].extract_questions_llm`). `--item` / `-C` / `--library`, year/type/`--limit`, `--dry-run`. Writes `state/rag/questions/<key>.json`. Also on Advanced Index. See [rag.md](rag.md). |

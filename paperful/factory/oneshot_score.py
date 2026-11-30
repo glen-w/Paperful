@@ -1,4 +1,4 @@
-"""Deterministic prompt-fit rubric for factory one-shot drafts."""
+"""Domain-agnostic prompt-fit rubric for factory one-shot drafts."""
 
 from __future__ import annotations
 
@@ -6,39 +6,25 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .genre import headings_are_review_skeleton, prompt_genre, prompt_fit_tokens
-
-INTERVENTIONS = (
-    "lithium",
-    "lamotrigine",
-    "quetiapine",
-    "olanzapine",
-    "lurasidone",
-    "valproate",
-    "carbamazepine",
-    "ipsrt",
-    "fft",
-    "cbt",
-    "psychoeducation",
-    "ips ",
-    "sleep",
-    "light therapy",
-    "family-focused",
-    "interpersonal",
-    "cognitive behavioral",
-    "psychoeducat",
+from .genre import (
+    headings_are_review_skeleton,
+    prompt_fit_tokens,
+    prompt_genre,
+    prompt_subject_tokens,
 )
+from .write import MARKER_RE
 
 _GENERIC = (
     "scoping review involved querying",
     "pubmed/medline",
     "yielded a total of",
-    "cult med psychiatry",
     "initial search identified",
     "network meta-analysis began with an initial search",
+    "databases were searched from inception",
 )
 
 _HEADING = re.compile(r"^##\s+(.+)$", re.M)
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]{3,}")
 
 
 def score_draft(
@@ -48,7 +34,7 @@ def score_draft(
     title: str = "",
     passage_hay: str = "",
 ) -> dict[str, Any]:
-    """Return a rubric dict. ``ok`` is the gate used by the bench script."""
+    """Return a domain-agnostic rubric dict. ``ok`` is the gate used by bench scripts."""
     body = text or ""
     genre = prompt_genre(prompt)
     headings = [h.strip() for h in _HEADING.findall(body)]
@@ -60,39 +46,50 @@ def score_draft(
         "literature review (scaffolded)" in title_l
     )
     nouns = prompt_fit_tokens(prompt)
+    subject_tokens = prompt_subject_tokens(prompt)
     have = prompt_fit_tokens(body)
     noun_hits = sorted(nouns & have)
-    interventions = [term for term in INTERVENTIONS if term in low]
+    subject_hits = sorted(subject_tokens & have)
     generic = [g for g in _GENERIC if g in low]
-    bipolar = "bipolar" in low
-    technique = bool(
-        re.search(r"technique|approach|psychotherap|pharmac|psychoeducat", low)
-    )
-    passage_low = (passage_hay or "").casefold()
-    grounded_interventions = [
-        term for term in interventions if not passage_hay or term in passage_low
-    ]
+    cite_count = len(MARKER_RE.findall(body))
+
+    body_words = {
+        w.casefold()
+        for w in _WORD_RE.findall(MARKER_RE.sub("", body))
+        if w.casefold() not in nouns
+    }
+    if passage_hay:
+        hay_words = {w.casefold() for w in _WORD_RE.findall(passage_hay)}
+        grounded_terms = sorted(body_words & hay_words)[:25]
+    else:
+        grounded_terms = sorted(body_words)[:25]
 
     problems: list[str] = []
     if genre == "briefing" and skeleton:
         problems.append("journal_skeleton_on_briefing")
-    if genre == "briefing" and not technique:
-        problems.append("no_technique_language")
-    if "bipolar" in nouns and not bipolar:
-        problems.append("missing_bipolar")
+    if subject_tokens and not subject_hits:
+        problems.append("missing_prompt_topic")
+    if cite_count == 0 and len(body_words) < 6:
+        problems.append("ungrounded_or_empty")
     if generic:
         problems.append("generic_search_trivia")
 
+    topic_recall = (
+        len(subject_hits) / max(1, min(len(subject_tokens), 6))
+        if subject_tokens
+        else 1.0
+    )
     score = 0.0
-    score += 0.25 if bipolar else 0.0
-    score += 0.25 if technique else 0.0
-    score += min(0.25, 0.05 * len(grounded_interventions))
-    score += min(0.15, 0.03 * len(noun_hits))
-    if genre == "briefing" and not skeleton:
-        score += 0.2
+    score += 0.35 * min(1.0, topic_recall)
+    score += 0.25 if cite_count >= 1 else 0.0
+    score += min(0.20, 0.02 * len(grounded_terms))
+    if genre == "briefing" and not skeleton and headings:
+        score += 0.20
+    elif genre != "briefing" and headings:
+        score += 0.20
     score -= 0.15 * len(generic)
     if "journal_skeleton_on_briefing" in problems:
-        score -= 0.4
+        score -= 0.40
     score = round(max(0.0, min(1.0, score)), 3)
 
     return {
@@ -103,7 +100,9 @@ def score_draft(
         "title": title or _h1(body),
         "headings": headings,
         "noun_hits": noun_hits,
-        "interventions": interventions,
+        "subject_hits": subject_hits,
+        "grounded_terms": grounded_terms,
+        "cite_count": cite_count,
         "generic_hits": generic,
         "problems": problems,
     }

@@ -119,6 +119,13 @@ def test_too_short_title_and_api_errors_return_none():
     )
 
 
+def test_year_off_by_one_still_matches():
+    title = "Marine genetic resources beyond national jurisdiction"
+    client = mock_client(lambda r: _works(_work("10.1/near", title, 2018)))
+    m = crossref_lookup(client, title, year=2019, min_score=0.9)
+    assert m and m.doi == "10.1/near" and m.year == 2018
+
+
 def test_crossref_skips_items_without_titles_then_scores():
     title = "Marine genetic resources beyond national jurisdiction"
 

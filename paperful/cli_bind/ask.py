@@ -123,6 +123,16 @@ def rag_status(
     )
 
 
+@rag_app.command("compact")
+def rag_compact(
+    config: Path | None = ConfigOpt,
+) -> None:
+    """Vacuum leftover LanceDB files. Does not re-embed. Needs an existing index."""
+    from paperful.rag_cmd import run_rag_compact
+
+    run_rag_compact(console, config=config)
+
+
 @rag_app.command("search")
 def rag_search(
     query: str = typer.Argument(..., help="What to look for."),

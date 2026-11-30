@@ -65,11 +65,16 @@ FINISH_LIGHT_SKIP: frozenset[str] = frozenset(
 )
 # Optional extras: record in notes; do not abort critique_revise.
 OPTIONAL_REVIEW_SKIPS: frozenset[str] = frozenset(
-    {"vale_unavailable", "ai_model_unavailable", "forensics_unavailable"}
+    {
+        "vale_unavailable",
+        "ai_model_unavailable",
+        "ai_model_timeout",
+        "forensics_unavailable",
+    }
 )
 
 HYGIENE_STAGES: frozenset[str] = frozenset(
-    {"write", "review", "rewrite", "polish", "finish"}
+    {"write", "compose", "review", "rewrite", "polish", "assess", "finish"}
 )
 
 StepFn = Callable[[Config, Path, dict[str, Any]], dict[str, Any]]
@@ -95,7 +100,9 @@ def pipeline_phase(step: str) -> str:
 
 def finish_step_order(cfg: Config) -> list[str]:
     order = list(FINISH_STEP_ORDER)
-    profile = str(getattr(cfg, "factory_finish_profile", "full") or "full").strip().lower()
+    profile = (
+        str(getattr(cfg, "factory_finish_profile", "full") or "full").strip().lower()
+    )
     if profile in {"light", "lite", "fast"}:
         order = [name for name in order if name not in FINISH_LIGHT_SKIP]
     return order
@@ -133,12 +140,58 @@ Question: {question}
 """
 
 
+def detect_temporal_conflicts(text: str) -> list[str]:
+    """Detect contradictory prospective-vs-completed status or milestone dates across passages."""
+    blob = text or ""
+    notes: list[str] = []
+    status_pairs = (
+        (
+            "entry into force",
+            re.compile(
+                r"(?i)\b(?:not\s+yet\s+(?:legally\s+binding|entered\s+into\s+force|in\s+force)|"
+                r"awaiting\s+entry\s+into\s+force)\b"
+            ),
+            re.compile(r"(?i)\bentered\s+into\s+force\s+(?:on|in)\b"),
+        ),
+        (
+            "approval or enactment",
+            re.compile(
+                r"(?i)\b(?:not\s+yet\s+(?:approved|enacted|ratified|published|completed)|"
+                r"awaiting\s+(?:approval|enactment|ratification|publication))\b"
+            ),
+            re.compile(
+                r"(?i)\b(?:was|were|has\s+been)\s+(?:approved|enacted|ratified|published|completed)\s+(?:on|in)\b"
+            ),
+        ),
+    )
+    for label, pending_rx, completed_rx in status_pairs:
+        if pending_rx.search(blob) and completed_rx.search(blob):
+            notes.append(
+                f"temporal-conflict: draft states both pending and completed {label}"
+            )
+
+    milestone_dates_re = re.compile(
+        r"(?i)\b(adopted|enacted|approved|published|launched|established|signed|ratified)\s+on\s+"
+        r"(\d{1,2}\s+[A-Z][a-z]+\s+\d{4})\b"
+    )
+    by_verb: dict[str, set[str]] = {}
+    for match in milestone_dates_re.finditer(blob):
+        verb = match.group(1).lower()
+        by_verb.setdefault(verb, set()).add(match.group(0).strip())
+    for verb, dates in sorted(by_verb.items()):
+        if len(dates) >= 2:
+            notes.append(f"temporal-conflict: conflicting {verb} dates {sorted(dates)}")
+    return notes
+
+
 def mixed_date_notes(text: str) -> list[str]:
-    """Flag the same legal event named with two distinct years."""
+    """Flag milestone verbs or status transitions paired with conflicting years."""
     years_re = re.compile(r"\b(?:19|20)\d{2}\b")
     events = (
         ("adoption", re.compile(r"(?i)\badopt(?:ed|ion|s)?\b")),
         ("entry into force", re.compile(r"(?i)\bentr(?:y|ed) into force\b")),
+        ("enactment", re.compile(r"(?i)\benact(?:ed|ment)\b")),
+        ("approval", re.compile(r"(?i)\bapprov(?:ed|al)\b")),
     )
     notes: list[str] = []
     blob = text or ""
@@ -149,15 +202,114 @@ def mixed_date_notes(text: str) -> list[str]:
             years.update(years_re.findall(window))
         if len(years) >= 2:
             notes.append(f"mixed-claim: {label} years {sorted(years)}")
+    notes.extend(detect_temporal_conflicts(blob))
     return notes
 
 
 _H2 = re.compile(r"^(#{2,3}) (.+)$", re.M)
+_SENT_END_PUNCT = re.compile(r'([.?!])(["\')\]]*)\s*$')
+
+
+def _normalize_body_h1(body: str) -> str:
+    """Demote accidental `# Section` lines after the document `# Title` to `## `."""
+    seen_title = False
+    out: list[str] = []
+    for line in (body or "").splitlines():
+        if line.startswith("# ") and not line.startswith("## "):
+            if not seen_title:
+                seen_title = True
+                out.append(line)
+                continue
+            out.append("#" + line)
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _normalize_doc_headings(text: str) -> str:
+    """Preserve `# Title` once; demote stray `# Section` body headings to `## `."""
+    if not text:
+        return text
+    src = text
+    refs_at = re.search(r"\n## References\b", src)
+    tail = src[refs_at.start() :] if refs_at else ""
+    body = src[: refs_at.start()] if refs_at else src
+    fixed = _normalize_body_h1(body)
+    rebuilt = fixed + tail
+    if text.endswith("\n") and not rebuilt.endswith("\n"):
+        rebuilt += "\n"
+    return rebuilt
+
+
+def attach_split_clause_markers(text: str) -> str:
+    """Attach a paragraph's trailing citation marker to uncited lead clauses split by compose."""
+    from .contract import CORPUS_METHODS_CLOSE, CORPUS_METHODS_OPEN
+    from .write import SENTENCE_MARKER_RE
+
+    in_corpus = False
+    rebuilt_lines: list[str] = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if CORPUS_METHODS_OPEN in stripped:
+            in_corpus = True
+        if CORPUS_METHODS_CLOSE in stripped:
+            in_corpus = False
+            rebuilt_lines.append(line)
+            continue
+        if (
+            in_corpus
+            or not stripped
+            or stripped.startswith("#")
+            or stripped.startswith("<!--")
+            or stripped.startswith("- ")
+        ):
+            rebuilt_lines.append(line)
+            continue
+        if stripped.startswith("## References") or stripped.startswith("## Not read"):
+            rebuilt_lines.append(line)
+            continue
+        sents = split_draft_sentences(stripped)
+        if len(sents) <= 1:
+            rebuilt_lines.append(line)
+            continue
+        fixed_sents = list(sents)
+        changed = False
+        for idx, sent in enumerate(fixed_sents):
+            if SENTENCE_MARKER_RE.search(sent.strip()):
+                continue
+            donor_marker = ""
+            for later in fixed_sents[idx + 1 :]:
+                m = SENTENCE_MARKER_RE.search(later.strip())
+                if m:
+                    found = list(MARKER_RE.finditer(later))
+                    if found:
+                        donor_marker = found[-1].group(0).strip()
+                    break
+            if not donor_marker:
+                continue
+            s_clean = sent.strip()
+            punct = _SENT_END_PUNCT.search(s_clean)
+            if punct:
+                s_clean = (
+                    s_clean[: punct.start()]
+                    + f" {donor_marker}"
+                    + punct.group(1)
+                    + punct.group(2)
+                )
+            else:
+                s_clean = f"{s_clean} {donor_marker}."
+            fixed_sents[idx] = s_clean
+            changed = True
+        rebuilt_lines.append(" ".join(fixed_sents) if changed else line)
+    out = "\n".join(rebuilt_lines)
+    if (text or "").endswith("\n") and not out.endswith("\n"):
+        out += "\n"
+    return out
 
 
 def _draft_blocks(text: str) -> tuple[str, list[tuple[str, str, str]], str]:
     """Preamble, (heading_line, heading, body) sections, references tail."""
-    src = text or ""
+    src = _normalize_doc_headings(text or "")
     refs_at = re.search(r"\n## References\b", src)
     tail = src[refs_at.start() + 1 :] if refs_at else ""
     body = src[: refs_at.start()] if refs_at else src
@@ -168,7 +320,11 @@ def _draft_blocks(text: str) -> tuple[str, list[tuple[str, str, str]], str]:
     sections: list[tuple[str, str, str]] = []
     for i, match in enumerate(matches):
         start = match.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+        end = (
+            matches[i + 1].start()
+            if i + 1 < len(body) and i + 1 < len(matches)
+            else len(body)
+        )
         heading_line = match.group(0)
         heading = match.group(2).strip()
         sections.append((heading_line, heading, body[start:end]))
@@ -216,7 +372,11 @@ def compress_manuscript(text: str) -> tuple[str, dict[str, int]]:
             dropped_paras += 1
             if kept_paras:
                 kept_paras.pop()
-        block = heading_line + "\n\n" + "\n\n".join(paras) + "\n" if paras else heading_line + "\n"
+        block = (
+            heading_line + "\n\n" + "\n\n".join(paras) + "\n"
+            if paras
+            else heading_line + "\n"
+        )
         out_sections.append(block)
     rebuilt = preamble.rstrip() + "\n\n" + "\n".join(out_sections)
     if tail:
@@ -235,9 +395,14 @@ def compose_manuscript(
 ) -> str | None:
     """Marker-frozen compose rewrite. None means skip/revert."""
     from ..llm.client import ChatRequest, chat, ctx_tokens_for
-    from ..rewrite_grounding import freeze_preserved, freeze_tokens, thaw
+    from ..rewrite_grounding import (
+        freeze_preserved_dedupe,
+        freeze_tokens_canonical,
+        thaw,
+    )
+    from .contract import body_sentence_problems
 
-    frozen, mapping = freeze_tokens(text)
+    frozen, mapping = freeze_tokens_canonical(text)
     prompt = str(ctx.get("prompt") or "")
     selection = ctx.get("selection") or {}
     option = ctx.get("option") or {}
@@ -249,6 +414,13 @@ def compose_manuscript(
             prompt=prompt,
             question=question,
         )
+        t_conflicts = detect_temporal_conflicts(text)
+        if t_conflicts:
+            lead += (
+                "Reconcile temporal shifts: frame older pre-adoption or "
+                "pre-entry-into-force claims in past tense ('Prior to entry into "
+                "force, ...') rather than contradicting newer status claims.\n\n"
+            )
     else:
         lead = COMPOSE_PROMPT.format(prompt=prompt, question=question)
     try:
@@ -280,40 +452,101 @@ def compose_manuscript(
     except Exception as exc:
         ctx["compose_skip"] = f"compose_unavailable:{exc}"
         return None
-    if not freeze_preserved(selected_frozen=frozen, reply=raw or "", mapping=mapping):
+    if not freeze_preserved_dedupe(
+        selected_frozen=frozen, reply=raw or "", mapping=mapping
+    ):
         ctx["compose_skip"] = "compose_reverted"
         return None
-    thawed = thaw(raw or "", mapping)
-    if _markers(text) != _markers(thawed):
+    thawed = attach_split_clause_markers(thaw(raw or "", mapping))
+    if marker_keys(text) != marker_keys(thawed) or not (
+        _markers(thawed) <= _markers(text)
+    ):
         ctx["compose_skip"] = "compose_reverted"
         return None
     allowed = set(ctx.get("allowed_keys") or [])
     if allowed and not marker_keys(thawed) <= allowed:
         ctx["compose_skip"] = "compose_reverted"
         return None
+    unread = set(ctx.get("unread") or [])
+    pub_keys = set(ctx.get("public_keys") or [])
+    if not body_sentence_problems(text, allowed=allowed or None):
+        if body_sentence_problems(
+            thawed,
+            allowed=allowed or None,
+            unread=unread,
+            public_keys=pub_keys,
+        ):
+            ctx["compose_skip"] = "compose_reverted"
+            return None
+    if not acronym_expansions_consistent(text, thawed):
+        ctx["compose_skip"] = "compose_acronym_mismatch"
+        return None
     return thawed
+
+
+def _strip_invented_headings(body: str, *, allowed_subheadings: set[str]) -> str:
+    """Drop LLM-invented `#`/`##`/`###` lines inside a section body."""
+    cleaned: list[str] = []
+    for line in (body or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            if stripped in allowed_subheadings:
+                cleaned.append(line)
+            continue
+        cleaned.append(line)
+    return "\n".join(cleaned).strip()
 
 
 def compose_by_section(
     cfg: Config, text: str, ctx: dict[str, Any]
 ) -> tuple[str, dict[str, int]]:
-    from .write import section_word_cap
+    from .contract import CORPUS_METHODS_OPEN
+    from .write import _body_paragraphs, _word_count, section_word_cap
 
     preamble, sections, tail = _draft_blocks(text)
     rewritten = 0
     reverted = 0
     chunks: list[str] = [preamble.rstrip()]
     for heading_line, heading, body in sections:
-        piece = heading_line + body
+        piece = (
+            (heading_line + "\n\n" + body.strip()).rstrip()
+            if body.strip()
+            else heading_line
+        )
+        if CORPUS_METHODS_OPEN in body or not body.strip():
+            chunks.append(piece)
+            continue
+        allowed_subs = {
+            m.group(0).strip() for m in re.finditer(r"^#{3}\s+.+$", body, re.M)
+        }
         cap = section_word_cap(heading)
-        trial = compose_manuscript(cfg, piece, ctx, heading=heading, word_cap=cap)
+        body_only = body.strip()
+        trial = compose_manuscript(cfg, body_only, ctx, heading=heading, word_cap=cap)
         if trial is None:
             reverted += 1
-            chunks.append(piece.rstrip())
-        else:
-            rewritten += 1
-            chunks.append(trial.rstrip())
-    rebuilt = "\n\n".join(part for part in chunks if part is not None)
+            chunks.append(piece)
+            continue
+        cleaned = _strip_invented_headings(trial, allowed_subheadings=allowed_subs)
+        if not cleaned:
+            reverted += 1
+            chunks.append(piece)
+            continue
+        if _word_count(cleaned) > int(cap * 1.10) and _word_count(
+            cleaned
+        ) > _word_count(body_only):
+            paras = _body_paragraphs(cleaned)
+            while len(paras) > 1 and _word_count("\n\n".join(paras)) > int(cap * 1.05):
+                paras.pop()
+            trimmed = "\n\n".join(paras).strip()
+            if marker_keys(trimmed) == marker_keys(body_only):
+                cleaned = trimmed
+            else:
+                reverted += 1
+                chunks.append(piece)
+                continue
+        rewritten += 1
+        chunks.append((heading_line + "\n\n" + cleaned).rstrip())
+    rebuilt = "\n\n".join(part for part in chunks if part is not None and part != "")
     if tail:
         rebuilt = rebuilt.rstrip() + "\n\n" + tail.lstrip()
     return rebuilt.strip() + "\n", {"rewritten": rewritten, "reverted": reverted}
@@ -327,15 +560,78 @@ def finish_llm_timeout(cfg: Config) -> float:
     return max(base, 600.0)
 
 
+CORE_HONESTY_STEPS = frozenset({"claim_check", "cite_support", "screen"})
+
+
 @dataclass
 class FinishResult:
     draft_path: Path
     notes: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    step_timings: list[dict[str, Any]] = field(default_factory=list)
+    degraded: list[str] = field(default_factory=list)
 
 
-def _vale_manuscript(text: str) -> str:
-    """Banner and unread-key dump are not journal copy."""
+_NUMERIC_STYLE_FALLBACK_SLUGS = frozenset(
+    {
+        "ieee",
+        "nature",
+        "science",
+        "vancouver",
+        "elsevier-vancouver",
+        "elsevier-with-titles",
+        "ama",
+        "nlm",
+        "bmj",
+        "lancet",
+        "jama",
+        "marine-policy",
+        "marinepolicy",
+        "numbered-mini",
+    }
+)
+_CSL_NUMERIC_RE = re.compile(r'citation-format\s*=\s*["\']([a-z0-9_-]+)["\']', re.I)
+_OPAQUE_KEY_NOISE_RE = re.compile(
+    r"(?i)\b(?:opaque\s+(?:internal\s+)?identifier|internal\s+identifier\s+or\s+hash|"
+    r"hash\s+rather\s+than\s+a\s+standard\s+author[- ]year|"
+    r"citation\s+key\s+['\"`]?[A-Z0-9]{8}['\"`]?)\b"
+)
+
+
+def _is_numbered_style(style_slug: str, *, cfg: Config | None = None) -> bool:
+    raw = (style_slug or "").strip()
+    if not raw:
+        return False
+    candidates: list[Path] = [Path(raw)]
+    slug = raw.lower().replace("_", "-")
+    if cfg is not None:
+        candidates.append(Path(cfg.state_dir) / "csl" / f"{slug}.csl")
+        candidates.append(Path(cfg.state_dir) / "csl" / f"{raw}.csl")
+    for csl_path in candidates:
+        if csl_path.is_file():
+            try:
+                head = csl_path.read_text(encoding="utf-8", errors="ignore")[:4000]
+            except OSError:
+                head = ""
+            match = _CSL_NUMERIC_RE.search(head)
+            if match:
+                return match.group(1).lower() == "numeric"
+    return (
+        slug in _NUMERIC_STYLE_FALLBACK_SLUGS
+        or "numeric" in slug
+        or "numbered" in slug
+        or "vancouver" in slug
+    )
+
+
+def _vale_manuscript(
+    text: str,
+    *,
+    style: str = "",
+    records: dict[str, Any] | None = None,
+    cfg: Config | None = None,
+) -> str:
+    """Strip banners/comments and render cite stand-ins so Vale checks prose, not [@KEY]."""
     out = (text or "").replace(f"<!-- {BANNER} -->", "")
     while "<!--" in out and "-->" in out:
         start = out.find("<!--")
@@ -343,9 +639,86 @@ def _vale_manuscript(text: str) -> str:
         if end < 0:
             break
         out = out[:start] + out[end + 3 :]
-    if "\n## Not read" in out:
-        out = out.split("\n## Not read", 1)[0]
+    for tail_marker in ("\n## Not read", "\n## References"):
+        if tail_marker in out:
+            out = out.split(tail_marker, 1)[0]
+    numbered = _is_numbered_style(style, cfg=cfg)
+    rec_map = records or {}
+    key_numbers: dict[str, int] = {}
+
+    def _mask(match: re.Match[str]) -> str:
+        key = match.group("key").strip()
+        loc = (match.group("loc") or "").strip()
+        if numbered:
+            idx = key_numbers.setdefault(key, len(key_numbers) + 1)
+            return f"[{idx}]"
+        rec = rec_map.get(key) if isinstance(rec_map, dict) else None
+        if isinstance(rec, dict):
+            surname = str(rec.get("first_author") or "").split(",")[0].strip()
+            year = str(rec.get("year") or "").strip()
+            if surname and year:
+                loc_str = (
+                    f", p. {loc}" if loc and loc not in {"abstract", "body"} else ""
+                )
+                return f"({surname}, {year}{loc_str})"
+        idx = key_numbers.setdefault(key, len(key_numbers) + 1)
+        return f"[{idx}]"
+
+    out = MARKER_RE.sub(_mask, out)
     return out.strip() + "\n"
+
+
+_SUBMISSION_ONLY_VALE_SUFFIXES = (
+    "_numberedsections",
+    "_requiredcompetinginterests",
+    "_requireddataavailability",
+    "_requiredkeywords",
+)
+_VALE_ACRONYM_TOKEN_RE = re.compile(r"'([A-Z]{2,8})'")
+
+
+def _drop_pre_citeproc_noise(
+    findings: list[Any],
+    allowed_keys: set[str] | None = None,
+    *,
+    draft_text: str = "",
+) -> list[Any]:
+    """Drop false findings complaining about raw [@KEY] tokens or submission frontmatter on working drafts."""
+    out: list[Any] = []
+    keys = set(allowed_keys or ())
+    defined_acronyms: set[str] = set()
+    if draft_text:
+        defined_acronyms.update(
+            m.group(2) for m in _ACRONYM_EXPANSION_RE.finditer(draft_text)
+        )
+        defined_acronyms.update(re.findall(r"\(([A-Z]{2,8})s?\)", draft_text))
+    seen_acronyms: set[str] = set()
+    for row in findings or []:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        code = str(row.get("code") or "").strip().lower()
+        detail = str(row.get("detail") or "")
+        if code.startswith("vale_") and "citation" in code:
+            continue
+        if code.startswith("vale_") and code.endswith(_SUBMISSION_ONLY_VALE_SUFFIXES):
+            continue
+        if code.startswith("vale_") and code.endswith("_acronyms"):
+            m_acr = _VALE_ACRONYM_TOKEN_RE.search(detail)
+            acr = m_acr.group(1) if m_acr else ""
+            if acr and (acr in defined_acronyms or acr in seen_acronyms):
+                continue
+            if acr:
+                seen_acronyms.add(acr)
+        if _OPAQUE_KEY_NOISE_RE.search(detail):
+            continue
+        if keys and code in {"existing_or_new_code", "clarity", "citation_format"}:
+            if any(k in detail for k in keys) and (
+                "identifier" in detail.lower() or "citation key" in detail.lower()
+            ):
+                continue
+        out.append(row)
+    return out
 
 
 def _copy_draft(src: Path, dest: Path) -> Path:
@@ -365,20 +738,310 @@ def marker_seq(text: str) -> tuple[str, ...]:
 
 def cited_sentence_count(text: str) -> int:
     """How many sentences still carry a citation marker."""
-    return sum(1 for sent in split_draft_sentences(text or "") if MARKER_RE.search(sent))
+    return sum(
+        1 for sent in split_draft_sentences(text or "") if MARKER_RE.search(sent)
+    )
 
 
 def marker_keys(text: str) -> set[str]:
     return {m.group("key") for m in MARKER_RE.finditer(text or "") if m.group("key")}
 
 
+_ACRONYM_EXPANSION_RE = re.compile(
+    r"\b((?:[A-Z][A-Za-z0-9-]+(?:\s+(?:of|in|the|and|for|on|to|by|with|at|from|under|within|a|an))?\s+){1,7}[A-Z][A-Za-z0-9-]+)\s*\(([A-Z]{3,6})s?\)"
+)
+_MINOR_EXPANSION_WORDS = frozenset(
+    {"of", "in", "the", "and", "for", "on", "to", "by", "with", "at", "from", "a", "an"}
+)
+_REF_KEY_TAG_RE = re.compile(r"\[(?P<key>[A-Z0-9]{8})\]\s*(?:<!--.*?-->\s*)*$")
+_ORPHAN_YEAR_VERB_RE = re.compile(
+    r"(?P<prefix>^|[.!?]\s+)\((?P<year>19\d{2}|20\d{2})\)\s+(?P<verb>[a-z]{3,})\b"
+)
+_PLURAL_REPORTING_VERBS = frozenset(
+    {
+        "analyze",
+        "analyse",
+        "argue",
+        "assess",
+        "caution",
+        "conclude",
+        "contend",
+        "critique",
+        "demonstrate",
+        "describe",
+        "discuss",
+        "document",
+        "emphasize",
+        "emphasise",
+        "evaluate",
+        "examine",
+        "explore",
+        "find",
+        "highlight",
+        "identify",
+        "illustrate",
+        "indicate",
+        "investigate",
+        "note",
+        "observe",
+        "outline",
+        "point",
+        "propose",
+        "question",
+        "recommend",
+        "report",
+        "reveal",
+        "show",
+        "stress",
+        "suggest",
+        "trace",
+        "underscore",
+        "warn",
+    }
+)
+
+
+def _subseq_len(needle: str, haystack: str) -> int:
+    pos = 0
+    for ch in haystack:
+        if pos < len(needle) and ch == needle[pos]:
+            pos += 1
+    return pos
+
+
+def _expansion_matches_acronym(expansion: str, acronym: str) -> bool:
+    words = re.findall(r"[A-Za-z0-9]+", expansion or "")
+    acr = (acronym or "").strip().upper()
+    if not words or not acr:
+        return True
+    target_len = len(acr)
+    for idx, word in enumerate(words):
+        if word.lower() in _MINOR_EXPANSION_WORDS:
+            continue
+        if word[0].upper() != acr[0]:
+            continue
+        sub = words[idx:]
+        if len(sub) > target_len + 5:
+            continue
+        content_sub = [w for w in sub if w.lower() not in _MINOR_EXPANSION_WORDS]
+        initials = "".join(w[0].upper() for w in sub)
+        matched = _subseq_len(acr, initials)
+        if len(content_sub) >= target_len:
+            req = target_len if target_len <= 3 else target_len - 1
+            if matched >= req:
+                return True
+        else:
+            joined = "".join(sub).upper()
+            if (
+                _subseq_len(acr, joined) == target_len
+                and content_sub
+                and content_sub[-1][0].upper() in acr[1:]
+            ):
+                return True
+    return False
+
+
+def _extract_acronym_pairs(text: str) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    for match in _ACRONYM_EXPANSION_RE.finditer(text or ""):
+        exp = re.sub(r"\s+", " ", match.group(1).strip())
+        acr = match.group(2).strip().upper()
+        out.add((exp, acr))
+    return out
+
+
+def acronym_expansions_consistent(original: str, candidate: str) -> bool:
+    """Reject newly introduced ``Expansion (ACRs)`` pairs whose initials clash with ``ACR``."""
+    orig_pairs = _extract_acronym_pairs(original)
+    cand_pairs = _extract_acronym_pairs(candidate)
+    for exp, acr in cand_pairs - orig_pairs:
+        if not _expansion_matches_acronym(exp, acr):
+            return False
+    return True
+
+
+def sync_markdown_references(
+    text: str,
+    *,
+    cfg: Config | None = None,
+    records: dict[str, Any] | None = None,
+) -> str:
+    """Synchronize ``## References`` ``[KEY8CHR]`` bullets with body citations."""
+    from .cite_render import cited_keys
+
+    ref_match = re.search(r"^##\s+References\s*$", text or "", flags=re.M)
+    if ref_match is None:
+        return text
+    head = text[: ref_match.start()]
+    rest = text[ref_match.end() :]
+    cited_order = cited_keys(head)
+    if not cited_order:
+        return text
+
+    # Preserve optional `## Not read` tail or trailing HTML comments.
+    sub_match = re.search(r"^##\s+\S.*$", rest, flags=re.M)
+    refs_body = rest[: sub_match.start()] if sub_match else rest
+    after_refs = rest[sub_match.start() :] if sub_match else ""
+
+    keyed_lines: dict[str, str] = {}
+    plain_bullets: list[str] = []
+    trailing_comments: list[str] = []
+    for raw_line in refs_body.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("<!--"):
+            trailing_comments.append(raw_line)
+            continue
+        tag_m = _REF_KEY_TAG_RE.search(stripped)
+        if tag_m:
+            k = tag_m.group("key")
+            keyed_lines.setdefault(k, raw_line)
+        elif stripped.startswith("- "):
+            plain_bullets.append(raw_line)
+
+    if not keyed_lines and plain_bullets:
+        return text
+
+    rebuilt_bullets: list[str] = []
+    for k in cited_order:
+        if k in keyed_lines:
+            rebuilt_bullets.append(keyed_lines[k])
+        elif cfg is not None:
+            from .write import _reference_line
+
+            rebuilt_bullets.append(_reference_line(cfg, k, records))
+
+    if not rebuilt_bullets and not keyed_lines:
+        return text
+
+    out_parts = [head.rstrip(), "", "## References", ""]
+    out_parts.extend(rebuilt_bullets)
+    if after_refs.strip():
+        out_parts.append("")
+        out_parts.append(after_refs.strip())
+    if trailing_comments:
+        out_parts.extend(trailing_comments)
+    return "\n".join(out_parts).rstrip() + "\n"
+
+
+def _narrative_author_prefix(
+    key: str,
+    verb: str,
+    *,
+    cfg: Config | None = None,
+    records: dict[str, Any] | None = None,
+) -> str:
+    from .cite_render import _is_garbled_family, clean_author_label
+
+    rec: dict[str, Any] = {}
+    if records and isinstance(records.get(key), dict):
+        rec = dict(records[key])
+    elif cfg is not None:
+        try:
+            from ..mirror import load_record
+
+            rec = load_record(cfg.out_dir, key) or {}
+        except Exception:
+            rec = {}
+    primary = clean_author_label(rec, key=key)
+    plural_verb = verb.lower() in _PLURAL_REPORTING_VERBS and not verb.lower().endswith(
+        "s"
+    )
+    if not primary:
+        return "Published analyses" if plural_verb else "Published analysis"
+
+    valid_fams: list[str] = []
+    creators = rec.get("creators") or []
+    if isinstance(creators, list):
+        for cr in creators:
+            if not isinstance(cr, dict):
+                continue
+            fam = str(
+                cr.get("lastName") or cr.get("family") or cr.get("name") or ""
+            ).strip()
+            giv = str(cr.get("firstName") or cr.get("given") or "").strip()
+            if fam and not _is_garbled_family(fam, key, given=giv):
+                valid_fams.append(fam)
+    if len(valid_fams) >= 3:
+        return f"{valid_fams[0]} et al."
+    if len(valid_fams) == 2:
+        return f"{valid_fams[0]} and {valid_fams[1]}"
+    raw_fa = str(rec.get("first_author") or "")
+    if "et al" in raw_fa.lower() or (plural_verb and len(valid_fams) <= 1):
+        return f"{primary} et al." if "et al" not in primary.lower() else primary
+    return primary
+
+
+def repair_prose_glitches(
+    text: str,
+    *,
+    cfg: Config | None = None,
+    records: dict[str, Any] | None = None,
+) -> str:
+    """Deterministically repair doubled quote-commas and orphan ``(YYYY) <verb>`` leads."""
+    if not text:
+        return text
+    out_lines: list[str] = []
+    in_refs = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if re.match(r"^##\s+(References|Not read)\b", stripped, flags=re.I):
+            in_refs = True
+            out_lines.append(line)
+            continue
+        if in_refs or stripped.startswith("<!--") or stripped.startswith("#"):
+            out_lines.append(line)
+            continue
+        fixed = (
+            line.replace(',",', '",')
+            .replace(",”,", ",”")
+            .replace('",,', '",')
+            .replace("”,,", "”,")
+        )
+        if "[@" in fixed and "(" in fixed:
+
+            def _fix_orphan(match: re.Match[str]) -> str:
+                before = fixed[: match.start()]
+                if before and re.search(
+                    r"(?:\b(?:et\s+al|cf|e\.g|i\.e|v|vs|inc|ltd|co|corp|dept|jr|sr)|(?<!\w)[A-Z])\s*$",
+                    before,
+                    flags=re.IGNORECASE,
+                ):
+                    return match.group(0)
+                tail = fixed[match.end() :]
+                # Take citation key from the current sentence before the next period.
+                sent_tail = re.split(r"(?<=[.!?])\s+(?=[A-Z(])", tail, maxsplit=1)[0]
+                m_cite = MARKER_RE.search(sent_tail) or MARKER_RE.search(tail)
+                if m_cite is None:
+                    return match.group(0)
+                ckey = m_cite.group("key").strip()
+                prefix = match.group("prefix")
+                year = match.group("year")
+                verb = match.group("verb")
+                actor = _narrative_author_prefix(ckey, verb, cfg=cfg, records=records)
+                return f"{prefix}{actor} ({year}) {verb}"
+
+            fixed = _ORPHAN_YEAR_VERB_RE.sub(_fix_orphan, fixed)
+        out_lines.append(fixed)
+    trail = "\n" if text.endswith("\n") else ""
+    return "\n".join(out_lines) + trail
+
+
 def revise_keeps(original: str, edited: str, allowed: set[str] | None) -> bool:
-    """Keep a critique-revise pass only when markers and keys are unchanged."""
+    """Keep a critique-revise pass only when markers, keys, and sentence cites stay intact."""
+    from .contract import body_sentence_problems
+
     if _markers(original) != _markers(edited):
         return False
     pool = set(allowed or [])
-    if pool:
-        return marker_keys(edited) <= pool
+    if pool and not (marker_keys(edited) <= pool):
+        return False
+    if not acronym_expansions_consistent(original, edited):
+        return False
+    if not body_sentence_problems(original, allowed=pool or None):
+        if body_sentence_problems(edited, allowed=pool or None):
+            return False
     return True
 
 
@@ -441,19 +1104,50 @@ def apply_claim_check(
     return "\n".join(kept) + ("\n" if kept else "")
 
 
+_QUOTE_CAPTION_OR_MASTHEAD_RE = re.compile(
+    r"(?i)(?:\*\*|__)?\b(?:FIGURE|FIG\.|TABLE|BOX)\s+\d+\b|"
+    r"\b(?:ORIGINAL\s+PAPER|RESEARCH\s+ARTICLE|COLOUR\s+FIGURE|WILEYONLINELIBRARY|"
+    r"ALL\s+RIGHTS\s+RESERVED|CREATIVE\s+COMMONS)\b|"
+    r"https?://|doi\.org/|\b\d{2,4}\s+[A-Z][A-Za-z]+\s+[A-Z][A-Za-z]+\s*$"
+)
+_QUOTE_BROKEN_LIGATURE_RE = re.compile(
+    r"(?i)\b[a-z]{2,}-(?:c|on|ons|onal|ents?|tion|tions|ment|ments)\b"
+)
+_QUOTE_INTERNAL_XREF_RE = re.compile(
+    r"(?i)\b(?:Section|Chapter|Appendix|Annex|Sub-?section)\s+\d+(?:\.\d+)*\b|"
+    r"\b(?:explored|discussed|described|shown|listed|detailed)\s+"
+    r"(?:in\s+[^.]{0,35}\s+)?(?:above|below|infra|supra)\b"
+)
+_QUOTE_TRAILING_CONJ_RE = re.compile(
+    r"(?i)\b(?:and|or|to|of|in|for|with|by|from|that|which|as|into|between)\s*[.?!]?[\"”')]*$"
+)
+
+
 def _usable_quote(quote: str) -> bool:
     text = (quote or "").strip()
     if len(text) < 40 or len(text) > 280:
         return False
     if text.endswith("…") or text.endswith("..."):
         return False
+    if "|" in text and (text.count("|") >= 2 or "|---" in text):
+        return False
     low = text.lower()
     if "conflicts of interest" in low or "compliance with ethical" in low:
         return False
     if "the views expressed are those of the authors" in low:
         return False
-    stripped = text.lstrip("\"'")
+    stripped = text.lstrip("\"'“")
     if stripped and stripped[0].islower():
+        return False
+    if not re.search(r'[.?!]["\'”)]*$', text):
+        return False
+    if _QUOTE_TRAILING_CONJ_RE.search(text):
+        return False
+    if _QUOTE_CAPTION_OR_MASTHEAD_RE.search(text):
+        return False
+    if _QUOTE_BROKEN_LIGATURE_RE.search(text):
+        return False
+    if _QUOTE_INTERNAL_XREF_RE.search(text):
         return False
     return True
 
@@ -513,9 +1207,7 @@ def grounded_stuff_insert(
     return updated
 
 
-def _insert_quote_in_citing_section(
-    text: str, extra: str, *, key: str
-) -> str | None:
+def _insert_quote_in_citing_section(text: str, extra: str, *, key: str) -> str | None:
     """Insert a quote into a heading that already cites ``key``. Skip otherwise."""
     if extra in text:
         return None
@@ -539,6 +1231,18 @@ def _insert_quote_in_citing_section(
             continue
         if cite and cite not in body and cite not in match.group(0):
             continue
+        # Weave directly onto the first paragraph citing ``key`` instead of a tail stump.
+        if cite and cite in body:
+            paras = re.split(r"(\n\s*\n)", body)
+            placed_in_para = False
+            for p_idx, part in enumerate(paras):
+                if cite in part and not part.strip().startswith("#"):
+                    paras[p_idx] = part.rstrip() + " " + extra
+                    placed_in_para = True
+                    break
+            if placed_in_para:
+                rebuilt_body = "".join(paras)
+                return head[:start] + rebuilt_body + head[end:] + refs
         insert_at = start + len(body.rstrip())
         return head[:insert_at] + "\n\n" + extra + "\n" + head[insert_at:] + refs
     return None
@@ -562,6 +1266,8 @@ def tell_loop_keep(
         return False
     if cited_sentence_count(edited) < cited_sentence_count(original):
         return False
+    if not acronym_expansions_consistent(original, edited):
+        return False
     if binoculars_before is not None and binoculars_after is not None:
         # Lower scores are treated as more human-like when the backend uses that scale.
         if binoculars_after > binoculars_before:
@@ -579,6 +1285,8 @@ def sidecar_keep(original: str, edited: str, *, allowed: set[str] | None) -> boo
         return False
     pool = set(allowed or [])
     if pool and not marker_keys(edited) <= pool:
+        return False
+    if not acronym_expansions_consistent(original, edited):
         return False
     return True
 
@@ -675,7 +1383,9 @@ def _review_scope(
     """
     from ..zot import Item
 
-    coll = str(ctx.get("collection") or (ctx.get("option") or {}).get("collection") or "")
+    coll = str(
+        ctx.get("collection") or (ctx.get("option") or {}).get("collection") or ""
+    )
     allowed = {str(k) for k in (ctx.get("allowed_keys") or []) if str(k)}
     collections = [coll] if coll else None
     items = [
@@ -709,7 +1419,7 @@ def _copy_context_log(pack: dict[str, Any], paper: Path, notes_path: Path) -> No
         shutil.copyfile(log_path, dest)
     except OSError:
         return
-    _append_notes(notes_path, [f"context_log: {dest}"])
+    _append_notes(notes_path, ["context_log: paper/context.json"])
 
 
 def _suggested_finding_notes(findings: list[Any]) -> list[str]:
@@ -784,11 +1494,22 @@ def finish_draft(
         except Exception:
             unread = set()
     allowed = set(selection.get("allowed_keys") or option.get("allowed_keys") or [])
+    public_keys = {
+        str(k).strip()
+        for k in (selection.get("public_metadata_keys") or [])
+        if str(k).strip()
+    }
     ctx = {
         "option": option,
         "selection": selection,
+        "approach": str(
+            selection.get("approach") or option.get("approach") or ""
+        )
+        .strip()
+        .lower(),
         "allowed_keys": allowed - unread,
         "unread": unread,
+        "public_keys": public_keys,
         "collection": collection,
         "notes_path": notes_path,
         "dropped_path": dropped_path,
@@ -801,9 +1522,25 @@ def finish_draft(
         "records": records or {},
         "already_deepened": False,
     }
+    from .contract import body_sentence_problems
+
+    checkpoint_path = paper / "draft.checkpoint.md"
     steps = steps if steps is not None else default_finish_steps(cfg)
     order = finish_step_order(cfg)
-    text = working.read_text(encoding="utf-8")
+    text = _normalize_doc_headings(working.read_text(encoding="utf-8"))
+    atomic_write_text(working, text)
+    was_honest = not body_sentence_problems(
+        text,
+        allowed=ctx["allowed_keys"] or None,
+        unread=unread,
+        public_keys=public_keys,
+    )
+    if was_honest:
+        atomic_write_text(checkpoint_path, text)
+    import time
+
+    step_timings: list[dict[str, Any]] = []
+    degraded: list[str] = []
     started = skip_until is None
     paused = False
     for name in order:
@@ -814,10 +1551,20 @@ def finish_draft(
                 continue
         phase = pipeline_phase(name)
         fn = steps.get(name)
+        step_t0 = time.monotonic()
         if on_step is not None:
             on_step(name, phase, "start", "")
         if fn is None:
             skipped.append(f"{name}_not_wired")
+            step_timings.append(
+                {
+                    "step": name,
+                    "phase": phase,
+                    "status": "skipped",
+                    "detail": "not_wired",
+                    "elapsed_s": round(time.monotonic() - step_t0, 3),
+                }
+            )
             if on_step is not None:
                 on_step(name, phase, "skipped", "not_wired")
             if stop_after and name == stop_after:
@@ -828,6 +1575,15 @@ def finish_draft(
             result = fn(cfg, working, ctx) or {}
         except FileNotFoundError as exc:
             skipped.append(f"{name}_unavailable:{exc}")
+            step_timings.append(
+                {
+                    "step": name,
+                    "phase": phase,
+                    "status": "skipped",
+                    "detail": str(exc)[:120],
+                    "elapsed_s": round(time.monotonic() - step_t0, 3),
+                }
+            )
             if on_step is not None:
                 on_step(name, phase, "skipped", str(exc))
             if stop_after and name == stop_after:
@@ -836,16 +1592,53 @@ def finish_draft(
             continue
         except Exception as inf:
             skipped.append(f"{name}_unavailable:{inf}")
+            if name in CORE_HONESTY_STEPS:
+                deg_msg = f"{name}:{inf}"
+                degraded.append(deg_msg)
+                notes.append(f"core_step_degraded:{deg_msg[:120]}")
+            step_timings.append(
+                {
+                    "step": name,
+                    "phase": phase,
+                    "status": "degraded" if name in CORE_HONESTY_STEPS else "skipped",
+                    "detail": str(inf)[:120],
+                    "elapsed_s": round(time.monotonic() - step_t0, 3),
+                }
+            )
             if on_step is not None:
                 on_step(name, phase, "skipped", str(inf))
             if stop_after and name == stop_after:
                 paused = True
                 break
             continue
+        elapsed_step = round(time.monotonic() - step_t0, 3)
         if "text" in result:
-            text = str(result["text"])
-            atomic_write_text(working, text)
-            if result.get("skipped"):
+            candidate = _normalize_doc_headings(str(result["text"]))
+            violations = (
+                body_sentence_problems(
+                    candidate,
+                    allowed=ctx["allowed_keys"] or None,
+                    unread=unread,
+                    public_keys=public_keys,
+                )
+                if was_honest
+                else []
+            )
+            if violations:
+                reason = f"{name}_contract_reverted"
+                skipped.append(reason)
+                atomic_write_text(working, text)
+                step_timings.append(
+                    {
+                        "step": name,
+                        "phase": phase,
+                        "status": "skipped",
+                        "detail": reason,
+                        "elapsed_s": elapsed_step,
+                    }
+                )
+                if on_step is not None:
+                    on_step(name, phase, "skipped", reason)
                 extra = (
                     notes_path.read_text(encoding="utf-8")
                     if notes_path.is_file()
@@ -854,12 +1647,41 @@ def finish_draft(
                 atomic_write_text(
                     notes_path,
                     extra
-                    + f"hygiene {phase} note: {name} ({result['skipped']})\n",
+                    + f"hygiene {phase} skipped: {name} ({reason}: {violations[0][:100]})\n",
+                )
+                if stop_after and name == stop_after:
+                    paused = True
+                    break
+                continue
+            text = sync_markdown_references(
+                candidate, cfg=cfg, records=ctx.get("records")
+            )
+            atomic_write_text(working, text)
+            if was_honest:
+                atomic_write_text(checkpoint_path, text)
+            if result.get("skipped"):
+                extra = (
+                    notes_path.read_text(encoding="utf-8")
+                    if notes_path.is_file()
+                    else ""
+                )
+                atomic_write_text(
+                    notes_path,
+                    extra + f"hygiene {phase} note: {name} ({result['skipped']})\n",
                 )
                 skipped.append(str(result["skipped"]))
         elif result.get("skipped"):
             skipped.append(str(result["skipped"]))
             skip_detail = str(result["skipped"])
+            step_timings.append(
+                {
+                    "step": name,
+                    "phase": phase,
+                    "status": "skipped",
+                    "detail": skip_detail[:120],
+                    "elapsed_s": elapsed_step,
+                }
+            )
             if on_step is not None:
                 on_step(name, phase, "skipped", skip_detail)
             extra = (
@@ -880,14 +1702,24 @@ def finish_draft(
         for note in result.get("notes") or []:
             note_bits.append(str(note)[:60])
         detail = ", ".join(note_bits) if note_bits else "ok"
+        step_timings.append(
+            {
+                "step": name,
+                "phase": phase,
+                "status": "done",
+                "detail": detail[:120],
+                "elapsed_s": elapsed_step,
+            }
+        )
         if on_step is not None:
-            on_step(name, phase, "done", detail)
+            on_step(name, phase, "done", f"{detail} · +{elapsed_step:.1f}s")
         extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
         atomic_write_text(notes_path, extra + f"hygiene {phase} done: {name}\n")
         if stop_after and name == stop_after:
             paused = True
             break
     if not paused:
+        text = sync_markdown_references(text, cfg=cfg, records=ctx.get("records"))
         if BANNER not in text:
             text = f"<!-- {BANNER} -->\n\n" + text.lstrip()
         atomic_write_text(source, text)
@@ -897,7 +1729,11 @@ def finish_draft(
             notes_path, extra + "\n".join(f"skipped: {s}" for s in skipped) + "\n"
         )
     return FinishResult(
-        draft_path=source if not paused else working, notes=notes, skipped=skipped
+        draft_path=source if not paused else working,
+        notes=notes,
+        skipped=skipped,
+        step_timings=step_timings,
+        degraded=degraded,
     )
 
 
@@ -1056,11 +1892,21 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         except Exception as exc:
             return {"skipped": f"screen_unavailable:{exc}"}
         text = working.read_text(encoding="utf-8")
-        keys = sorted(ctx.get("allowed_keys") or [])
+        cited_in_text = marker_keys(text)
+        allowed_pool = {
+            str(k).strip() for k in (ctx.get("allowed_keys") or []) if str(k).strip()
+        }
+        keys = sorted(
+            (cited_in_text & allowed_pool) if allowed_pool else cited_in_text
+        )
         if not keys:
             return {}
         try:
-            backend = mirrored(cfg, open_library(cfg))
+            try:
+                lib = open_library(cfg, read_only=True)
+            except TypeError:
+                lib = open_library(cfg)
+            backend = mirrored(cfg, lib)
             items = [it for k in keys if (it := backend.get_item(k)) is not None]
             client = make_client(cfg)
             try:
@@ -1089,9 +1935,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 )
             else:
                 code = str(
-                    getattr(row, "code", None)
-                    or getattr(row, "status", "")
-                    or ""
+                    getattr(row, "code", None) or getattr(row, "status", "") or ""
                 ).lower()
                 key = str(
                     getattr(row, "itemKey", None)
@@ -1138,28 +1982,66 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         )
         if not use_vale:
             skipped.append("vale_unavailable")
-        use_ai = cfg.factory_ai_model != "off" and extra_available()
-        if not use_ai:
-            skipped.append("ai_model_unavailable")
-        use_for = cfg.factory_forensics != "off" and bool(sh.which("paperguard"))
-        if not use_for:
-            skipped.append("forensics_unavailable")
-        from ..cli_runtime import _spinner
-
-        review_path = working
-        if use_vale:
-            review_path = working.parent / "manuscript.txt"
-            atomic_write_text(
-                review_path, _vale_manuscript(working.read_text(encoding="utf-8"))
-            )
         client = ctx.get("llm_client")
         if "llm_client" not in ctx:
             client = _factory_llm_client(cfg)
             ctx["llm_client"] = client
+        use_ai = (
+            cfg.factory_ai_model != "off"
+            and not bool(ctx.get("ai_model_circuit_open"))
+            and extra_available()
+            and (client is not None or cfg.factory_ai_model == "on")
+        )
+        if not use_ai and cfg.factory_ai_model != "off" and not extra_available():
+            skipped.append("ai_model_unavailable")
+        use_for = cfg.factory_forensics != "off" and bool(sh.which("paperguard"))
+        if not use_for and cfg.factory_forensics != "off":
+            skipped.append("forensics_unavailable")
+        from ..cli_runtime import _spinner
+
+        draft_body = working.read_text(encoding="utf-8")
+        review_path = working
+        if use_vale:
+            review_path = working.parent / "manuscript.txt"
+            atomic_write_text(
+                review_path,
+                _vale_manuscript(
+                    draft_body,
+                    style=slug,
+                    records=ctx.get("records"),
+                    cfg=cfg,
+                ),
+            )
+        approach = (
+            str(
+                ctx.get("approach")
+                or (ctx.get("selection") or {}).get("approach")
+                or (ctx.get("option") or {}).get("approach")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        review_cfg = cfg
+        if approach in {"review", "policy", "argument", "briefing"} and not getattr(
+            cfg, "peer_review_advanced_aspects", ()
+        ):
+            aspects = (
+                ("clarity", "policy", "evidence-base")
+                if approach == "policy"
+                else ("clarity", "impact", "evidence-base")
+            )
+            try:
+                from dataclasses import is_dataclass, replace as dc_replace
+
+                if is_dataclass(cfg):
+                    review_cfg = dc_replace(cfg, peer_review_advanced_aspects=aspects)
+            except Exception:
+                review_cfg = cfg
         collections, scope_items = _review_scope(cfg, ctx)
         with _spinner("Peer review") as spin:
             pack = build_peer_review(
-                cfg,
+                review_cfg,
                 file_path=review_path,
                 lanes=lanes,
                 llm_client=client,
@@ -1172,7 +2054,21 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             )
         pack = _strip_context_web(pack)
         if isinstance(pack, dict):
-            pack["findings"] = drop_absence_findings(pack.get("findings") or [])
+            ai_meta = pack.get("ai_model")
+            if isinstance(ai_meta, dict) and ai_meta.get("skipped") in {
+                "timeout",
+                "error",
+                "unavailable",
+            }:
+                ctx["ai_model_circuit_open"] = True
+                if ai_meta.get("skipped") == "timeout":
+                    skipped.append("ai_model_timeout")
+            allowed_k = set(ctx.get("allowed_keys") or [])
+            pack["findings"] = _drop_pre_citeproc_noise(
+                drop_absence_findings(pack.get("findings") or []),
+                allowed_k,
+                draft_text=draft_body,
+            )
             _copy_context_log(pack, working.parent, ctx["notes_path"])
         return pack, skipped
 
@@ -1197,16 +2093,23 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         rewrite_cfg = dataclass_replace(
             cfg, rewrite_critic=bool(getattr(cfg, "factory_critic", True))
         )
+        from .write import _word_count
+
+        configured_passes = int(getattr(cfg, "factory_critique_passes", 0) or 0)
+        if configured_passes > 0:
+            pass_cap = configured_passes
+        elif _word_count(original) >= 5000:
+            pass_cap = 1
+        else:
+            pass_cap = CRITIQUE_REVISE_CAP
         applied_pass = False
-        for attempt in range(CRITIQUE_REVISE_CAP):
+        for attempt in range(pass_cap):
             try:
                 pack, extra_skip = _peer_review_once(cfg, working, ctx, lanes=lanes)
             except Exception as exc:
                 skipped.append(f"peer_review_unavailable:{exc}")
                 break
-            skipped.extend(
-                s for s in extra_skip if s not in OPTIONAL_REVIEW_SKIPS
-            )
+            skipped.extend(s for s in extra_skip if s not in OPTIONAL_REVIEW_SKIPS)
             optional = [s for s in extra_skip if s in OPTIONAL_REVIEW_SKIPS]
             if optional:
                 _append_notes(
@@ -1223,7 +2126,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                     continue
                 code = str(row.get("code") or "")
                 detail = str(row.get("detail") or "")
-                if code.startswith("vale_") or "MarinePolicy" in detail:
+                if code.startswith("vale_"):
                     vale_notes.append(f"vale: {code} {detail}".strip())
             _append_notes(ctx["notes_path"], vale_notes)
             try:
@@ -1246,7 +2149,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             current = updated
             applied_pass = True
             atomic_write_text(working, current)
-            if attempt + 1 >= CRITIQUE_REVISE_CAP:
+            if attempt + 1 >= pass_cap:
                 notes.extend(_suggested_finding_notes(pack.get("findings") or []))
         _append_notes(ctx["notes_path"], notes)
         out: dict[str, Any] = {}
@@ -1297,6 +2200,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             rate=0.08,
             seed=int(fid) if str(fid).isdigit() else 0,
         )
+        updated = repair_prose_glitches(updated, cfg=cfg, records=ctx.get("records"))
         if not _markers(text) <= _markers(updated):
             return {"skipped": "scrub_dropped_markers"}
         return {"text": updated}
@@ -1336,7 +2240,9 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         )
         notes_path = ctx.get("notes_path")
         if dropped and isinstance(notes_path, Path):
-            extra = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+            extra = (
+                notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+            )
             atomic_write_text(
                 notes_path,
                 extra
@@ -1351,17 +2257,22 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
         text = working.read_text(encoding="utf-8")
-        sectional, stats = compose_by_section(cfg, text, ctx)
-        glued = compose_manuscript(cfg, sectional, ctx)
-        updated = glued if glued is not None else sectional
+        _preamble, sections, _tail = _draft_blocks(text)
+        if sections:
+            sectional, stats = compose_by_section(cfg, text, ctx)
+            if stats.get("rewritten", 0) == 0 and stats.get("reverted", 0) > 0:
+                skip = str(ctx.get("compose_skip") or "compose_reverted")
+                return {"skipped": skip}
+            if sectional == text:
+                return {}
+            return {"text": sectional}
+        glued = compose_manuscript(cfg, text, ctx)
         if glued is None:
             skip = str(ctx.get("compose_skip") or "compose_unavailable")
-            if updated != text:
-                return {"text": updated, "skipped": skip}
             return {"skipped": skip}
-        if updated == text:
+        if glued == text:
             return {}
-        return {"text": updated}
+        return {"text": glued}
 
     def assess(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
@@ -1409,11 +2320,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             and complete is not None
             and factory_id
         ):
-            headings = {
-                str(h)
-                for h in (payload.get("thin_headings") or [])
-                if h
-            }
+            headings = {str(h) for h in (payload.get("thin_headings") or []) if h}
             if not headings:
                 headings = {
                     str(row.get("heading") or "")
@@ -1441,9 +2348,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 text,
                 prompt=prompt,
                 question=str(selection.get("question") or option.get("question") or ""),
-                approach=str(
-                    selection.get("approach") or option.get("approach") or ""
-                ),
+                approach=str(selection.get("approach") or option.get("approach") or ""),
                 unused_snippets=[],
                 option=option,
             )
@@ -1458,6 +2363,8 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
     ) -> dict[str, Any]:
         from ..peer_review_ai_tells import distinctive_phrase_hits
         from ..rewrite_grounding import freeze_tokens, thaw
+        from .contract import CORPUS_METHODS_OPEN, body_sentence_problems
+        from .write import _word_count
 
         text = working.read_text(encoding="utf-8")
         hits = distinctive_phrase_hits(text.lower())[:5]
@@ -1465,15 +2372,20 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             return {}
         notes = [f"ai_tell:{h.get('phrase')}" for h in hits]
         binoculars_before = None
-        try:
-            from ..peer_review_ai_model import extra_available, run_ai_model
+        if not ctx.get("ai_model_circuit_open"):
+            try:
+                from ..peer_review_ai_model import extra_available, run_ai_model
 
-            if extra_available():
-                scored = run_ai_model(text, timeout_s=30)
-                if scored:
-                    binoculars_before = float(scored.get("score") or 0)
-        except Exception:
-            binoculars_before = None
+                if extra_available():
+                    bino_timeout = min(
+                        45.0,
+                        float(getattr(cfg, "factory_ai_model_timeout_s", 30.0) or 30.0),
+                    )
+                    scored = run_ai_model(text[:16000], timeout_s=bino_timeout)
+                    if scored:
+                        binoculars_before = float(scored.get("score") or 0)
+            except Exception:
+                binoculars_before = None
         try:
             from ..llm import get_client
             from ..llm.client import ChatRequest, chat, ctx_tokens_for
@@ -1481,57 +2393,104 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             client = get_client(cfg)
         except Exception as exc:
             return {"notes": notes, "skipped": f"tell_loop_unavailable:{exc}"}
-        current = text
-        for _attempt in range(2):
-            frozen, mapping = freeze_tokens(current)
-            prompt = TELL_LOOP_PROMPT + frozen
-            try:
-                request = ChatRequest(
-                    model=cfg.llm_model,
-                    messages=({"role": "user", "content": prompt},),
-                    timeout_seconds=finish_llm_timeout(cfg),
-                    temperature=0.2,
-                    think=False,
-                    num_ctx=ctx_tokens_for(
-                        prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
-                    ),
-                )
-                from ..cli_runtime import _spinner
 
-                with _spinner("Tell-loop…"):
-                    raw = chat(client, request)
-            except Exception:
-                break
-            edited = thaw(raw or "", mapping)
-            binoculars_after = None
-            if binoculars_before is not None:
+        allowed = set(ctx.get("allowed_keys") or [])
+
+        def _rewrite_chunk(chunk: str, *, use_bino: bool) -> str:
+            cur = chunk
+            chunk_hits = distinctive_phrase_hits(cur.lower())[:5]
+            if not chunk_hits:
+                return cur
+            b_before = binoculars_before if use_bino else None
+            for _attempt in range(2):
+                frozen, mapping = freeze_tokens(cur)
+                prompt_str = TELL_LOOP_PROMPT + frozen
                 try:
-                    scored = run_ai_model(edited, timeout_s=30)
-                    if scored:
-                        binoculars_after = float(scored.get("score") or 0)
+                    request = ChatRequest(
+                        model=cfg.llm_model,
+                        messages=({"role": "user", "content": prompt_str},),
+                        timeout_seconds=finish_llm_timeout(cfg),
+                        temperature=0.2,
+                        think=False,
+                        num_ctx=ctx_tokens_for(
+                            prompt_str, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+                        ),
+                    )
+                    from ..cli_runtime import _spinner
+
+                    with _spinner("Tell-loop…"):
+                        raw = chat(client, request)
                 except Exception:
-                    binoculars_after = None
-            after_hits = distinctive_phrase_hits(edited.lower())
-            keep = tell_loop_keep(
-                current,
-                edited,
-                binoculars_before=binoculars_before,
-                binoculars_after=binoculars_after,
-                new_unsupported=False,
-            )
-            if binoculars_before is None and len(after_hits) > len(hits):
-                keep = False
-            allowed = set(ctx.get("allowed_keys") or [])
-            if allowed:
-                for match in MARKER_RE.finditer(edited):
-                    if match.group("key") not in allowed:
+                    break
+                edited = thaw(raw or "", mapping)
+                b_after = None
+                if b_before is not None and not ctx.get("ai_model_circuit_open"):
+                    try:
+                        scored = run_ai_model(edited[:16000], timeout_s=30)
+                        if scored:
+                            b_after = float(scored.get("score") or 0)
+                    except Exception:
+                        b_after = None
+                after_hits = distinctive_phrase_hits(edited.lower())
+                keep = tell_loop_keep(
+                    cur,
+                    edited,
+                    binoculars_before=b_before,
+                    binoculars_after=b_after,
+                    new_unsupported=False,
+                )
+                if b_before is None and len(after_hits) > len(chunk_hits):
+                    keep = False
+                if allowed and not (marker_keys(edited) <= allowed):
+                    keep = False
+                if keep and not body_sentence_problems(cur, allowed=allowed or None):
+                    if body_sentence_problems(edited, allowed=allowed or None):
                         keep = False
+                if keep:
+                    cur = edited
+                    chunk_hits = after_hits[:5]
+                    if b_after is not None:
+                        b_before = b_after
+                    if not chunk_hits:
                         break
-            if keep:
-                current = edited
-                hits = after_hits[:5]
-                if binoculars_after is not None:
-                    binoculars_before = binoculars_after
+            return cur
+
+        preamble, sections, tail = _draft_blocks(text)
+        if len(sections) >= 2 and _word_count(text) > 1800:
+            new_pre = _rewrite_chunk(preamble, use_bino=False)
+            out_secs: list[str] = []
+            for heading_line, _heading, body in sections:
+                piece = (
+                    (heading_line + "\n\n" + body.strip()).rstrip()
+                    if body.strip()
+                    else heading_line
+                )
+                if CORPUS_METHODS_OPEN in body or not body.strip():
+                    out_secs.append(piece)
+                    continue
+                allowed_subs = {
+                    m.group(0).strip() for m in re.finditer(r"^#{3}\s+.+$", body, re.M)
+                }
+                rewritten_body = _rewrite_chunk(body.strip(), use_bino=False)
+                cleaned = _strip_invented_headings(
+                    rewritten_body, allowed_subheadings=allowed_subs
+                )
+                if cleaned and tell_loop_keep(
+                    body.strip(),
+                    cleaned,
+                    binoculars_before=None,
+                    binoculars_after=None,
+                    new_unsupported=False,
+                ):
+                    out_secs.append((heading_line + "\n\n" + cleaned).rstrip())
+                else:
+                    out_secs.append(piece)
+            current = (new_pre.rstrip() + "\n\n" + "\n\n".join(out_secs)).strip()
+            if tail:
+                current = current.rstrip() + "\n\n" + tail.lstrip()
+            current = current.strip() + "\n"
+        else:
+            current = _rewrite_chunk(text, use_bino=True)
         if current != text:
             return {"text": current, "notes": notes}
         return {"notes": notes}
@@ -1540,8 +2499,14 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
         from ..rewrite_grounding import freeze_tokens, thaw
+        from .contract import CORPUS_METHODS_OPEN
+        from .write import _word_count
 
-        text = working.read_text(encoding="utf-8")
+        text = sync_markdown_references(
+            working.read_text(encoding="utf-8"),
+            cfg=cfg,
+            records=ctx.get("records"),
+        )
         dest = working.parent / "draft.plain.md"
         allowed = set(ctx.get("allowed_keys") or [])
         client = ctx.get("llm_client")
@@ -1556,27 +2521,70 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         except Exception as exc:
             write_plain_sidecar(dest, text, "", allowed=allowed)
             return {"skipped": f"plain_sidecar_unavailable:{exc}"}
-        frozen, mapping = freeze_tokens(text)
-        prompt = PLAIN_SIDECAR_PROMPT + frozen
-        try:
+
+        def _polish_chunk(chunk: str) -> str | None:
+            frozen, mapping = freeze_tokens(chunk)
+            prompt_str = PLAIN_SIDECAR_PROMPT + frozen
             request = ChatRequest(
                 model=cfg.llm_model,
-                messages=({"role": "user", "content": prompt},),
+                messages=({"role": "user", "content": prompt_str},),
                 timeout_seconds=finish_llm_timeout(cfg),
                 temperature=0.2,
                 think=False,
                 num_ctx=ctx_tokens_for(
-                    prompt, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
+                    prompt_str, max_num_ctx=int(cfg.llm_max_num_ctx or 32768)
                 ),
             )
             from ..cli_runtime import _spinner
 
             with _spinner("Plain sidecar…"):
                 raw = chat(client, request)
-        except Exception as exc:
-            write_plain_sidecar(dest, text, "", allowed=allowed)
-            return {"skipped": f"plain_sidecar_unavailable:{exc}"}
-        edited = thaw(raw or "", mapping)
+            return thaw(raw or "", mapping)
+
+        preamble, sections, tail = _draft_blocks(text)
+        if len(sections) >= 2 and _word_count(text) > 1800:
+            any_polished = False
+            out_secs: list[str] = []
+            for heading_line, _heading, body in sections:
+                piece = (
+                    (heading_line + "\n\n" + body.strip()).rstrip()
+                    if body.strip()
+                    else heading_line
+                )
+                if CORPUS_METHODS_OPEN in body or not body.strip():
+                    out_secs.append(piece)
+                    continue
+                allowed_subs = {
+                    m.group(0).strip() for m in re.finditer(r"^#{3}\s+.+$", body, re.M)
+                }
+                try:
+                    raw_body = _polish_chunk(body.strip())
+                except Exception:
+                    raw_body = None
+                cleaned = (
+                    _strip_invented_headings(raw_body, allowed_subheadings=allowed_subs)
+                    if raw_body
+                    else ""
+                )
+                if cleaned and sidecar_keep(body.strip(), cleaned, allowed=allowed):
+                    out_secs.append((heading_line + "\n\n" + cleaned).rstrip())
+                    any_polished = True
+                else:
+                    out_secs.append(piece)
+            if not any_polished:
+                write_plain_sidecar(dest, text, "", allowed=allowed)
+                return {"skipped": "plain_sidecar_reverted"}
+            edited = (preamble.rstrip() + "\n\n" + "\n\n".join(out_secs)).strip()
+            if tail:
+                edited = edited.rstrip() + "\n\n" + tail.lstrip()
+            edited = edited.strip() + "\n"
+        else:
+            try:
+                edited_opt = _polish_chunk(text)
+            except Exception as exc:
+                write_plain_sidecar(dest, text, "", allowed=allowed)
+                return {"skipped": f"plain_sidecar_unavailable:{exc}"}
+            edited = edited_opt or ""
         if write_plain_sidecar(dest, text, edited, allowed=allowed):
             return {"notes": ["plain_sidecar: draft.plain.md"]}
         return {"skipped": "plain_sidecar_reverted"}

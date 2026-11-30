@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -484,6 +485,15 @@ def _run_reviewers(
     )
 
 
+def utc_date_header() -> str:
+    """Return a current-UTC-date banner so pre-cutoff LLMs do not flag published years."""
+    now_utc = datetime.now(timezone.utc)
+    return (
+        f"Current UTC date: {now_utc.strftime('%Y-%m-%d')}. "
+        f"Works dated up to {now_utc.year} are published sources, not future projections.\n\n"
+    )
+
+
 def suggested_from_llm(
     cfg: Config,
     doc: ExtractedDoc,
@@ -582,8 +592,10 @@ def suggested_from_llm(
         if f.lane == "checked" and not f.dismissed
     ][:40]
     title = (item.title if item is not None else "") or ""
-    user = f"Title: {title}\n\nExcerpt:\n{excerpt}\n\nChecked findings:\n" + json.dumps(
-        checked, ensure_ascii=False
+    date_header = utc_date_header()
+    user = (
+        f"{date_header}Title: {title}\n\nExcerpt:\n{excerpt}\n\nChecked findings:\n"
+        + json.dumps(checked, ensure_ascii=False)
     )
     if metrics:
         user += (

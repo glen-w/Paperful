@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import shutil
@@ -31,6 +32,9 @@ _ITEM_TYPE_TO_CSL = {
 }
 _ZOTERO_STYLE = "https://www.zotero.org/styles/{slug}"
 _NS = {"csl": "http://purl.org/net/xbiblio/csl"}
+_ESCAPED_NUM_CITE_RE = re.compile(r"\\\[(\d+(?:[\s,;\-–—]+\d+)*)\\\]")
+_ESCAPED_PARENS_YEAR_RE = re.compile(r"\\\((\d{4})\\\)")
+_EMPTY_LINK_RE = re.compile(r"\[([^\[\]]+)\]\(\)")
 
 
 @dataclass
@@ -63,43 +67,296 @@ def refs_from_records(
     return out
 
 
+_PLACEHOLDER_CREATORS = frozenset(
+    {
+        "untitled",
+        "unknown",
+        "anonymous",
+        "none",
+        "null",
+        "n/a",
+        "na",
+        "admin",
+        "administrator",
+        "webmaster",
+        "editor",
+        "editorial",
+        "staff",
+        "user",
+        "author",
+        "root",
+        "default",
+        "owner",
+        "moderator",
+        "guest",
+        "system",
+    }
+)
+_NON_NAME_SINGLE_TOKENS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "for",
+        "to",
+        "from",
+        "with",
+        "by",
+        "at",
+        "into",
+        "over",
+        "under",
+        "based",
+        "draft",
+        "final",
+        "report",
+        "briefing",
+        "overview",
+        "summary",
+        "introduction",
+        "abstract",
+        "chapter",
+        "section",
+        "page",
+        "volume",
+        "issue",
+        "part",
+        "table",
+        "figure",
+        "appendix",
+        "supplement",
+        "version",
+        "edition",
+        "preprint",
+        "manuscript",
+        "document",
+        "article",
+        "paper",
+        "review",
+        "note",
+        "notes",
+        "english",
+        "french",
+        "spanish",
+        "german",
+        "arabic",
+        "chinese",
+        "russian",
+    }
+)
+_DOC_STAMP_PREFIX_RE = re.compile(
+    r"^(?:(?:[A-Za-z]{3,14}\s*\.\s*:\s*[A-Z]{3,18}\s+)"
+    r"(?:[A-Za-z]{3,14}\s*\.?\s*:\s*[A-Z]{3,18}\s+)*|"
+    r"(?:[A-Za-z]{3,14}\s*:\s*[A-Z]{3,18}\s+){2,4})"
+)
+_PUB_HEADER_STAMP_RE = re.compile(
+    r"^(?:(?:original|research|review|feature|clinical)\s+(?:article|paper|study|report)"
+    r"|short\s+communication|brief\s+report)\s+",
+    re.I,
+)
+_DATE_OR_DOI_STAMP_RE = re.compile(
+    r"^(?:(?:received|accepted|revised|published(?:\s+online)?)\s*:\s*"
+    r"(?:\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})\s+"
+    r"|doi\s*:\s*10\.\d{4,9}/\S+\s+)+",
+    re.I,
+)
+_FILE_TAG_PREFIX_RE = re.compile(
+    r"^(?:\[?\s*(?:PDF|DOCX?|HTML|EPUB)\s*\]?\s*[:\-–—]?\s+)+",
+    re.I,
+)
+_ORPHAN_COLON_DASH_RE = re.compile(r":\s*[-–—]\s+")
+_SEO_PIPE_SUFFIX_RE = re.compile(
+    r"^(?P<main>.{18,}?)\s+\|\s+(?P<site>[A-Z][^\n|]{3,90})$"
+)
+_TITLE_PAREN_YEAR_RE = re.compile(r"\((?:[A-Za-z]{3,9}\s+)?((?:19|20)\d{2})\)")
+_TRAILING_PAREN_DATE_RE = re.compile(
+    r"\s*\((?:[A-Za-z]{3,9}\s+)?(?:19|20)\d{2}\)\s*$"
+)
+
+
+def split_seo_title_suffix(title: str) -> tuple[str, str]:
+    """Split ``Title | Institution - Site`` into ``(clean_title, site_label)``."""
+    raw = re.sub(r"\s+", " ", html.unescape(title or "")).strip()
+    m = _SEO_PIPE_SUFFIX_RE.match(raw)
+    if not m:
+        return raw, ""
+    return m.group("main").strip(), m.group("site").strip()
+
+
+def clean_record_title(title: str) -> str:
+    unescaped = html.unescape(title or "")
+    if "_" in unescaped and "http" not in unescaped.lower():
+        unescaped = unescaped.replace("_", " ")
+    cleaned, _ = split_seo_title_suffix(unescaped)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"^[\*\u2022]+\s+", "", cleaned)
+    cleaned = _FILE_TAG_PREFIX_RE.sub("", cleaned).strip()
+    cleaned = _DOC_STAMP_PREFIX_RE.sub("", cleaned).strip()
+    cleaned = _PUB_HEADER_STAMP_RE.sub("", cleaned).strip()
+    cleaned = _DATE_OR_DOI_STAMP_RE.sub("", cleaned).strip()
+    cleaned = _ORPHAN_COLON_DASH_RE.sub(": ", cleaned).strip()
+    return re.sub(r"\s{2,}", " ", cleaned)
+
+
+def _is_garbled_family(family: str, key: str = "", *, given: str = "") -> bool:
+    """Structural check for non-author artifacts leaked into creator fields."""
+    fam = (family or "").strip()
+    giv = (given or "").strip()
+    if not fam or not any(ch.isalpha() for ch in fam):
+        return True
+    if key and fam == key:
+        return True
+    if re.fullmatch(r"[A-Z0-9]{8}", fam) and any(ch.isdigit() for ch in fam):
+        return True
+    low = fam.casefold().strip(".,;:()[]{}")
+    if (
+        "http://" in low
+        or "https://" in low
+        or "@" in low
+        or low.endswith(".pdf")
+        or low.startswith("doi:")
+    ):
+        return True
+    if low in _PLACEHOLDER_CREATORS:
+        return True
+    if not giv and " " not in fam:
+        bare = fam.strip("()[]{}")
+        if bare.isupper() and len(bare) >= 2:
+            return False
+        if low in _NON_NAME_SINGLE_TOKENS:
+            return True
+    return False
+
+
 def _record_to_csl(key: str, rec: dict[str, Any]) -> dict[str, Any]:
     item_type = str(rec.get("item_type") or rec.get("type") or "")
+    raw_title = str(rec.get("title") or "")
+    _, seo_site = split_seo_title_suffix(raw_title)
+    cleaned_title = clean_record_title(raw_title)
     year = rec.get("year")
+    extracted_from_title = False
+    if not year:
+        date_str = str(rec.get("date") or "").strip()
+        dm = re.search(r"\b((?:19|20)\d{2})\b", date_str)
+        if dm:
+            year = int(dm.group(1))
+    if not year:
+        tm = _TITLE_PAREN_YEAR_RE.search(html.unescape(raw_title))
+        if tm:
+            year = int(tm.group(1))
+            extracted_from_title = True
     issued: dict[str, Any] = {}
     if year:
         try:
             issued = {"date-parts": [[int(year)]]}
         except (TypeError, ValueError):
             issued = {}
-    return {
+    if extracted_from_title and issued:
+        stripped_title = _TRAILING_PAREN_DATE_RE.sub("", cleaned_title).strip()
+        if stripped_title:
+            cleaned_title = stripped_title
+    container = html.unescape(
+        str(rec.get("publication_title") or rec.get("container-title") or "")
+    ).strip()
+    publisher = html.unescape(
+        str(rec.get("publisher") or rec.get("institution") or "")
+    ).strip()
+    if seo_site and not publisher and not container:
+        publisher = seo_site
+    authors: list[dict[str, str]] = _authors(rec, key=key)
+    if not authors and seo_site and not _is_garbled_family(seo_site, key):
+        authors = [{"literal": seo_site}]
+    entry: dict[str, Any] = {
         "id": key,
         "type": rec.get("type") or _ITEM_TYPE_TO_CSL.get(item_type, "article-journal"),
-        "title": rec.get("title") or "",
+        "title": cleaned_title,
         "DOI": rec.get("doi") or rec.get("DOI") or "",
         "URL": rec.get("url") or rec.get("URL") or "",
-        "container-title": rec.get("publication_title")
-        or rec.get("container-title")
-        or "",
+        "container-title": container,
         "issued": issued,
-        "author": _authors(rec),
     }
+    if publisher:
+        entry["publisher"] = publisher
+    if authors:
+        entry["author"] = authors
+    return entry
 
 
-def _authors(rec: dict[str, Any]) -> list[dict[str, str]]:
+def _authors(rec: dict[str, Any], *, key: str = "") -> list[dict[str, str]]:
     creators = rec.get("creators") or rec.get("authors") or rec.get("author") or []
     out: list[dict[str, str]] = []
     for row in creators:
         if isinstance(row, dict):
-            out.append(
-                {
-                    "family": str(row.get("lastName") or row.get("family") or ""),
-                    "given": str(row.get("firstName") or row.get("given") or ""),
-                }
-            )
+            if row.get("literal"):
+                lit = html.unescape(str(row.get("literal") or "")).strip()
+                if lit and not _is_garbled_family(lit, key):
+                    out.append({"literal": lit})
+                continue
+            fam = html.unescape(
+                str(
+                    row.get("lastName") or row.get("family") or row.get("name") or ""
+                )
+            ).strip()
+            giv = html.unescape(
+                str(row.get("firstName") or row.get("given") or "")
+            ).strip()
+            if _is_garbled_family(fam, key, given=giv):
+                continue
+            out.append({"family": fam, "given": giv})
         elif isinstance(row, str) and row.strip():
-            out.append({"family": row.strip()})
+            parts = html.unescape(row).split(",", 1)
+            fam = parts[0].strip()
+            giv = parts[1].strip() if len(parts) > 1 else ""
+            if _is_garbled_family(fam, key, given=giv):
+                continue
+            entry = {"family": fam}
+            if giv:
+                entry["given"] = giv
+            out.append(entry)
+    if not out:
+        first_auth = html.unescape(str(rec.get("first_author") or "")).strip()
+        if first_auth:
+            parts = first_auth.split(",", 1)
+            fam = parts[0].strip()
+            giv = parts[1].strip() if len(parts) > 1 else ""
+            if not _is_garbled_family(fam, key, given=giv):
+                entry = {"family": fam}
+                if giv:
+                    entry["given"] = giv
+                out.append(entry)
+    if not out:
+        inst = html.unescape(
+            str(rec.get("institution") or rec.get("publisher") or "")
+        ).strip()
+        if inst and not _is_garbled_family(inst, key):
+            out.append({"family": inst})
     return out
+
+
+def clean_author_label(
+    rec: dict[str, Any], *, key: str = "", fallback_author: str = ""
+) -> str:
+    """Return a clean surname or institutional creator label, or empty string."""
+    authors = _authors(rec, key=key)
+    if authors:
+        return str(
+            authors[0].get("family") or authors[0].get("literal") or ""
+        ).strip()
+    if fallback_author:
+        parts = html.unescape(fallback_author).split(",", 1)
+        fam = parts[0].strip()
+        giv = parts[1].strip() if len(parts) > 1 else ""
+        if fam and not _is_garbled_family(fam, key, given=giv):
+            return fam
+    _, seo_site = split_seo_title_suffix(str(rec.get("title") or ""))
+    if seo_site and not _is_garbled_family(seo_site, key):
+        return seo_site
+    return ""
 
 
 def load_cited_records(cfg: Config, cited: list[str]) -> dict[str, dict[str, Any]]:
@@ -314,19 +571,27 @@ def render_styled(
             styled_path=None, skipped="pandoc_missing", style_id=style_id
         )
     body, _raw_refs, tail = split_draft_for_citeproc(text)
+    cite_body = re.sub(
+        r"(\[@[A-Za-z0-9._-]+),\s*(?:abstract|body)\s*(\])",
+        r"\1\2",
+        body,
+        flags=re.IGNORECASE,
+    )
     cite_in = paper / "draft.citeproc-in.md"
     atomic_write_text(
         cite_in,
-        body.rstrip() + "\n\n# References\n\n::: {#refs}\n:::\n",
+        cite_body.rstrip() + "\n\n## References\n\n::: {#refs}\n:::\n",
     )
     styled = paper / "draft.styled.md"
     run = runner or subprocess.run
     result = run(
         [
             pandoc or "pandoc",
+            "-f",
+            "markdown-example_lists-fancy_lists",
             "-t",
-            "markdown",
-            "-s",
+            "gfm-raw_html",
+            "--wrap=none",
             "-C",
             f"--bibliography={paper / 'refs.json'}",
             f"--csl={csl_path}",
@@ -345,7 +610,10 @@ def render_styled(
             styled_path=None, skipped="pandoc_failed", style_id=style_id
         )
     if styled.is_file():
-        painted = styled.read_text(encoding="utf-8")
+        raw_painted = styled.read_text(encoding="utf-8")
+        painted = _ESCAPED_NUM_CITE_RE.sub(r"[\1]", raw_painted)
+        painted = _ESCAPED_PARENS_YEAR_RE.sub(r"(\1)", painted)
+        painted = _EMPTY_LINK_RE.sub(r"\1", painted)
         parts = [painted.rstrip()]
         if BANNER not in painted:
             parts.insert(0, f"<!-- {BANNER} -->")

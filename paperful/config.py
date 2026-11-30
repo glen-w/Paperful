@@ -469,6 +469,10 @@ class Config:
     factory_write_qa: bool = True
     factory_write_qa_max: int = 4
     factory_deepen: str = "unused"  # unused | off
+    factory_ai_model_timeout_s: float = 90.0
+    factory_critique_passes: int = 0  # 0 = auto (1 when >=5000 words, else 2)
+    factory_allow_synthetic_items: bool = False
+    factory_collect_min_relevance: float = 0.25
     searxng_base_url: str = ""
     # `paperful search` / Discover Web. CLI --max / --probe override when set.
     search_max: int = 20

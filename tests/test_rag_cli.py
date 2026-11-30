@@ -97,7 +97,12 @@ def _ingest(mirror, *extra):
 
 @pytest.mark.parametrize(
     "args",
-    [["rag", "ingest", "--library"], ["rag", "search", "krill"], ["ask", "krill?"]],
+    [
+        ["rag", "ingest", "--library"],
+        ["rag", "compact"],
+        ["rag", "search", "krill"],
+        ["ask", "krill?"],
+    ],
 )
 def test_verbs_refuse_when_rag_is_off(tmp_path, fakes, args):
     config = _write_config(tmp_path, rag="enabled = false")
@@ -112,10 +117,48 @@ def test_ingest_needs_a_scope(mirror):
 
 
 def test_search_and_ask_before_ingest_point_at_ingest(mirror):
-    for args in (["rag", "search", "krill"], ["ask", "krill?"]):
+    for args in (["rag", "search", "krill"], ["ask", "krill?"], ["rag", "compact"]):
         res = _run(args, mirror["config"])
         assert res.exit_code == 1
         assert "paperful rag ingest" in plain_text(res.stdout)
+
+
+def test_compact_vacuums_after_ingest(mirror):
+    _ingest(mirror)
+    res = _run(["rag", "compact"], mirror["config"])
+    out = plain_text(res.stdout)
+    assert res.exit_code == 0, out
+    assert "Compacted" in out and "passages" in out and "LanceDB" in out
+
+
+def test_compact_keeps_passages_searchable(mirror):
+    _ingest(mirror)
+    before = Ledger(ledger_path(mirror["cfg"])).keys()
+    res = _run(["rag", "compact"], mirror["config"])
+    assert res.exit_code == 0, plain_text(res.stdout)
+    assert Ledger(ledger_path(mirror["cfg"])).keys() == before
+    search = _run(["rag", "search", "krill", "-k", "5"], mirror["config"])
+    out = plain_text(search.stdout)
+    assert search.exit_code == 0, out
+    assert "AAAA1111" in out
+
+
+def test_fmt_bytes_and_dir_bytes(tmp_path):
+    from paperful.rag_cmd import _dir_bytes, _fmt_bytes
+
+    assert _fmt_bytes(0) == "0 B"
+    assert _fmt_bytes(512) == "512 B"
+    assert _fmt_bytes(1024) == "1.0 KB"
+    assert _fmt_bytes(1536) == "1.5 KB"
+    assert _fmt_bytes(1024 * 1024) == "1.0 MB"
+    missing = tmp_path / "no-such"
+    assert _dir_bytes(missing) == 0
+    folder = tmp_path / "idx"
+    nested = folder / "a"
+    nested.mkdir(parents=True)
+    (nested / "x.bin").write_bytes(b"abcd")
+    (folder / "y.bin").write_bytes(b"ef")
+    assert _dir_bytes(folder) == 6
 
 
 def test_ask_needs_the_llm_switch(tmp_path, monkeypatch):

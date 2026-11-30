@@ -212,6 +212,26 @@ def test_denied_and_transport_failures(cfg, pdf, scripted):
     assert "RuntimeError" in Attacher(cfg, StubZL()).attach("P", pdf).reason
 
 
+def test_attacher_keeps_localhost_host_header_for_docker_zotero(
+    cfg, monkeypatch
+):
+    from paperful.zot import ZoteroLocal, _ZOTERO_LOCAL_HOST_HEADER
+
+    monkeypatch.setenv("PAPERFUL_ZOTERO_HOST", "host.docker.internal")
+    attacher = Attacher(cfg, ZoteroLocal())
+    hooks = attacher.zl.zot.client.event_hooks.get("request") or []
+    assert hooks
+
+    class _Req:
+        def __init__(self):
+            self.headers = {}
+
+    req = _Req()
+    hooks[-1](req)
+    assert req.headers["Host"] == _ZOTERO_LOCAL_HOST_HEADER
+    assert attacher.zl.zot.endpoint.endswith(":23119/api")
+
+
 def test_supports_write_swallows_ping_errors(cfg):
     class Broken(StubZL):
         def ping(self):

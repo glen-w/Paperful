@@ -97,9 +97,11 @@ def strengthen_outline(
                         f"outline_gap without a passage: {finding.get('quote') or finding.get('message') or 'unnamed'}"
                     )
                 continue
-            heading = str(
-                finding.get("heading") or finding.get("quote") or "Added section"
-            ).lstrip("#").strip()
+            heading = (
+                str(finding.get("heading") or finding.get("quote") or "Added section")
+                .lstrip("#")
+                .strip()
+            )
             parent = _parent_heading(finding, sections)
             sub = {
                 "heading": heading,
@@ -130,10 +132,17 @@ def strengthen_outline(
 
     option = dict(option)
     for section in sections:
-        section["locators"] = unique_locators(list(section.get("locators") or []))
-        for sub in section.get("subsections") or []:
+        sec_locs = section.get("locators")
+        section["locators"] = unique_locators(
+            list(sec_locs) if isinstance(sec_locs, list) else []
+        )
+        subs_raw = section.get("subsections")
+        for sub in subs_raw if isinstance(subs_raw, list) else []:
             if isinstance(sub, dict):
-                sub["locators"] = unique_locators(list(sub.get("locators") or []))
+                sub_locs = sub.get("locators")
+                sub["locators"] = unique_locators(
+                    list(sub_locs) if isinstance(sub_locs, list) else []
+                )
     option["sections"] = sections
     option["question"] = question
     option["approach"] = approach
@@ -151,6 +160,7 @@ def strengthen_outline(
         option=option,
         fingerprint=fingerprint,
         public_metadata_dois=list(existing.get("public_metadata_dois") or []),
+        public_metadata_keys=list(existing.get("public_metadata_keys") or []),
     )
     selection = load_selection(path)
     selection["outline_revised"] = True

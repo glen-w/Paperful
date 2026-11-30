@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -44,7 +45,7 @@ _PDF_FILETYPES = frozenset({"pdf", "true", "on", "1"})
 _HTML_FILETYPES = frozenset({"none", "both", "html", "off"})
 
 
-def parse_hosts(raw: str | list[str] | None) -> list[str]:
+def parse_hosts(raw: str | Sequence[str] | None) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, str):

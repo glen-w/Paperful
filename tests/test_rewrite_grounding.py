@@ -6,7 +6,9 @@ from paperful.rewrite_grounding import (
     apply_freeze,
     cites_ok,
     freeze_preserved,
+    freeze_preserved_dedupe,
     freeze_tokens,
+    freeze_tokens_canonical,
     placeholders_in,
     thaw,
 )
@@ -150,3 +152,28 @@ def test_sidecar_rebands_to_unique_model_quote():
     assert "REPLACEDte" not in out
     assert "REPLACED" in out
     assert "model-quote" not in out
+
+
+def test_canonical_freeze_allows_duplicate_merge_and_rejects_lost_cite():
+    dup = (
+        "The BBNJ Agreement was adopted in 2023 [@QNWBSYGU, p. 2]. "
+        "The BBNJ Agreement was adopted by consensus in 2023 [@QNWBSYGU, p. 2]."
+    )
+    frozen, mapping = freeze_tokens_canonical(dup)
+    assert thaw(frozen, mapping) == dup
+    cites = [t for t in mapping if t.startswith("«PFC")]
+    nums = [t for t in mapping if t.startswith("«PFN")]
+    assert len(cites) == 1
+    assert len(nums) == 1
+    merged = f"The BBNJ Agreement was adopted by consensus in {nums[0]} {cites[0]}."
+    assert freeze_preserved_dedupe(
+        selected_frozen=frozen, reply=merged, mapping=mapping
+    )
+    lost_cite = f"The BBNJ Agreement was adopted by consensus in {nums[0]}."
+    assert not freeze_preserved_dedupe(
+        selected_frozen=frozen, reply=lost_cite, mapping=mapping
+    )
+    invented = merged + " «PFN999»"
+    assert not freeze_preserved_dedupe(
+        selected_frozen=frozen, reply=invented, mapping=mapping
+    )

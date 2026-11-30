@@ -205,3 +205,101 @@ def test_run_ai_model_missing_spec_is_none(monkeypatch):
 
 def test_binoculars_prefetch_repos():
     assert BINOCULARS_MODELS == ("tiiuae/falcon-7b", "tiiuae/falcon-7b-instruct")
+
+
+def test_wave5_detailed_timeout_and_sampling(monkeypatch):
+    from paperful.peer_review_ai_model import (
+        MAX_AI_MODEL_CHARS,
+        last_ai_model_status,
+        run_ai_model_detailed,
+        sample_for_ai_model,
+    )
+
+    huge = ("Paragraph one sentence. " * 2000) + "\n\n" + ("Tail sentence. " * 2000)
+    sampled = sample_for_ai_model(huge)
+    assert len(sampled) <= MAX_AI_MODEL_CHARS + 16
+    assert "Paragraph one" in sampled and "Tail sentence" in sampled
+
+    class FakeParent:
+        def poll(self, timeout: float) -> bool:
+            return False
+
+        def close(self) -> None:
+            return None
+
+    class FakeChild:
+        def close(self) -> None:
+            return None
+
+    class FakeProc:
+        def start(self) -> None:
+            return None
+
+        def is_alive(self) -> bool:
+            return False
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+        def join(self, timeout: float | None = None) -> None:
+            return None
+
+    class FakeCtx:
+        def Pipe(self, duplex: bool = True):
+            return FakeParent(), FakeChild()
+
+        def Process(self, **kwargs):
+            return FakeProc()
+
+    monkeypatch.setattr(
+        "paperful.peer_review_ai_model.multiprocessing.get_context",
+        lambda _name: FakeCtx(),
+    )
+    monkeypatch.setattr(
+        "paperful.peer_review_ai_model.importlib.util.find_spec",
+        lambda _name: object(),
+    )
+    res = run_ai_model_detailed("test text", timeout_s=0.05)
+    assert res.status == "timeout"
+    assert res.as_dict() is None
+    assert last_ai_model_status()["status"] == "timeout"
+
+
+def test_build_peer_review_forwards_factory_ai_model_timeout(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from paperful.config import load_config
+    from paperful.peer_review import build_peer_review
+
+    seen_timeouts: list[float] = []
+
+    def fake_run_ai_model(text: str, *, timeout_s: float = 90.0):
+        seen_timeouts.append(timeout_s)
+        return {"backend": "binoculars", "score": 0.77}
+
+    monkeypatch.setattr(
+        "paperful.peer_review_ai_model.run_ai_model", fake_run_ai_model
+    )
+    doc = tmp_path / "draft.md"
+    doc.write_text("# Sample\n\nA short test manuscript paragraph.\n", encoding="utf-8")
+    cfg = replace(
+        load_config(None),
+        out_dir=tmp_path / "out",
+        state_dir=tmp_path / "state",
+        factory_ai_model_timeout_s=17.5,
+    )
+    report = build_peer_review(
+        cfg,
+        file_path=doc,
+        offline=True,
+        dry_run=True,
+        use_llm=False,
+        use_vale=False,
+        use_ai_model=True,
+    )
+    assert seen_timeouts == [17.5]
+    assert report["ai_model"] == {"backend": "binoculars", "score": 0.77}
+

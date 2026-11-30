@@ -446,6 +446,42 @@ def test_pack_dir_missing_is_empty(tmp_path):
     assert load_pack_dir(missing) == []
 
 
+def test_pack_dir_skips_non_toml_and_nested_files(tmp_path):
+    packs = tmp_path / "packs"
+    nested = packs / "nested"
+    nested.mkdir(parents=True)
+    (packs / "keep.toml").write_text(
+        """
+[[grey_playbooks]]
+name = "keep"
+kind = "rewrite"
+hosts = ["keep.test"]
+url_re = '(?i)keep\\.test/(?P<id>\\d+)'
+pdf_template = "https://keep.test/{id}.pdf"
+""",
+        encoding="utf-8",
+    )
+    (packs / "notes.md").write_text("not a pack\n", encoding="utf-8")
+    (packs / "learned.json").write_text("[]\n", encoding="utf-8")
+    (nested / "hidden.toml").write_text(
+        """
+[[grey_playbooks]]
+name = "nested"
+kind = "rewrite"
+hosts = ["nested.test"]
+url_re = '(?i)nested\\.test/(?P<id>\\d+)'
+pdf_template = "https://nested.test/{id}.pdf"
+""",
+        encoding="utf-8",
+    )
+    books = load_pack_dir(packs)
+    assert [p.name for p in books] == ["keep"]
+    assert (
+        apply_rewrite("https://keep.test/9", books) == "https://keep.test/9.pdf"
+    )
+    assert apply_rewrite("https://nested.test/9", books) is None
+
+
 def test_pack_dir_loads_and_merges(tmp_path):
     packs = tmp_path / "packs"
     packs.mkdir()

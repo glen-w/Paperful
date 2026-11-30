@@ -252,3 +252,133 @@ def test_verify_latex_and_banner(tmp_path: Path):
     problems = verify_factory_output(root)
     assert any("BANNER" in p for p in problems)
     assert any("cite" in p.lower() for p in problems)
+
+
+def test_wave1_heading_lock_split_repair_and_contract_rollback(
+    tmp_path: Path, monkeypatch
+):
+    from paperful.config import Config
+    from paperful.factory import finish as finish_mod
+    from paperful.factory.assess import heading_word_counts
+    from paperful.factory.contract import (
+        CORPUS_METHODS_CLOSE,
+        CORPUS_METHODS_OPEN,
+        body_sentence_problems,
+    )
+
+    # 1. Body H1 headings after title are normalized, preventing section merges.
+    corrupted = (
+        "# Paper Title\n\n"
+        "## Marine genetic resources\n\nFirst claim [@GOLDHOLD, p. 1].\n\n"
+        "# Area-based management tools\n\nSecond claim [@GOLDHOLD, p. 2].\n"
+    )
+    counts = heading_word_counts(corrupted)
+    assert "Marine genetic resources" in counts
+    assert "Area-based management tools" in counts
+
+    # 2. Split lead clause inherits paragraph's trailing marker; trailing uncited fails.
+    split_para = (
+        "EIAs identify planned impacts before execution. "
+        "This process informs decisions [@GOLDHOLD, p. 1]."
+    )
+    repaired = finish_mod.attach_split_clause_markers(split_para)
+    assert body_sentence_problems(repaired, allowed={"GOLDHOLD"}) == []
+    trailing_uncited = (
+        "EIAs identify planned impacts [@GOLDHOLD, p. 1]. "
+        "This methodology facilitates rigorous analysis."
+    )
+    repaired_bad = finish_mod.attach_split_clause_markers(trailing_uncited)
+    assert any(
+        "missing terminal marker" in p
+        for p in body_sentence_problems(repaired_bad, allowed={"GOLDHOLD"})
+    )
+
+    # 3. Corpus-methods blocks validate numbers against corpus_hay without fake [@KEY].
+    methods_doc = (
+        "# Title\n\n## Methods\n\n"
+        f"{CORPUS_METHODS_OPEN}\n"
+        "This review indexed 4 held PDFs from 2016 to 2021.\n"
+        f"{CORPUS_METHODS_CLOSE}\n"
+    )
+    assert (
+        body_sentence_problems(
+            methods_doc,
+            allowed={"GOLDHOLD"},
+            corpus_hay="held 4 year_span 2016 2021",
+        )
+        == []
+    )
+    assert any(
+        "corpus-methods unverified number" in p
+        for p in body_sentence_problems(
+            methods_doc,
+            allowed={"GOLDHOLD"},
+            corpus_hay="held 4 year_span 2020 2021",
+        )
+    )
+
+    # 4. compose_by_section strips LLM-invented H1/H2 headings and preserves ## heading.
+    cfg = Config(out_dir=tmp_path / "out", state_dir=tmp_path / "state")
+    cfg.llm_enabled = True
+    cfg.factory_enabled = True
+    monkeypatch.setattr("paperful.llm.get_client", lambda _c: object())
+    monkeypatch.setattr(finish_mod, "finish_llm_timeout", lambda _c: 1.0)
+
+    def fake_chat(_client, req):
+        user = req.messages[0]["content"]
+        body = user.split("\n\n", 2)[-1]
+        return "# Area-based management tools\n\n## Rogue Sub\n\n" + body
+
+    monkeypatch.setattr("paperful.llm.client.chat", fake_chat)
+    src = (
+        f"<!-- {BANNER} -->\n\n# Review\n\n"
+        "## Area-based management tools\n\n"
+        "Spatial measures conserve habitats [@GOLDHOLD, p. 1].\n"
+    )
+    composed, stats = finish_mod.compose_by_section(
+        cfg, src, {"allowed_keys": {"GOLDHOLD"}}
+    )
+    assert stats["rewritten"] == 1
+    assert "## Area-based management tools" in composed
+    assert "## Rogue Sub" not in composed
+    assert "\n# Area-based management tools" not in composed
+
+    # 5. finish_draft rolls back any hygiene step that introduces uncited sentences.
+    paper = tmp_path / "state" / "factory" / "rb1" / "paper"
+    paper.mkdir(parents=True)
+    (paper / "draft.md").write_text(src, encoding="utf-8")
+
+    def rogue_step(_c, working, _ctx):
+        return {
+            "text": working.read_text(encoding="utf-8")
+            + "\nUncited hallucinated sentence without marker.\n"
+        }
+
+    res = finish_mod.finish_draft(
+        cfg,
+        factory_id="rb1",
+        option={"option_id": 1, "allowed_keys": ["GOLDHOLD"]},
+        selection={"allowed_keys": ["GOLDHOLD"]},
+        steps={"compose": rogue_step},
+    )
+    final_text = res.draft_path.read_text(encoding="utf-8")
+    assert "Uncited hallucinated sentence" not in final_text
+    assert "compose_contract_reverted" in res.skipped
+
+
+def test_verify_factory_output_styled_references_contract(tmp_path: Path):
+    test_verify_factory_output_honest_draft(tmp_path)
+    root = tmp_path / "factory" / "run1"
+    styled = root / "paper" / "draft.styled.md"
+    styled.write_text(
+        f"<!-- {BANNER} -->\n\n# Gold\n\nTwelve interviews were coded [1].\n\n## References\n\n<!-- engine: pandoc-citeproc -->\n",
+        encoding="utf-8",
+    )
+    probs = verify_factory_output(root, hay="Twelve interviews were coded in 2020")
+    assert "draft.styled.md has empty References" in probs
+
+    styled.write_text(
+        f"<!-- {BANNER} -->\n\n# Gold\n\nTwelve interviews were coded [1].\n\n## References\n\n[1] Gold (2020). Held.\n",
+        encoding="utf-8",
+    )
+    assert verify_factory_output(root, hay="Twelve interviews were coded in 2020") == []

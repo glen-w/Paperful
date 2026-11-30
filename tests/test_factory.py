@@ -25,6 +25,7 @@ from paperful.factory.finish import (
     apply_claim_check,
     comment_retracted,
     grounded_stuff_insert,
+    assemble_plain_sidecar,
     sidecar_keep,
     tell_loop_keep,
     write_plain_sidecar,
@@ -95,6 +96,13 @@ def test_parse_admit_tokens():
     names_oa, sci_oa = sources_for_admit(parse_admit("oa"))
     assert "ezproxy" not in names_oa
     assert sci_oa is False
+    names_campus, sci_campus = sources_for_admit(parse_admit("campus"))
+    assert "ezproxy" in names_campus
+    assert sci_campus is False
+    names_scholar, sci_scholar = sources_for_admit(parse_admit("oa,scholar"))
+    assert "scholar" in names_scholar
+    assert "ezproxy" not in names_scholar
+    assert sci_scholar is False
 
 
 def test_golden_cursor_keys():
@@ -280,6 +288,7 @@ def test_cli_factory_help_lists_admit():
         res = runner.invoke(cli.app, ["factory", "--help"])
     assert res.exit_code == 0, res.stdout
     assert "--admit" in (res.stdout or "")
+    assert "--skip-collect" in (res.stdout or "")
 
 
 def test_collect_admit_all_records_fetch_sources(tmp_path: Path):
@@ -1583,6 +1592,29 @@ def test_plain_sidecar_writes_keep_safe_copy(tmp_path: Path):
     assert not dest.is_file()
 
 
+def test_sidecar_keep_rejects_marker_drift():
+    original = "A claim [@AAAAAAAA, p. 1]. Next [@BBBBBBBB, p. 2].\n"
+    allowed = {"AAAAAAAA", "BBBBBBBB"}
+    assert not sidecar_keep(original, "", allowed=allowed)
+    assert not sidecar_keep(
+        original, "A claim [@BBBBBBBB, p. 2]. Next [@AAAAAAAA, p. 1].\n", allowed=allowed
+    )
+    assert not sidecar_keep(
+        original, "A claim [@AAAAAAAA, p. 1]. Next [@CCCCCCCC, p. 2].\n", allowed=allowed
+    )
+    assert not sidecar_keep(original, "Only one [@AAAAAAAA, p. 1].\n", allowed=allowed)
+
+
+def test_assemble_plain_sidecar_inserts_note_once():
+    edited = f"<!-- {BANNER} -->\n\n# T\n\nA claim [@AAAAAAAA, p. 1].\n"
+    text = assemble_plain_sidecar("canonical unused", edited)
+    assert text.count(PLAIN_SIDECAR_NOTE) == 1
+    assert text.startswith(f"<!-- {BANNER} -->")
+    assert text.endswith("\n")
+    again = assemble_plain_sidecar("x", text)
+    assert again.count(PLAIN_SIDECAR_NOTE) == 1
+
+
 def test_finish_plain_sidecar_step_writes_file(tmp_path: Path, monkeypatch):
     from paperful.factory.finish import FINISH_STEP_ORDER, default_finish_steps, finish_draft
 
@@ -1824,6 +1856,22 @@ def test_gates_none_auto_picks_and_writes(tmp_path: Path, monkeypatch):
     draft = tmp_path / "state" / "factory" / factory_id / "paper" / "draft.md"
     assert draft.is_file()
     assert "[@AAAAAAAA" in draft.read_text(encoding="utf-8")
+    telem = json.loads(
+        (
+            tmp_path / "state" / "factory" / factory_id / "paper" / "telemetry.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert {
+        "queries_s",
+        "rag_ingest_s",
+        "collect_s",
+        "options_s",
+        "strengthen_s",
+        "write_s",
+        "hygiene_s",
+        "cite_s",
+    } <= set(telem["stage_timings"])
+    assert isinstance(telem.get("total_elapsed_s"), (int, float))
 
 
 def test_finish_stop_after_claim_check(tmp_path: Path):

@@ -828,23 +828,66 @@ def build_peer_review(
         findings.extend(vale_findings)
     ai_model_meta: dict[str, Any] | None = None
     if use_ai_model:
-        say("AI-text model (Binoculars) on full extract…")
-        ai_result = run_ai_model(doc.text or "")
+        import inspect
+
+        from .peer_review_ai_model import last_ai_model_status, run_ai_model as _run_ai
+
+        say("AI-text model (Binoculars) on extract sample…")
+        ai_timeout = float(getattr(cfg, "factory_ai_model_timeout_s", 90.0) or 90.0)
+        if "timeout_s" in inspect.signature(_run_ai).parameters:
+            ai_result = _run_ai(doc.text or "", timeout_s=ai_timeout)
+        else:
+            ai_result = _run_ai(doc.text or "")
         if ai_result is None:
-            findings.append(
-                make_finding(
-                    code="ai_model_unavailable",
-                    severity="info",
-                    lane="suggested",
-                    loc="document",
-                    detail=(
-                        "Optional AI-text model extra is not installed "
-                        "(Binoculars / torch). Heuristic tells still ran."
-                    ),
-                    source="ai_model",
+            st = last_ai_model_status()
+            reason_kind = str(st.get("status") or "not_installed")
+            if reason_kind == "timeout":
+                t_val = st.get("timeout_s") or 90
+                findings.append(
+                    make_finding(
+                        code="ai_model_timeout",
+                        severity="info",
+                        lane="suggested",
+                        loc="document",
+                        detail=(
+                            f"Optional AI-text model (Binoculars) timed out after "
+                            f"{t_val:g}s. Heuristic tells still ran."
+                        ),
+                        source="ai_model",
+                    )
                 )
-            )
-            ai_model_meta = {"skipped": "unavailable"}
+                ai_model_meta = {"skipped": "timeout", "timeout_s": t_val}
+            elif reason_kind == "error":
+                err_msg = str(st.get("detail") or "load_error")
+                findings.append(
+                    make_finding(
+                        code="ai_model_unavailable",
+                        severity="info",
+                        lane="suggested",
+                        loc="document",
+                        detail=(
+                            f"Optional AI-text model failed offline load ({err_msg}). "
+                            "Heuristic tells still ran."
+                        ),
+                        source="ai_model",
+                    )
+                )
+                ai_model_meta = {"skipped": "error", "detail": err_msg}
+            else:
+                findings.append(
+                    make_finding(
+                        code="ai_model_unavailable",
+                        severity="info",
+                        lane="suggested",
+                        loc="document",
+                        detail=(
+                            "Optional AI-text model extra is not installed "
+                            "(Binoculars / torch). Heuristic tells still ran."
+                        ),
+                        source="ai_model",
+                    )
+                )
+                ai_model_meta = {"skipped": "unavailable"}
         else:
             findings.append(
                 make_finding(

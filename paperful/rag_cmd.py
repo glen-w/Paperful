@@ -153,6 +153,46 @@ def run_rag_ingest(
         console.print("Run without --dry-run to build the index.")
 
 
+def _dir_bytes(path: Path) -> int:
+    if not path.is_dir():
+        return 0
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def _fmt_bytes(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            if unit == "B":
+                return f"{int(size)} {unit}"
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{n} B"
+
+
+def run_rag_compact(
+    console: Console,
+    config: Any,
+) -> None:
+    """Drop leftover Lance fragments. Does not change what is indexed."""
+    from . import cli_runtime as cli_mod
+
+    from .rag.index import index_dir
+
+    cfg = cli_mod._cfg(config)
+    cli_mod._rag_require(cfg)
+    folder = index_dir(cfg) / "lancedb"
+    before = _dir_bytes(folder)
+    index = cli_mod._rag_open(cfg)[0]
+    rows = index.count()
+    index.finish()
+    after = _dir_bytes(folder)
+    console.print(
+        f"Compacted {rows} passages. LanceDB was {_fmt_bytes(before)}, "
+        f"now {_fmt_bytes(after)}."
+    )
+
+
 def run_rag_status(
     console: Console,
     json_out: Any,

@@ -17,7 +17,7 @@ _SIMPLE_MAX_CHARS = 80
 _QUERY_MAX_CHARS = 120
 _OUTLINE_MARKERS = re.compile(
     r"(?i)\b("
-    r"organis[ez]|sections?\s+on|around the|package[- ]deal|"
+    r"organis[ez]|sections?\s+on|around the|structured\s+around|divided\s+into|"
     r"add dedicated|emphasis on|narrative review|working paper|"
     r"literature review|organise the paper|organize the paper"
     r")\b|\(\s*1\s*\)|^\s*\d+[\.)]\s",
@@ -111,7 +111,9 @@ def distill_queries(
         max_q=max_q,
     )
     if not cleaned:
-        return _fallback(text, max_q=max_q, note="queries_fallback:empty_after_validate")
+        return _fallback(
+            text, max_q=max_q, note="queries_fallback:empty_after_validate"
+        )
 
     core = core_raw or _fallback_core(cleaned[0])
     if core and cleaned[0].casefold() != core.casefold():
@@ -216,7 +218,7 @@ def _distill_prompt(text: str, *, max_q: int) -> str:
         "Distill this academic writing brief into OpenAlex keyword searches. "
         f'Return JSON {{"core": "...", "queries": ["...", ...]}} with 1-{max_q} '
         "short queries. Prefer a short core topic plus core-anchored facet "
-        'queries (for example "BBNJ" AND "marine genetic resources") when the '
+        'queries (for example "<core topic>" AND "<subtopic>") when the '
         "brief lists elements or sections. No full sentences. No words like "
         "organise, narrative review, or add dedicated sections. Brief:\n"
         f"{text}"
@@ -236,9 +238,7 @@ def _default_complete_json(cfg: Config) -> CompleteJson:
                     model=cfg.llm_model,
                     prompt=prompt,
                     json_mode=True,
-                    num_ctx=ctx_tokens_for(
-                        prompt, max_num_ctx=cfg.llm_max_num_ctx
-                    ),
+                    num_ctx=ctx_tokens_for(prompt, max_num_ctx=cfg.llm_max_num_ctx),
                 )
             )
         except LLMClientError as exc:

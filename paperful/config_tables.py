@@ -1152,6 +1152,10 @@ FACTORY_TOML_KEYS = frozenset(
         "write_qa",
         "write_qa_max",
         "deepen",
+        "ai_model_timeout_s",
+        "critique_passes",
+        "allow_synthetic_items",
+        "collect_min_relevance",
     }
 )
 
@@ -1337,6 +1341,22 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
                 lambda v: max(1, min(8, int(v))),
             ),
             ("deepen", "factory_deepen", _factory_deepen),
+            (
+                "ai_model_timeout_s",
+                "factory_ai_model_timeout_s",
+                lambda v: max(5.0, float(v)),
+            ),
+            (
+                "critique_passes",
+                "factory_critique_passes",
+                lambda v: max(0, min(3, int(v))),
+            ),
+            ("allow_synthetic_items", "factory_allow_synthetic_items", bool),
+            (
+                "collect_min_relevance",
+                "factory_collect_min_relevance",
+                lambda v: max(0.0, min(1.0, float(v))),
+            ),
         ],
     )
 

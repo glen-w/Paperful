@@ -183,6 +183,17 @@ def test_manifest_latest_record_wins_and_resume_logic(tmp_path):
     assert "last_run" not in bare and "linked_url" not in bare
 
 
+def test_manifest_later_error_reopens_a_previous_ok(tmp_path):
+    path = tmp_path / "manifest.jsonl"
+    m = Manifest(path)
+    m.write(Record(itemKey="K1", status=STATUS_OK, path="/tmp/a.pdf", source="oa"))
+    assert not m.should_process("K1", retry_failed=False)
+    m.write(Record(itemKey="K1", status=STATUS_ERROR, reason="disk full"))
+    reloaded = Manifest(path)
+    assert reloaded.get("K1").status == STATUS_ERROR
+    assert reloaded.should_process("K1", retry_failed=False)
+
+
 def test_manifest_retries_captcha_and_holds_no_identifier(tmp_path):
     path = tmp_path / "manifest.jsonl"
     m = Manifest(path)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,69 +46,81 @@ class OptionResult:
 
 
 _KEY_RE = re.compile(r"^[A-Z0-9]{8}$")
-_RECENCY_PROMPT = re.compile(
-    r"(?i)\bsince\b.{0,40}\badopt|\bpost[- ]adoption\b|\bsince 2023\b"
+_EXPLICIT_RECENCY_YEAR_RE = re.compile(
+    r"(?i)\b(?:since|after|from|post[- ]?)\s*((?:19|20)\d{2})\b|"
+    r"\b((?:19|20)\d{2})\s*[–—-]\s*(?:present|now|current|(?:19|20)\d{2})\b"
 )
-_PROMPT_SECTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)marine genetic|benefit[- ]shar"), "marine genetic"),
-    (re.compile(r"(?i)area[- ]based|marine protected"), "area-based"),
-    (re.compile(r"(?i)environmental impact"), "environmental impact"),
-    (re.compile(r"(?i)capacity[- ]build|transfer of marine technology"), "capacity"),
-    (re.compile(r"(?i)institutional"), "institutional"),
-    (re.compile(r"(?i)cross[- ]cutting"), "cross-cutting"),
+_RELATIVE_YEARS_RE = re.compile(
+    r"(?i)\b(?:in\s+the\s+|over\s+the\s+)?(?:last|past)\s+(\d{1,2})\s+years?\b"
 )
-_REVIEW_SKELETON: tuple[str, ...] = ("abstract", "methods", "policy implication")
-_HEADING_DISPLAY: dict[str, str] = {
-    "marine genetic": "Marine genetic resources and benefit-sharing",
-    "area-based": "Area-based management tools, including marine protected areas",
-    "environmental impact": "Environmental impact assessments",
-    "capacity": "Capacity-building and transfer of marine technology",
-    "institutional": "Institutional arrangements",
-    "cross-cutting": "Cross-cutting themes",
-}
-_HEADING_ALIASES: dict[str, tuple[str, ...]] = {
-    "marine genetic": (
-        "mgr",
-        "mgra",
-        "marine genetic resource",
-        "benefit-sharing",
-        "benefit sharing",
-    ),
-    "area-based": (
-        "abmt",
-        "abmts",
-        "area based",
-        "marine protected",
-        "mpa",
-    ),
-    "environmental impact": ("eia", "environmental assessment"),
-    "capacity": (
-        "capacity-building",
-        "capacity building",
-        "transfer of marine technology",
-        "marine technology",
-    ),
-    "institutional": ("institution", "governance", "conference of the parties"),
-    "cross-cutting": ("cross cutting", "crosscutting", "interlinked"),
-}
+_ANY_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_ADOPTION_RECENCY_CUE_RE = re.compile(
+    r"(?i)\bsince\b.{0,40}\b(?:adopt|enact|publish|launch|introduc)|\bpost[- ]adoption\b"
+)
+_SECTIONS_ON_RE = re.compile(
+    r"(?i)\b(?:add\s+)?(?:dedicated\s+)?sections?\s+(?:on|covering|for)\s+([^.?!]+)"
+)
+_PAREN_ENUM_RE = re.compile(r"\(\s*\d+\s*\)\s*([^();.?!]{3,100})")
+_LEADING_LIST_MARKER_RE = re.compile(
+    r"^\s*(?:\(\s*\d+\s*\)|\d+[.)]|[-*•]|and\b)\s*", re.I
+)
+_FACET_CONTAINER_STOP = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "for",
+        "to",
+        "with",
+        "by",
+        "from",
+        "including",
+        "include",
+        "includes",
+        "such",
+        "as",
+        "section",
+        "sections",
+        "dedicated",
+        "theme",
+        "themes",
+        "element",
+        "elements",
+        "aspect",
+        "aspects",
+        "facet",
+        "facets",
+        "part",
+        "parts",
+        "issue",
+        "issues",
+        "topic",
+        "topics",
+    }
+)
 _BRIEFING_SECTIONS: tuple[tuple[str, str], ...] = (
     (
-        "Named techniques and approaches",
-        "Name the techniques and approaches in the passages that address the "
-        "operator prompt. Skip database search strategies and hit counts.",
+        "Core approaches and techniques",
+        "Name the specific approaches, methods, or interventions in the passages "
+        "that address the operator prompt. Skip database search hit counts.",
     ),
     (
-        "Evidence of benefit and for whom",
-        "Report what the held studies found for those techniques, including "
-        "who was treated, when the passages distinguish bipolar II.",
+        "Empirical findings and context",
+        "Report what the cited studies found for those approaches, including "
+        "populations, settings, or conditions distinguished in the passages.",
     ),
     (
-        "Delivery and adjuncts",
-        "Note how approaches are combined, delivered, or supported in the passages.",
+        "Implementation and combinations",
+        "Note how approaches are operationalised, combined, or delivered in the passages.",
     ),
     (
-        "Limits of the held evidence",
-        "State caveats the passages themselves support. No absence claims.",
+        "Scope and limitations",
+        "State caveats and boundary conditions the passages themselves support. No absence claims.",
     ),
 )
 
@@ -137,55 +151,197 @@ def cover_key_cap(n_held: int, cfg: Config | None = None) -> int:
 
 
 def recency_year_for(prompt: str) -> int | None:
-    return 2023 if _RECENCY_PROMPT.search(prompt or "") else None
+    """Extract an explicit recency cutoff year from any prompt, or None if open-ended."""
+    text = prompt or ""
+    explicit = _EXPLICIT_RECENCY_YEAR_RE.search(text)
+    if explicit:
+        yr_str = explicit.group(1) or explicit.group(2)
+        if yr_str:
+            return int(yr_str)
+    rel = _RELATIVE_YEARS_RE.search(text)
+    if rel:
+        from datetime import datetime, timezone
+
+        span = int(rel.group(1))
+        if 1 <= span <= 50:
+            return datetime.now(timezone.utc).year - span
+    if _ADOPTION_RECENCY_CUE_RE.search(text):
+        years = [int(y) for y in _ANY_YEAR_RE.findall(text)]
+        if years:
+            return max(years)
+    return None
+
+
+def _clean_facet_phrase(raw: str) -> str:
+    cleaned = _LEADING_LIST_MARKER_RE.sub("", (raw or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,;:")
+    return cleaned
 
 
 def prompt_required_headings(prompt: str) -> list[str]:
-    text = prompt or ""
-    return [label for pattern, label in _PROMPT_SECTIONS if pattern.search(text)]
+    """Extract explicitly enumerated section/facet requests syntactically.
+
+    Returns ``[]`` for open-ended prompts so the LLM proposer can design
+    topic-appropriate headings without rigid pre-baked templates.
+    """
+    text = (prompt or "").strip()
+    if not text:
+        return []
+    found: list[str] = []
+
+    for sent in re.split(r"(?<=[.?!])\s+", text):
+        if ";" in sent:
+            first_semi = sent.find(";")
+            colon = sent.rfind(":", 0, first_semi)
+            list_body = sent[colon + 1 :] if colon >= 0 else sent
+            parts = [_clean_facet_phrase(p) for p in list_body.split(";")]
+            valid = [
+                p
+                for p in parts
+                if 3 <= len(p) <= 110
+                and len(p.split()) <= 14
+                and not re.match(
+                    r"(?i)^(?:write|draft|produce|organis[ez]|prepare)\b", p
+                )
+            ]
+            if len(valid) >= 2:
+                found.extend(valid)
+
+    if not found:
+        paren_items = [_clean_facet_phrase(m) for m in _PAREN_ENUM_RE.findall(text)]
+        valid_paren = [
+            p for p in paren_items if 3 <= len(p) <= 100 and len(p.split()) <= 14
+        ]
+        if len(valid_paren) >= 2:
+            found.extend(valid_paren)
+
+    if not found:
+        for sent in re.split(r"(?<=[.?!])\s+", text):
+            if ":" in sent and ";" not in sent:
+                colon = sent.find(":")
+                list_body = sent[colon + 1 :].strip()
+                parts = [
+                    _clean_facet_phrase(p)
+                    for p in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", list_body)
+                ]
+                valid_comma = [
+                    p
+                    for p in parts
+                    if 3 <= len(p) <= 85
+                    and len(p.split()) <= 8
+                    and not re.match(
+                        r"(?i)^(?:write|draft|produce|organis[ez]|prepare)\b", p
+                    )
+                ]
+                if len(valid_comma) >= 3:
+                    found.extend(valid_comma)
+
+    for match in _SECTIONS_ON_RE.finditer(text):
+        tail = match.group(1).strip()
+        raw_chunks = re.split(r"\s*;\s*|\s*,\s*(?:and\s+)?|\s+and\s+", tail)
+        for chunk in raw_chunks:
+            cleaned = _clean_facet_phrase(chunk)
+            if 3 <= len(cleaned) <= 85 and len(cleaned.split()) <= 9:
+                found.append(cleaned)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in found:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
 
 
 def display_heading_for(slug: str) -> str:
-    key = (slug or "").strip().casefold()
-    return _HEADING_DISPLAY.get(key, slug)
+    text = (slug or "").strip()
+    if not text:
+        return ""
+    return text[0].upper() + text[1:] if text[0].islower() else text
 
 
-def review_title_for(prompt: str, named: list[str]) -> str:
-    text = prompt or ""
-    match = re.search(
-        r"(?i)(?:narrative\s+)?review of (?:the )?literature on ([^.,]+)",
-        text,
-    )
-    if match:
-        topic = match.group(1).strip()
-        topic = re.split(r"\s+with\s+emphasis\b", topic, maxsplit=1)[0].strip()
-        if 8 <= len(topic) <= 80:
-            return f"Narrative review of the literature on {topic}"
-    named_review = re.search(r"(?i)narrative review of ([^.,;]+)", text)
-    if named_review:
-        topic = named_review.group(1).strip()
-        if topic and not topic.lower().startswith("literature") and 4 <= len(topic) <= 80:
-            return f"Narrative review of {topic}"
-    if not named:
-        return "Literature review (scaffolded)"
-    displays = [display_heading_for(label) for label in named]
-    if len(displays) <= 3:
-        return "Narrative review: " + "; ".join(displays)
-    return "Narrative review of the literature"
+def expand_truncated_heading(heading: str, prompt: str = "") -> str:
+    """Expand a 1-3 word heading prefix only when it truncates an explicit prompt facet."""
+    raw = (heading or "").strip()
+    if not raw or not prompt:
+        return raw
+    words = raw.split()
+    if len(words) > 3:
+        return raw
+    norm_raw = re.sub(r"[-_/]+", " ", raw.casefold()).strip()
+    if not norm_raw:
+        return raw
+    for facet in prompt_required_headings(prompt):
+        norm_facet = re.sub(r"[-_/]+", " ", facet.casefold()).strip()
+        if norm_facet != norm_raw and norm_facet.startswith(norm_raw + " "):
+            return display_heading_for(facet)
+    return raw
+
+
+def review_title_for(prompt: str, named: list[str] | None = None) -> str:
+    """Generic fallback title when offline scaffolding is invoked."""
+    text = " ".join((prompt or "").split()).strip()
+    core = prompt_topic_core(text, max_tokens=10)
+    if core and 4 <= len(core) <= 85:
+        return f"Literature review: {core}"
+    if named:
+        displays = [display_heading_for(label) for label in named[:3] if label]
+        if displays:
+            return "Literature review: " + "; ".join(displays)
+    return "Literature review"
+
+
+def _facet_tokens(text: str) -> set[str]:
+    return {
+        tok.casefold()
+        for tok in re.findall(r"[A-Za-z0-9]{3,}", text or "")
+        if tok.casefold() not in _FACET_CONTAINER_STOP
+    }
 
 
 def _headings_contain_label(headings: str, label: str) -> bool:
-    low = (headings or "").lower()
-    if label.lower() in low:
+    low = (headings or "").casefold()
+    target = (label or "").strip().casefold()
+    if not target:
         return True
-    for alias in _HEADING_ALIASES.get(label, ()):
-        if alias in low:
+    if target in low:
+        return True
+    words = [
+        w
+        for w in re.findall(r"[A-Za-z]+", label or "")
+        if w.casefold() not in _FACET_CONTAINER_STOP
+    ]
+    if len(words) >= 2:
+        initials = "".join(w[0] for w in words).casefold()
+        if len(initials) >= 3 and re.search(rf"\b{re.escape(initials)}s?\b", low):
             return True
+    want_toks = _facet_tokens(label)
+    have_toks = _facet_tokens(headings)
+    if not want_toks:
+        return True
+    for wt in want_toks:
+        for ht in have_toks:
+            if wt == ht or (len(wt) >= 5 and len(ht) >= 5 and wt[:5] == ht[:5]):
+                return True
     return False
 
 
-def _headings_contain_review_skeleton(headings: str) -> bool:
-    return headings_are_review_skeleton(headings)
+def _wants_policy_section(prompt: str, approach: str) -> bool:
+    if (approach or "").strip().lower() == "policy":
+        return True
+    return bool(re.search(r"(?i)\bpolic(?:y|ies)\b", prompt or ""))
+
+
+def _headings_contain_review_skeleton(
+    headings: str, *, prompt: str = "", approach: str = "review"
+) -> bool:
+    low = (headings or "").lower()
+    if not headings_are_review_skeleton(low):
+        return False
+    if _wants_policy_section(prompt, approach):
+        return "policy" in low or "implication" in low
+    return True
 
 
 COVER_FILL_PAGES = 12
@@ -209,6 +365,35 @@ def review_key_floor(
     return min(cap, max(4, covered_len))
 
 
+def _load_run_queries(
+    cfg: Config, *, factory_id: str, prompt: str
+) -> tuple[str, list[str]]:
+    """Load ``(core, queries)`` from ``queries.json`` when present, else distill."""
+    if factory_id:
+        q_path = factory_dir(cfg, factory_id) / "queries.json"
+        if q_path.is_file():
+            try:
+                blob = json.loads(q_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                blob = None
+            if isinstance(blob, dict):
+                core = str(blob.get("core") or "").strip()
+                qs = [
+                    str(q).strip()
+                    for q in (blob.get("queries") or [])
+                    if str(q).strip()
+                ]
+                if qs or core:
+                    return core, qs
+    try:
+        from .queries import distill_queries
+
+        pack = distill_queries(cfg, prompt)
+        return str(pack.core or "").strip(), list(pack.queries or [])
+    except Exception:
+        return "", []
+
+
 def listed_cover_keys(
     cfg: Config,
     *,
@@ -216,17 +401,12 @@ def listed_cover_keys(
     retrieve_fn: RetrieveFn,
     retrieved_keys: set[str],
     corpus: dict[str, Any],
+    factory_id: str = "",
 ) -> list[str]:
     unread = set(corpus.get("held_no_file") or [])
     held = [k for k in sorted(retrieved_keys) if k not in unread]
     pool = held or sorted(retrieved_keys)
-    queries: list[str] = []
-    try:
-        from .queries import distill_queries
-
-        queries = list(distill_queries(cfg, prompt).queries or [])
-    except Exception:
-        queries = []
+    _core, queries = _load_run_queries(cfg, factory_id=factory_id, prompt=prompt)
     key_cap = cover_key_cap(len(pool), cfg)
     covered, passages = cover_library(
         retrieve_fn,
@@ -262,12 +442,36 @@ def scaffold_review_option(
             "is organised. Do not recap cited papers' search strategies.",
         ),
     ]
-    for label in named:
-        heading = display_heading_for(label)
-        section_specs.append((heading, f"Survey literature on {heading.casefold()}."))
-    section_specs.append(
-        ("Policy implications", "Draw implications for policy and practice.")
-    )
+    if named:
+        for label in named:
+            heading = display_heading_for(label)
+            section_specs.append(
+                (heading, f"Synthesise the literature on {heading.casefold()}.")
+            )
+    else:
+        section_specs.extend(
+            [
+                (
+                    "Conceptual foundations and scope",
+                    "Synthesise core definitions, frameworks, and debates in the passages.",
+                ),
+                (
+                    "Empirical evidence and methodological approaches",
+                    "Compare findings, designs, and points of disagreement across sources.",
+                ),
+            ]
+        )
+    if _wants_policy_section(prompt, approach):
+        section_specs.append(
+            ("Policy implications", "Draw implications for policy and practice.")
+        )
+    else:
+        section_specs.append(
+            (
+                "Synthesis and future directions",
+                "Integrate cross-study conclusions and open questions grounded in the passages.",
+            )
+        )
     pool_len = max(len(keys), 100)
     floor = review_key_floor(
         pool_len=pool_len,
@@ -318,19 +522,40 @@ def scaffold_briefing_option(
     core = prompt_topic_core(prompt) or (prompt[:80] if prompt else "held work")
     per_section = 3 if keys else 0
     cursor = 0
+    explicit = [display_heading_for(h) for h in prompt_required_headings(prompt)]
+    briefing_plan: list[tuple[str, str]] = (
+        [
+            (
+                "Scope & Context",
+                "Frame the core question and boundaries in held sources.",
+            ),
+            *[(h, f"Synthesize held findings on {h.lower()}.") for h in explicit[:6]],
+            ("Practical Takeaways", "Summarize actionable trade-offs and open limits."),
+        ]
+        if len(explicit) >= 2
+        else list(_BRIEFING_SECTIONS)
+    )
     sections: list[dict[str, Any]] = []
-    for heading, job in _BRIEFING_SECTIONS:
+    seen_option_keys: set[str] = set()
+    for heading, job in briefing_plan:
         chunk: list[str] = []
         if retrieve_fn is not None and keys:
             query = " ".join(part for part in (prompt, heading, job) if part)
-            for hit in retrieve_fn(query, keys) or []:
-                key = str(hit.get("item_key") or "")
-                if key in keys and key not in chunk:
+            hits = list(retrieve_fn(query, keys) or [])
+            for prefer_unseen in (True, False):
+                for hit in hits:
+                    key = str(hit.get("item_key") or "")
+                    if key not in keys or key in chunk:
+                        continue
+                    if prefer_unseen and key in seen_option_keys:
+                        continue
                     chunk.append(key)
+                    if len(chunk) >= per_section:
+                        break
                 if len(chunk) >= per_section:
                     break
         if len(chunk) < max(2, per_section) and keys:
-            for _ in range(per_section):
+            for _ in range(len(keys)):
                 candidate = keys[cursor % len(keys)]
                 cursor += 1
                 if candidate not in chunk:
@@ -338,6 +563,7 @@ def scaffold_briefing_option(
                 if len(chunk) >= per_section:
                     break
         chunk = list(dict.fromkeys(chunk))
+        seen_option_keys.update(chunk)
         locators = [{"item_key": k, "pages": "abstract"} for k in chunk]
         sections.append(
             {
@@ -351,7 +577,9 @@ def scaffold_briefing_option(
         "option_id": option_id,
         "title": f"Briefing: {core}",
         "approach": "review",
-        "question": prompt[:500] if prompt else "What techniques does held work support?",
+        "question": prompt[:500]
+        if prompt
+        else "What techniques does held work support?",
         "sections": sections,
         "will_not_claim": ["No claim of exhaustive global coverage beyond held PDFs."],
     }
@@ -389,14 +617,35 @@ def cover_library(
     key_limit = max(0, key_limit)
     buckets: dict[str, list[dict[str, Any]]] = {k: [] for k in pool}
     order: list[str] = []
+    broad_anchors = extract_prompt_anchors(prompt) if len(pool) >= 200 else set()
 
     def _take(hits: list[dict[str, Any]]) -> None:
         ranked = list(hits)
-        if recency_year is not None:
+        selective_anchors: set[str] = set()
+        if broad_anchors and len(ranked) >= 16:
+            hit_blobs = [
+                str(h.get("text") or h.get("passage") or "").lower() for h in ranked
+            ]
+            for anchor in broad_anchors:
+                pat = re.compile(rf"\b{re.escape(anchor)}\b")
+                frac = sum(1 for blob in hit_blobs if pat.search(blob)) / len(hit_blobs)
+                if 0.05 <= frac <= 0.65:
+                    selective_anchors.add(anchor)
+        if recency_year is not None or selective_anchors:
+            sel_pats = [
+                re.compile(rf"\b{re.escape(a)}\b") for a in sorted(selective_anchors)
+            ]
 
-            def _rank(hit: dict[str, Any]) -> int:
-                year = _hit_year(hit)
-                return 0 if year is not None and year >= recency_year else 1
+            def _rank(hit: dict[str, Any]) -> tuple[int, int]:
+                anchor_tier = 0
+                if sel_pats:
+                    blob = str(hit.get("text") or hit.get("passage") or "").lower()
+                    anchor_tier = 0 if any(p.search(blob) for p in sel_pats) else 1
+                rec_tier = 0
+                if recency_year is not None:
+                    year = _hit_year(hit)
+                    rec_tier = 0 if year is not None and year >= recency_year else 1
+                return (anchor_tier, rec_tier)
 
             ranked = sorted(ranked, key=_rank)
         for hit in ranked:
@@ -548,12 +797,10 @@ def validate_option(
         approach=approach,
         prompt=prompt,
     )
-    if (
-        approach in {"review", "policy"}
-        and len(pool) >= 100
-        and genre != "briefing"
-    ):
-        if not _headings_contain_review_skeleton(headings):
+    if approach in {"review", "policy"} and len(pool) >= 100 and genre != "briefing":
+        if not _headings_contain_review_skeleton(
+            headings, prompt=prompt, approach=approach
+        ):
             return "missing_prompt_section"
     used_pool = used & pool
     if len(pool) >= 100:
@@ -569,6 +816,7 @@ def _normalize(
     index: int,
     *,
     unread: set[str] | None = None,
+    prompt: str = "",
 ) -> dict[str, Any]:
     unread = set(unread or [])
     sections_out = []
@@ -594,7 +842,10 @@ def _normalize(
         allowed.extend(keys)
         sections_out.append(
             {
-                "heading": str(section.get("heading") or section.get("title") or ""),
+                "heading": expand_truncated_heading(
+                    str(section.get("heading") or section.get("title") or ""),
+                    prompt=prompt,
+                ),
                 "job": str(section.get("job") or ""),
                 "item_keys": keys,
                 "locators": locators,
@@ -614,13 +865,621 @@ def _normalize(
     }
 
 
+def _record_author_surname(rec: dict[str, Any], *, key: str = "") -> str:
+    from .cite_render import clean_author_label
+
+    return clean_author_label(rec, key=key)
+
+
+def format_key_card(
+    key: str,
+    *,
+    rec: dict[str, Any] | None = None,
+    fallback_year: str = "",
+    fallback_snippet: str = "",
+) -> str:
+    from .cite_render import clean_record_title
+
+    rec = rec or {}
+    year = str(rec.get("year") or fallback_year or "").strip()
+    itype = str(rec.get("item_type") or "").strip()
+    author = _record_author_surname(rec, key=key)
+    title = clean_record_title(str(rec.get("title") or "").strip())
+    if not title:
+        title = (fallback_snippet or "").replace("\n", " ").strip()
+    meta_parts = [p for p in (year, itype) if p]
+    meta = f"[{', '.join(meta_parts)}]" if meta_parts else ""
+    lead = f"{author} — {title}" if author and title else (author or title)
+    lead = lead[:100].rstrip()
+    pieces = [f"- {key}"]
+    if meta:
+        pieces.append(meta)
+    if lead:
+        pieces.append(lead)
+    return " ".join(pieces)
+
+
+_REVIEW_METHODS_HEAD_RE = re.compile(
+    r"^(?:(?:narrative|systematic|scoping|literature)\s+review\s+)?"
+    r"method(?:s|ology|ological\s+(?:framework|approach))(?:\s+for\b.*)?$",
+    re.I,
+)
+
+
+def normalize_review_frontmatter(
+    raw_sections: list[dict[str, Any]],
+    *,
+    approach: str,
+    genre: str,
+    eff_pool_len: int,
+    prompt: str = "",
+) -> list[dict[str, Any]]:
+    """Split merged Abstract+Methods headings and enforce canonical review front-matter."""
+    if approach not in {"review", "policy"} or genre == "briefing":
+        return raw_sections
+
+    sections: list[dict[str, Any]] = []
+    carry_seeds: list[str] = []
+    carry_locs: list[Any] = []
+    carry_focus = ""
+    carry_job = ""
+    had_merged = False
+
+    for idx, sec in enumerate(raw_sections):
+        head = str(sec.get("heading") or "").strip()
+        low = head.casefold()
+        has_abs = "abstract" in low
+        has_meth = "method" in low
+        if has_abs and has_meth:
+            had_merged = True
+            for k in (
+                *(sec.get("item_keys") or []),
+                *(sec.get("seed_keys") or []),
+                *(sec.get("keys") or []),
+            ):
+                ks = str(k).strip()
+                if ks and ks not in carry_seeds:
+                    carry_seeds.append(ks)
+            carry_locs.extend(sec.get("locators") or [])
+            carry_focus = (
+                carry_focus
+                or str(sec.get("focus_query") or sec.get("query") or "").strip()
+            )
+            carry_job = carry_job or str(sec.get("job") or "").strip()
+            continue
+        copy_sec = dict(sec)
+        if idx <= 2 and low.startswith("abstract") and not has_meth:
+            copy_sec["heading"] = "Abstract"
+        elif idx <= 2 and approach == "review" and _REVIEW_METHODS_HEAD_RE.match(head):
+            copy_sec["heading"] = "Methods"
+        sections.append(copy_sec)
+
+    if carry_seeds or carry_focus:
+        thematic_idxs = [
+            i
+            for i, s in enumerate(sections)
+            if str(s.get("heading") or "").strip().casefold()
+            not in {"abstract", "methods"}
+        ]
+        has_intro = any(
+            "introduction" in str(sections[i].get("heading") or "").casefold()
+            for i in thematic_idxs
+        )
+        if not has_intro and had_merged:
+            intro_sec: dict[str, Any] = {
+                "heading": "Introduction and Analytical Context",
+                "job": carry_job
+                or "Situate the review scope, background trajectory, and central debates.",
+                "seed_keys": carry_seeds,
+            }
+            if carry_locs:
+                intro_sec["locators"] = carry_locs
+            if carry_focus:
+                intro_sec["focus_query"] = carry_focus
+            insert_at = thematic_idxs[0] if thematic_idxs else len(sections)
+            sections.insert(insert_at, intro_sec)
+        elif thematic_idxs:
+            first_th = sections[thematic_idxs[0]]
+            merged_seeds = list(
+                dict.fromkeys(
+                    [
+                        *(first_th.get("seed_keys") or []),
+                        *(first_th.get("item_keys") or []),
+                        *carry_seeds,
+                    ]
+                )
+            )
+            first_th["seed_keys"] = merged_seeds
+
+    need_front = had_merged or approach == "review" or eff_pool_len >= 100
+    if need_front:
+        exact_heads = [str(s.get("heading") or "").strip().casefold() for s in sections]
+        if "abstract" not in exact_heads:
+            sections.insert(
+                0,
+                {
+                    "heading": "Abstract",
+                    "job": "Summarise the synthesis in at most eight sentences.",
+                },
+            )
+        exact_heads = [str(s.get("heading") or "").strip().casefold() for s in sections]
+        if "methods" not in exact_heads:
+            insert_idx = 1 if exact_heads and exact_heads[0] == "abstract" else 0
+            sections.insert(
+                insert_idx,
+                {
+                    "heading": "Methods",
+                    "job": "Describe corpus scope, selection, and thematic structure.",
+                },
+            )
+    if eff_pool_len >= 100 and _wants_policy_section(prompt, approach):
+        lower_heads = [str(s.get("heading") or "").lower() for s in sections]
+        if not any("policy" in h or "implication" in h for h in lower_heads):
+            sections.append(
+                {
+                    "heading": "Policy implications",
+                    "job": "Synthesise implications for policy and implementation.",
+                }
+            )
+    return sections
+
+
+_AFFINITY_STOPWORDS = frozenset(
+    {
+        "about",
+        "across",
+        "after",
+        "also",
+        "analysis",
+        "analytical",
+        "article",
+        "between",
+        "context",
+        "current",
+        "discuss",
+        "evidence",
+        "examine",
+        "examining",
+        "framework",
+        "from",
+        "have",
+        "into",
+        "literature",
+        "method",
+        "methods",
+        "narrative",
+        "overview",
+        "paper",
+        "papers",
+        "review",
+        "section",
+        "studies",
+        "study",
+        "synthesis",
+        "synthesize",
+        "their",
+        "these",
+        "this",
+        "through",
+        "toward",
+        "using",
+        "which",
+        "with",
+        "within",
+    }
+)
+
+
+_PROMPT_META_WORDS = frozenset(
+    {
+        "assess",
+        "assessment",
+        "brief",
+        "briefing",
+        "comprehensive",
+        "critical",
+        "evaluate",
+        "evaluating",
+        "evaluation",
+        "literature",
+        "narrative",
+        "overview",
+        "policy",
+        "recent",
+        "review",
+        "scoping",
+        "state",
+        "survey",
+        "synthesis",
+        "systematic",
+    }
+)
+
+
+def _affinity_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+        if tok not in _AFFINITY_STOPWORDS
+    }
+
+
+def extract_prompt_anchors(prompt: str, *, core_query: str = "") -> set[str]:
+    """Extract candidate topic tokens & multi-word initials from an operator prompt."""
+    source = f"{core_query} {prompt}".strip()
+    out: set[str] = set()
+    for tok in re.findall(r"[a-z0-9]{4,}", source.lower()):
+        if tok not in _AFFINITY_STOPWORDS and tok not in _PROMPT_META_WORDS:
+            out.add(tok)
+    for acr in re.findall(r"\b[A-Z]{3,8}\b", source):
+        out.add(acr.lower())
+    # Derive 3-6 letter initialism from Title-Cased / hyphenated multi-word noun phrases
+    # (e.g., "Clearing House Mechanism" or "Clearing-House mechanism" -> "chm").
+    words = re.findall(r"[A-Za-z]{3,}", source)
+    for idx in range(len(words) - 2):
+        tri = words[idx : idx + 3]
+        if (
+            tri[0][0].isupper()
+            and tri[1][0].isupper()
+            and all(
+                w.lower() not in _AFFINITY_STOPWORDS
+                and w.lower() not in _PROMPT_META_WORDS
+                for w in tri
+            )
+        ):
+            init = "".join(w[0].lower() for w in tri)
+            if 3 <= len(init) <= 6:
+                out.add(init)
+    return out
+
+
+def select_subtopic_keys(
+    keys: list[str],
+    text_by_key: dict[str, str],
+    *,
+    prompt: str,
+    core_query: str = "",
+    pool_len: int = 0,
+) -> tuple[list[str], set[str]]:
+    """Prioritize selective sub-topic keys on broad shelves (``pool_len >= 200``).
+
+    Returns ``(ordered_keys, off_anchor_keys)``. Collection-ubiquitous terms
+    (>65% prevalence) and rare flukes (<5%) are ignored so broad prompts on a
+    broad collection stay untouched.
+    """
+    if pool_len < 200 or len(keys) < 20 or not text_by_key:
+        return list(keys), set()
+    anchors = extract_prompt_anchors(prompt, core_query=core_query)
+    if not anchors:
+        return list(keys), set()
+    blobs = {k: str(text_by_key.get(k) or "").lower() for k in keys}
+    selective_pats: list[re.Pattern[str]] = []
+    for anchor in sorted(anchors):
+        pat = re.compile(rf"\b{re.escape(anchor)}\b")
+        hits = sum(1 for k in keys if pat.search(blobs[k]))
+        if 0.05 <= (hits / len(keys)) <= 0.65:
+            selective_pats.append(pat)
+    if not selective_pats:
+        return list(keys), set()
+    matched = [k for k in keys if any(p.search(blobs[k]) for p in selective_pats)]
+    if len(matched) < 12:
+        return list(keys), set()
+    matched_set = set(matched)
+    unmatched = [k for k in keys if k not in matched_set]
+    return [*matched, *unmatched], set(unmatched)
+
+
+def bind_option_passages(
+    raw_option: dict[str, Any],
+    *,
+    prompt: str,
+    retrieve_fn: RetrieveFn | None,
+    listed_keys: list[str],
+    retrieved_keys: set[str],
+    unread: set[str] | None = None,
+    pool_len: int | None = None,
+    cfg: Config | None = None,
+    cover_snippets: dict[str, list[dict[str, Any]]] | None = None,
+    key_cards: dict[str, str] | None = None,
+    core_query: str = "",
+) -> dict[str, Any]:
+    """Deterministically bind retrieved keys and page locators onto a Phase A framing."""
+    unread_set = set(unread or [])
+    valid_pool = retrieved_keys - unread_set
+    if not valid_pool:
+        valid_pool = set(retrieved_keys)
+    valid_listed = [k for k in listed_keys if k in valid_pool]
+    if not valid_listed:
+        valid_listed = sorted(valid_pool)
+    eff_pool_len = int(pool_len) if pool_len is not None else len(valid_pool)
+    off_anchor_keys: set[str] = set()
+    if eff_pool_len >= 200 and (key_cards or cover_snippets):
+        combined_text: dict[str, str] = {}
+        for k in valid_listed:
+            snip_txt = " ".join(
+                str(h.get("text") or h.get("passage") or "")
+                for h in (cover_snippets or {}).get(k, [])
+            )
+            combined_text[k] = f"{(key_cards or {}).get(k, '')} {snip_txt}".strip()
+        valid_listed, off_anchor_keys = select_subtopic_keys(
+            valid_listed,
+            combined_text,
+            prompt=prompt,
+            core_query=core_query,
+            pool_len=eff_pool_len,
+        )
+    approach = str(raw_option.get("approach") or "review").strip().lower()
+    genre = prompt_genre(prompt)
+    raw_sections = [
+        dict(s) for s in (raw_option.get("sections") or []) if isinstance(s, dict)
+    ]
+    if not raw_sections:
+        return raw_option
+
+    for sec in raw_sections:
+        sec["heading"] = expand_truncated_heading(
+            str(sec.get("heading") or sec.get("title") or ""),
+            prompt=prompt,
+        )
+
+    raw_sections = normalize_review_frontmatter(
+        raw_sections,
+        approach=approach,
+        genre=genre,
+        eff_pool_len=eff_pool_len,
+        prompt=prompt,
+    )
+
+    floor = review_key_floor(
+        pool_len=eff_pool_len,
+        covered_len=len(valid_listed),
+        approach=approach,
+        prompt=prompt,
+        cfg=cfg,
+    )
+    on_anchor_count = len(valid_listed) - len(off_anchor_keys)
+    strict_subtopic = bool(off_anchor_keys) and on_anchor_count >= min(floor, 20)
+    section_pool = (
+        [k for k in valid_listed if k not in off_anchor_keys]
+        if strict_subtopic
+        else valid_listed
+    )
+    per_section = max(
+        3, (max(floor, 6) + len(raw_sections) - 1) // max(1, len(raw_sections))
+    )
+    recency = recency_year_for(prompt)
+    hub_cap_active = len(valid_listed) >= 40
+
+    bound_sections: list[dict[str, Any]] = []
+    all_used: set[str] = set()
+    key_section_counts: Counter[str] = Counter()
+
+    for sec in raw_sections:
+        heading = str(sec.get("heading") or "").strip()
+        is_front = heading.casefold() in {"abstract", "methods"}
+        job = str(sec.get("job") or "").strip()
+        focus = str(sec.get("focus_query") or sec.get("query") or "").strip()
+        seeds = [
+            str(k).strip()
+            for k in (
+                *(sec.get("item_keys") or []),
+                *(sec.get("seed_keys") or []),
+                *(sec.get("keys") or []),
+            )
+            if _KEY_RE.match(str(k).strip()) and str(k).strip() in valid_pool
+        ]
+        sec_keys: list[str] = list(dict.fromkeys(seeds))
+        loc_map: dict[str, list[str]] = {}
+        for loc in sec.get("locators") or []:
+            if isinstance(loc, dict):
+                lk = str(loc.get("item_key") or "").strip()
+                lp = str(loc.get("pages") or loc.get("page") or "abstract").strip()
+                if lk in valid_pool:
+                    loc_map.setdefault(lk, []).append(lp)
+                    if lk not in sec_keys:
+                        sec_keys.append(lk)
+        if retrieve_fn is not None and valid_listed and len(sec_keys) < per_section:
+            q = " ".join(part for part in (heading, job, focus, prompt[:120]) if part)
+            fetch_cap = (
+                max(per_section * 3, 18) if hub_cap_active else max(per_section * 2, 8)
+            )
+            hits = cover_passages(
+                retrieve_fn,
+                q,
+                section_pool,
+                cap=fetch_cap,
+                per_key=1,
+                cap_keys=fetch_cap,
+                recency_year=recency,
+            )
+            if hub_cap_active and not is_front:
+                tier0 = [
+                    h
+                    for h in hits
+                    if key_section_counts[str(h.get("item_key") or "").strip()] == 0
+                ]
+                tier1 = [
+                    h
+                    for h in hits
+                    if key_section_counts[str(h.get("item_key") or "").strip()] == 1
+                ]
+                tier2 = [
+                    h
+                    for h in hits
+                    if key_section_counts[str(h.get("item_key") or "").strip()] >= 2
+                ]
+                ordered_hits = [*tier0, *tier1]
+                for hit in ordered_hits:
+                    hk = str(hit.get("item_key") or "").strip()
+                    hp = str(hit.get("pages") or "abstract").strip()
+                    if hk in valid_pool:
+                        loc_map.setdefault(hk, []).append(hp)
+                        if hk not in sec_keys:
+                            sec_keys.append(hk)
+                        if len(sec_keys) >= per_section:
+                            break
+                if len(sec_keys) < min(3, per_section):
+                    for hit in tier2:
+                        hk = str(hit.get("item_key") or "").strip()
+                        hp = str(hit.get("pages") or "abstract").strip()
+                        if hk in valid_pool:
+                            loc_map.setdefault(hk, []).append(hp)
+                            if hk not in sec_keys:
+                                sec_keys.append(hk)
+                            if len(sec_keys) >= min(3, per_section):
+                                break
+            else:
+                for hit in hits:
+                    hk = str(hit.get("item_key") or "").strip()
+                    hp = str(hit.get("pages") or "abstract").strip()
+                    if hk in valid_pool:
+                        loc_map.setdefault(hk, []).append(hp)
+                        if hk not in sec_keys:
+                            sec_keys.append(hk)
+                        if len(sec_keys) >= per_section:
+                            break
+        if not sec_keys and valid_listed:
+            sec_keys = valid_listed[: min(3, len(valid_listed))]
+        if not is_front:
+            for k in sec_keys:
+                key_section_counts[k] += 1
+        all_used.update(sec_keys)
+        bound_sections.append(
+            {
+                "heading": heading,
+                "job": job,
+                "_focus": focus,
+                "_keys": sec_keys,
+                "_loc_map": loc_map,
+            }
+        )
+
+    # Deterministically top up unused listed_keys on review/policy options to satisfy key floor,
+    # routing each leftover to its highest lexical-affinity thematic section and hydrating real locators.
+    if len(all_used) < floor and valid_listed and bound_sections:
+        leftovers = [
+            k
+            for k in valid_listed
+            if k not in all_used and (not strict_subtopic or k not in off_anchor_keys)
+        ]
+        target_idxs = [
+            idx
+            for idx, s in enumerate(bound_sections)
+            if s["heading"].casefold() not in {"abstract", "methods"}
+        ] or list(range(len(bound_sections)))
+        sec_toks = {
+            idx: _affinity_tokens(
+                " ".join(
+                    part
+                    for part in (
+                        bound_sections[idx]["heading"],
+                        bound_sections[idx]["job"],
+                        bound_sections[idx].get("_focus", ""),
+                    )
+                    if part
+                )
+            )
+            for idx in target_idxs
+        }
+        cards = key_cards or {}
+        snips_map = cover_snippets or {}
+        for extra_key in leftovers:
+            if len(all_used) >= floor:
+                break
+            snips = snips_map.get(extra_key) or []
+            key_blob = " ".join(
+                [
+                    cards.get(extra_key, ""),
+                    *(str(s.get("text") or s.get("passage") or "") for s in snips[:2]),
+                ]
+            )
+            ktoks = _affinity_tokens(key_blob)
+            mean_load = sum(len(bound_sections[i]["_keys"]) for i in target_idxs) / max(
+                1, len(target_idxs)
+            )
+            best_idx = target_idxs[0]
+            best_score = -1e9
+            for rank, idx in enumerate(target_idxs):
+                stoks = sec_toks[idx]
+                overlap = (
+                    len(ktoks & stoks) / max(1.0, math.sqrt(len(stoks)))
+                    if ktoks and stoks
+                    else 0.0
+                )
+                overload = max(0.0, len(bound_sections[idx]["_keys"]) - mean_load)
+                score = (
+                    overlap
+                    - 0.25 * overload
+                    - 0.01 * len(bound_sections[idx]["_keys"])
+                    - 1e-4 * rank
+                )
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+            dest_sec = bound_sections[best_idx]
+            if extra_key not in dest_sec["_keys"]:
+                dest_sec["_keys"].append(extra_key)
+                all_used.add(extra_key)
+            if extra_key not in dest_sec["_loc_map"] and snips:
+                real_pages = [
+                    str(s.get("pages") or "").strip()
+                    for s in snips
+                    if str(s.get("pages") or "").strip()
+                ]
+                if real_pages:
+                    dest_sec["_loc_map"][extra_key] = real_pages[:2]
+
+    # Also hydrate real locators from cover_snippets for any seed_key missing a locator.
+    if cover_snippets:
+        for sec in bound_sections:
+            for k in sec["_keys"]:
+                if k not in sec["_loc_map"]:
+                    snips = cover_snippets.get(k) or []
+                    real_pages = [
+                        str(s.get("pages") or "").strip()
+                        for s in snips
+                        if str(s.get("pages") or "").strip()
+                    ]
+                    if real_pages:
+                        sec["_loc_map"][k] = real_pages[:2]
+
+    final_sections: list[dict[str, Any]] = []
+    for sec in bound_sections:
+        keys_out = list(dict.fromkeys(sec["_keys"]))
+        if not keys_out:
+            continue
+        locs_out: list[dict[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for k in keys_out:
+            pages_list = sec["_loc_map"].get(k) or ["abstract"]
+            for p in pages_list[:2]:
+                pair = (k, p)
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    locs_out.append({"item_key": k, "pages": p})
+        final_sections.append(
+            {
+                "heading": sec["heading"],
+                "job": sec["job"],
+                "item_keys": keys_out,
+                "locators": locs_out,
+            }
+        )
+
+    out = dict(raw_option)
+    out["sections"] = final_sections
+    return out
+
+
 def default_proposer(
     cfg: Config,
     *,
     prompt: str,
     retrieve_fn: RetrieveFn,
     retrieved_keys: set[str],
+    records: dict[str, Any] | None = None,
     on_log: OptionsLogFn | None = None,
+    factory_id: str = "",
 ) -> ProposeFn:
     def _log(msg: str) -> None:
         if on_log is not None:
@@ -629,127 +1488,167 @@ def default_proposer(
     def propose(corpus: dict[str, Any]) -> list[dict[str, Any]]:
         from ..llm import get_client
         from ..llm.client import ChatRequest, ctx_tokens_for
+        from ..mirror import load_record
         from ..peer_review_llm import chat_with_json_retry, parse_llm_json
 
         unread = set(corpus.get("held_no_file") or [])
         held = [k for k in sorted(retrieved_keys) if k not in unread]
         pool = held or sorted(retrieved_keys)
-        queries: list[str] = []
-        try:
-            from .queries import distill_queries
-
-            queries = list(distill_queries(cfg, prompt).queries or [])
-        except Exception:
-            queries = []
+        core_query, queries = _load_run_queries(
+            cfg, factory_id=factory_id, prompt=prompt
+        )
         key_cap = cover_key_cap(len(pool), cfg)
-        covered, passages = cover_library(
+        covered, all_passages = cover_library(
             retrieve_fn,
             prompt,
             pool,
-            cap=36,
+            cap=max(36, key_cap),
             cap_keys=key_cap,
             queries=queries,
             recency_year=recency_year_for(prompt),
         )
-        snippet_keys = {str(h.get("item_key") or "") for h in passages if h.get("item_key")}
+        passages = all_passages[:36]
+        snippet_keys = {
+            str(h.get("item_key") or "") for h in all_passages if h.get("item_key")
+        }
         listed_keys = list(dict.fromkeys([*covered, *sorted(snippet_keys)]))
-        key_lines = []
-        titles: dict[str, str] = {}
-        for hit in passages:
+        rec_map = dict(records or {})
+        snippets_by_key: dict[str, str] = {}
+        years_by_key: dict[str, str] = {}
+        cover_snippets_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for hit in all_passages:
             k = str(hit.get("item_key") or "")
-            if k and k not in titles:
-                titles[k] = str(hit.get("text") or hit.get("passage") or "")[:80]
+            if k:
+                cover_snippets_by_key[k].append(hit)
+            if k and k not in snippets_by_key:
+                snippets_by_key[k] = str(hit.get("text") or hit.get("passage") or "")[
+                    :90
+                ]
+            if k and not years_by_key.get(k) and hit.get("year"):
+                years_by_key[k] = str(hit.get("year"))
+        key_cards_by_key: dict[str, str] = {}
+        combined_for_anchor: dict[str, str] = {}
         for key in listed_keys:
-            year = ""
-            for hit in passages:
-                if str(hit.get("item_key") or "") == key and hit.get("year"):
-                    year = str(hit.get("year"))
-                    break
-            key_lines.append(f"- {key} {year} {titles.get(key, '')}".rstrip())
+            rec = rec_map.get(key)
+            if not isinstance(rec, dict):
+                try:
+                    rec = load_record(cfg.out_dir, key)
+                except Exception:
+                    rec = None
+            card = format_key_card(
+                key,
+                rec=rec if isinstance(rec, dict) else None,
+                fallback_year=years_by_key.get(key, ""),
+                fallback_snippet=snippets_by_key.get(key, ""),
+            )
+            key_cards_by_key[key] = card
+            combined_for_anchor[key] = f"{card} {snippets_by_key.get(key, '')}".strip()
+        if len(pool) >= 200:
+            listed_keys, _ = select_subtopic_keys(
+                listed_keys,
+                combined_for_anchor,
+                prompt=prompt,
+                core_query=core_query,
+                pool_len=len(pool),
+            )
+        key_lines = [key_cards_by_key[key] for key in listed_keys]
         lines = []
         for hit in passages:
+            yr = f" ({hit.get('year')})" if hit.get("year") else ""
             lines.append(
-                f"- {hit.get('item_key')} {hit.get('pages') or 'abstract'}: "
-                f"{str(hit.get('text') or hit.get('passage') or '')[:400]}"
+                f"- {hit.get('item_key')}{yr} {hit.get('pages') or 'abstract'}: "
+                f"{str(hit.get('text') or hit.get('passage') or '')[:360]}"
             )
-        n_keys = max(1, len(listed_keys))
         named = prompt_required_headings(prompt)
-        floor_keys = review_key_floor(
-            pool_len=len(pool),
-            covered_len=n_keys,
-            approach="review",
-            prompt=prompt,
-            cfg=cfg,
-        )
+        named_displays = [display_heading_for(label) for label in named]
         genre = prompt_genre(prompt)
+        methods_passages = bool(corpus.get("methods_passages"))
+        approaches_hint = (
+            "review|argument|methods|policy"
+            if methods_passages
+            else "review|argument|policy"
+        )
         if genre == "briefing":
-            spread = floor_keys
-            spread_note = (
-                f"Each option must use at least {spread} distinct listed keys "
-                "across 3 or more sections named for techniques or approaches. "
+            shape_note = (
+                "Propose 2-3 concise briefing options with 3-5 sections named for "
+                "specific techniques, interventions, or approaches. "
                 "Do not use Abstract, Methods, or Policy implications as headings "
-                "unless the operator asked for a journal article. "
-                "Fewer on-topic keys are better than a wide unfocused keyset."
+                "unless the operator asked for a journal article."
             )
             skeleton_line = ""
-        elif n_keys >= 100 or len(pool) >= 100:
-            spread = floor_keys
-            spread_note = (
-                f"use at least {spread} distinct listed keys across sections "
-                f"(listed {n_keys}). Each theme section should list about "
-                f"{max(4, spread // max(1, len(named) + 3))} keys. "
-                "Include Abstract, Methods, and Policy implications sections."
+        elif len(listed_keys) >= 100 or len(pool) >= 100:
+            shape_note = (
+                "Propose 2-3 distinct framings fitted to the prompt and domain "
+                "(e.g., thematic review, analytical argument, methodological critique, "
+                "or policy synthesis when relevant). "
+                "Write complete, descriptive section headings rather than bare fragments. "
+                "Keep JSON compact: list only 2-4 representative seed_keys per section "
+                "(Paperful binds the remaining bibliography keys automatically)."
             )
             skeleton_line = (
-                " Include section headings titled Abstract, Methods, and "
-                "Policy implications."
+                " For review options, include Abstract and Methods sections "
+                "(and Policy implications only when the framing or prompt concerns policy)."
             )
         else:
-            spread = min(4, n_keys)
-            spread_note = (
-                f"Each option must use at least {spread} distinct listed keys across "
-                "3 or more sections."
+            shape_note = (
+                "Propose 2-4 distinct options across 3 or more descriptive sections, "
+                "citing 2-4 listed seed_keys per section."
             )
             skeleton_line = ""
-        named_line = (
-            " Required section labels: " + ", ".join(named) + "." if named else ""
-        )
-        if named:
-            named_line += (
-                " Use separate section headings that name each theme "
-                f"({', '.join(named)})."
+        named_line = ""
+        if named_displays:
+            named_line = (
+                " Use full, untruncated section headings covering each required theme: "
+                + "; ".join(named_displays)
+                + "."
             )
         user_base = (
-            "Propose 2-4 working-paper options as JSON "
-            '{"options":[{"option_id":1,"title":"...","approach":"review|argument|'
-            'methods|policy","question":"...","sections":[{"heading":"...","job":"...",'
-            '"item_keys":["KEY8CHR"],"locators":[{"item_key":"KEY8CHR","pages":"p. N"}]}],'
-            '"will_not_claim":["..."]}]}. Use only listed keys and locators. '
-            f"{spread_note}{named_line}{skeleton_line} "
-            "Do not rest a whole option on one paper. "
-            "No absence claims.\n\nPrompt:\n"
-            f"{prompt}\n\nListed keys:\n"
+            "Propose working-paper framing options as compact JSON "
+            '{"options":[{"option_id":1,"title":"...","approach":"'
+            f'{approaches_hint}","question":"...","sections":[{{"heading":"...",'
+            '"job":"...","focus_query":"...","seed_keys":["KEY8CHR"]}}],'
+            '"will_not_claim":["..."]}]}. '
+            "Use only 8-character keys from Listed keys. "
+            f"{shape_note}{named_line}{skeleton_line} "
+            "No absence claims (never claim a gap means nobody studied it).\n\nPrompt:\n"
+            f"{prompt}\n\nListed keys ({len(listed_keys)}):\n"
             + "\n".join(key_lines)
-            + "\n\nPassages:\n"
+            + "\n\nSample passages:\n"
             + "\n".join(lines)
         )
         unread_set = set(corpus.get("held_no_file") or []) | set(
-            corpus.get("public_metadata_dois") or []
+            corpus.get("public_metadata_keys") or []
         )
         held_pdfs = {
             str(k).strip() for k in (corpus.get("held_pdfs") or []) if str(k).strip()
         }
-        methods_passages = bool(corpus.get("methods_passages"))
 
-        def _survey(rows: list[dict[str, Any]]) -> tuple[int, list[str]]:
+        def _bind_and_survey(
+            rows: list[dict[str, Any]],
+        ) -> tuple[list[dict[str, Any]], int, list[str]]:
+            bound_rows: list[dict[str, Any]] = []
             ok = 0
             drops: list[str] = []
             for i, raw in enumerate(rows, start=1):
                 if not isinstance(raw, dict):
                     drops.append(f"{i}:not_object")
                     continue
-                reason = validate_option(
+                bound = bind_option_passages(
                     raw,
+                    prompt=prompt,
+                    retrieve_fn=retrieve_fn,
+                    listed_keys=listed_keys,
+                    retrieved_keys=retrieved_keys,
+                    unread=unread_set,
+                    pool_len=len(pool),
+                    cfg=cfg,
+                    cover_snippets=cover_snippets_by_key,
+                    key_cards=key_cards_by_key,
+                    core_query=core_query,
+                )
+                bound_rows.append(bound)
+                reason = validate_option(
+                    bound,
                     retrieved_keys=retrieved_keys,
                     methods_passages=methods_passages,
                     held_pdfs=held_pdfs or None,
@@ -761,12 +1660,13 @@ def default_proposer(
                     drops.append(f"{i}:{reason}")
                 else:
                     ok += 1
-            return ok, drops
+            return bound_rows, ok, drops
 
         client = get_client(cfg)
         max_attempts = max(1, int(cfg.factory_options_attempts))
         feedback = ""
-        combined: list[dict[str, Any]] = []
+        combined_raw: list[dict[str, Any]] = []
+        bound_final: list[dict[str, Any]] = []
         for attempt in range(max_attempts):
             _log(f"options · propose attempt {attempt + 1}/{max_attempts}")
             user = user_base + feedback
@@ -787,17 +1687,17 @@ def default_proposer(
             )
             data = parse_llm_json(raw) or {}
             batch = data.get("options") or data.get("choices") or []
-            combined.extend(row for row in batch if isinstance(row, dict))
-            ok, drops = _survey(combined)
+            combined_raw.extend(row for row in batch if isinstance(row, dict))
+            bound_final, ok, drops = _bind_and_survey(combined_raw)
             if ok >= 2:
                 break
             if attempt + 1 < max_attempts and drops:
                 feedback = (
                     "\n\nPrior options failed validation. Fix these and return "
-                    "2-4 new options as JSON only:\n"
-                    + "\n".join(f"- {d}" for d in drops[-16:])
+                    "2-3 compact options as JSON only:\n"
+                    + "\n".join(f"- {d}" for d in drops[-12:])
                 )
-        return combined
+        return bound_final
 
     return propose
 
@@ -813,6 +1713,7 @@ def propose_options(
     retrieve_fn: RetrieveFn | None = None,
     prompt: str = "",
     locator_index: dict[str, set[str]] | None = None,
+    records: dict[str, Any] | None = None,
     on_log: OptionsLogFn | None = None,
 ) -> OptionResult:
     n = max(2, int(cfg.factory_options))
@@ -828,7 +1729,9 @@ def propose_options(
             prompt=prompt or str(corpus.get("collection") or ""),
             retrieve_fn=retrieve_fn,
             retrieved_keys=retrieved_keys,
+            records=records,
             on_log=on_log,
+            factory_id=factory_id,
         )
     covered_list: list[str] = []
     if retrieve_fn is not None:
@@ -839,6 +1742,7 @@ def propose_options(
                 retrieve_fn=retrieve_fn,
                 retrieved_keys=retrieved_keys,
                 corpus=corpus,
+                factory_id=factory_id,
             )
         except Exception:
             covered_list = []
@@ -851,9 +1755,28 @@ def propose_options(
     held_pdfs = {
         str(k).strip() for k in (corpus.get("held_pdfs") or []) if str(k).strip()
     }
+    unread_base = set(corpus.get("held_no_file") or []) | set(
+        corpus.get("public_metadata_keys") or []
+    )
     pool_len = len(held_pdfs or retrieved_keys)
     genre = prompt_genre(prompt)
-    if pool_len >= 100 and genre in {"review", "briefing"}:
+    pre_valid = sum(
+        1
+        for raw in raw_list
+        if isinstance(raw, dict)
+        and validate_option(
+            raw,
+            retrieved_keys=retrieved_keys,
+            methods_passages=methods_passages,
+            locator_index=locator_index,
+            held_pdfs=held_pdfs or None,
+            unread=unread_base,
+            prompt=prompt,
+            covered_keys=covered_set if covered_set else None,
+        )
+        is None
+    )
+    if pool_len >= 100 and genre in {"review", "briefing"} and pre_valid < 2:
         if not covered_list:
             unread = set(corpus.get("held_no_file") or [])
             pool_keys = sorted(
@@ -865,6 +1788,9 @@ def propose_options(
             covered_list = pool_keys[:cap]
             covered_set = set(covered_list)
         if covered_list and genre == "review":
+            second_approach = (
+                "policy" if _wants_policy_section(prompt, "review") else "argument"
+            )
             raw_list.append(
                 scaffold_review_option(
                     prompt=prompt,
@@ -877,13 +1803,13 @@ def propose_options(
                 scaffold_review_option(
                     prompt=prompt,
                     covered_keys=covered_list,
-                    approach="policy",
+                    approach=second_approach,
                     option_id=902,
                 )
             )
             if on_log is not None:
                 on_log(
-                    "options · added scaffold review/policy "
+                    f"options · added scaffold review/{second_approach} "
                     f"({len(covered_list)} cover keys)"
                 )
         elif covered_list and genre == "briefing":
@@ -895,9 +1821,20 @@ def propose_options(
                     option_id=901,
                 )
             )
+            alt_brief = scaffold_briefing_option(
+                prompt=prompt,
+                covered_keys=covered_list,
+                retrieve_fn=retrieve_fn,
+                option_id=902,
+            )
+            alt_brief["approach"] = "argument"
+            alt_brief["title"] = alt_brief["title"].replace(
+                "Briefing:", "Comparative Synthesis:", 1
+            )
+            raw_list.append(alt_brief)
             if on_log is not None:
                 on_log(
-                    "options · added scaffold briefing "
+                    "options · added scaffold briefing/argument "
                     f"({len(covered_list)} cover keys)"
                 )
     survivors: list[dict[str, Any]] = []
@@ -910,7 +1847,7 @@ def propose_options(
             dropped.append(f"{i}:not_object")
             continue
         unread = set(corpus.get("held_no_file") or []) | set(
-            corpus.get("public_metadata_dois") or []
+            corpus.get("public_metadata_keys") or []
         )
         held_pdfs = {
             str(k).strip() for k in (corpus.get("held_pdfs") or []) if str(k).strip()
@@ -936,7 +1873,7 @@ def propose_options(
                 }
             )
             continue
-        option = _normalize(raw, i, unread=unread)
+        option = _normalize(raw, i, unread=unread, prompt=prompt)
         option_id = option["option_id"]
         atomic_write_json(dest / f"{option_id}.json", option)
         atomic_write_text(dest / f"{option_id}.md", render_option_md(option))
@@ -945,9 +1882,7 @@ def propose_options(
             break
     if drop_records:
         dropped_path = dest / "dropped.jsonl"
-        lines = [
-            json.dumps(row, ensure_ascii=False) for row in drop_records
-        ]
+        lines = [json.dumps(row, ensure_ascii=False) for row in drop_records]
         atomic_write_text(dropped_path, "\n".join(lines) + "\n")
     if on_log is not None:
         on_log(
@@ -993,9 +1928,10 @@ def write_selection(
     option: dict[str, Any],
     fingerprint: str,
     public_metadata_dois: list[str] | None = None,
+    public_metadata_keys: list[str] | None = None,
 ) -> Path:
     dest = factory_dir(cfg, factory_id)
-    payload = {
+    payload: dict[str, Any] = {
         "schema": SELECTION_SCHEMA,
         "created_at": utc_now(),
         "option_id": option["option_id"],
@@ -1008,6 +1944,8 @@ def write_selection(
         "approach": option.get("approach"),
         "outline_revised": False,
     }
+    if public_metadata_keys:
+        payload["public_metadata_keys"] = list(dict.fromkeys(public_metadata_keys))
     path = dest / "selection.json"
     atomic_write_json(path, payload)
     return path

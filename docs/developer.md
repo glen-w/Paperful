@@ -126,7 +126,7 @@ probe stored bytes the mirror folder lacks, and for `--apply`.
 | `all_cmd.py` | `all` chain + step dispatch after flags | Typer wrappers via `cli`; helpers via `cli_runtime` |
 | `factory_cmd.py` / `factory/` | `factory` pipeline after flags (`cursor`, collect, options, write, finish, cite_render) | in-process `run_*`; `docs/developer-factory.md`; product copy `docs/factory.md` |
 | `cli_runtime.py` | Connect, scope, progress, agent emit, source-list helpers. `_bind_scoped` / `_connect_scope` are the shared collection/year/type ladder used by command modules | `catalogue`, `library`, `scope`, `run_hooks` (not `cli`) |
-| `rag_cmd.py` | `rag ingest/status/search/questions/answered` after flags | rag, `cli_runtime` |
+| `rag_cmd.py` | `rag ingest/status/compact/search/questions/answered` after flags | rag, `cli_runtime` |
 | `sections_cmd.py` | `extract-sections` after flags | `sections.command`, grobid, llm |
 | `twenty_cmd.py` | `twenty lookup/sync` after flags | `twenty` |
 | `ingest_cmd.py` | `ingest-dois` after flags | ingest |

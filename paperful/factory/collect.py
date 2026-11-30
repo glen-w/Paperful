@@ -92,8 +92,14 @@ class CollectResult:
     methods_passages: bool = False
     precedent_held: list[str] = field(default_factory=list)
     public_metadata_dois: list[str] = field(default_factory=list)
+    public_metadata_keys: list[str] = field(default_factory=list)
+    excluded_synthetic_keys: list[str] = field(default_factory=list)
+    deduplicated_keys: dict[str, str] = field(default_factory=dict)
+    metadata_warnings: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     answered: list[dict[str, Any]] = field(default_factory=list)
+    snowball_screened_out: int = 0
+    stage_timings: dict[str, float] = field(default_factory=dict)
 
     def as_card(self) -> dict[str, Any]:
         return {
@@ -119,11 +125,18 @@ class CollectResult:
                 "missing_pdfs": len(self.missing_pdfs),
                 "held_by_label": dict(self.held_by_label),
                 "grey_review": len(self.grey_review),
+                "excluded_synthetic": len(self.excluded_synthetic_keys),
+                "deduplicated": len(self.deduplicated_keys),
+                "snowball_screened_out": int(self.snowball_screened_out),
             },
             "indexed_keys": list(self.indexed_keys),
             "methods_passages": self.methods_passages,
             "precedent_held": list(self.precedent_held),
             "public_metadata_dois": list(self.public_metadata_dois),
+            "public_metadata_keys": list(self.public_metadata_keys),
+            "excluded_synthetic_keys": list(self.excluded_synthetic_keys),
+            "deduplicated_keys": dict(self.deduplicated_keys),
+            "metadata_warnings": list(self.metadata_warnings),
             "questions": list(self.questions),
             "answered": list(self.answered),
         }
@@ -149,6 +162,19 @@ def result_from_card(card: dict[str, Any]) -> CollectResult:
         held_by_label=dict((card.get("counts") or {}).get("held_by_label") or {}),
         notes=list(card.get("notes") or []),
         fingerprint=str(card.get("fingerprint") or ""),
+        indexed_keys=list(card.get("indexed_keys") or []),
+        methods_passages=bool(card.get("methods_passages")),
+        precedent_held=list(card.get("precedent_held") or []),
+        public_metadata_dois=list(card.get("public_metadata_dois") or []),
+        public_metadata_keys=list(card.get("public_metadata_keys") or []),
+        excluded_synthetic_keys=list(card.get("excluded_synthetic_keys") or []),
+        deduplicated_keys=dict(card.get("deduplicated_keys") or {}),
+        metadata_warnings=list(card.get("metadata_warnings") or []),
+        questions=list(card.get("questions") or []),
+        answered=list(card.get("answered") or []),
+        snowball_screened_out=int(
+            (card.get("counts") or {}).get("snowball_screened_out") or 0
+        ),
     )
 
 
@@ -364,6 +390,66 @@ def _count_new_parents(rows: list[dict[str, Any]]) -> int:
     return len(dict.fromkeys(keys))
 
 
+def candidate_relevance_score(row: dict[str, Any], pack: QueryPack) -> float:
+    """Lexical relevance of a snowball/grey candidate against the distilled query pack."""
+    from .genre import prompt_fit_tokens
+
+    bib_raw = row.get("biblio")
+    bib: dict[str, Any] = bib_raw if isinstance(bib_raw, dict) else {}
+    title = str(row.get("title") or bib.get("title") or "").strip()
+    abstract = str(row.get("abstract") or bib.get("abstract") or "").strip()
+    if not title:
+        # Fixture / created stubs without title metadata pass through untouched.
+        return 1.0
+    hay = f"{title} {abstract}".lower()
+    core = (pack.core or "").strip().lower()
+    if core and len(core) >= 4 and core in hay:
+        return 1.0
+    core_tokens = prompt_fit_tokens(pack.core or "")
+    all_tokens = prompt_fit_tokens(
+        " ".join([pack.core or "", *(pack.queries or []), pack.prompt or ""])
+    )
+    if not all_tokens:
+        return 1.0
+    doc_tokens = prompt_fit_tokens(hay)
+    if not doc_tokens:
+        return 0.0
+    if core_tokens and (core_tokens & doc_tokens):
+        base = 0.35
+    else:
+        base = 0.0
+    overlap = len(all_tokens & doc_tokens) / max(1, min(len(all_tokens), 6))
+    return min(1.0, base + overlap)
+
+
+def filter_relevant_candidates(
+    rows: list[dict[str, Any]],
+    pack: QueryPack,
+    *,
+    min_relevance: float = 0.25,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter off-topic ``status=='new'`` candidates before spending ``factory.cap`` slots."""
+    if min_relevance <= 0:
+        return list(rows), 0
+    kept: list[dict[str, Any]] = []
+    screened_out = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "").lower()
+        already_created = bool(
+            str(row.get("created_key") or row.get("item_key") or "").strip()
+        )
+        if status != "new" or already_created:
+            kept.append(row)
+            continue
+        if candidate_relevance_score(row, pack) >= min_relevance:
+            kept.append(row)
+        else:
+            screened_out += 1
+    return kept, screened_out
+
+
 def _run_multi_snowball(
     cfg: Config, pack: QueryPack, collection: str
 ) -> dict[str, Any]:
@@ -383,11 +469,14 @@ def _run_multi_snowball(
     batches: list[list[dict[str, Any]]] = []
     run_dirs: list[str] = []
     console = _factory_console()
+    admit_set = parse_admit(cfg.factory_admit)
+    want_author_preflight = "author_site" in admit_set
 
     for query in queries:
         if window > 0 and len(_merge_candidate_rows(batches, window=0)) >= window:
             break
         gate = "auto" if cfg.factory_auto_apply and remaining > 0 else "dry-run"
+        min_rel = float(getattr(cfg, "factory_collect_min_relevance", 0.25) or 0.0)
         request = SnowballRequest(
             gate=gate,
             collection=collection,
@@ -399,6 +488,8 @@ def _run_multi_snowball(
             auto_apply_max=remaining if gate == "auto" else 0,
             dedupe_after="off",
             cites_query=core,
+            author_site_preflight=want_author_preflight,
+            keyword_min_score=min_rel if min_rel > 0 else None,
         )
         try:
             result = run_search(cfg, query, request, console=console)
@@ -433,6 +524,7 @@ def _default_grey(
     backend: Any = None,
     remaining: int = 0,
     factory_id: str = "",
+    query_pack: QueryPack | None = None,
 ) -> dict[str, Any]:
     from ..search.apply import apply_candidates, mark_exists
     from ..search.rank import normalize_filetype
@@ -469,7 +561,9 @@ def _default_grey(
             "keys": [],
             "review": [],
         }
-    file_kind = normalize_filetype(getattr(cfg, "factory_grey_filetype", None) or "both")
+    file_kind = normalize_filetype(
+        getattr(cfg, "factory_grey_filetype", None) or "both"
+    )
     bundles: list[dict[str, Any]] = []
     try:
         for query in terms:
@@ -522,10 +616,18 @@ def _default_grey(
             log.print(f"[dim]grey review inbox skipped ({exc})[/]")
             watch_name = ""
     keys: list[str] = []
+    screened_grey = 0
     if cfg.factory_auto_apply and remaining > 0 and backend is not None:
-        sliced = [row for row in rows if str(row.get("status") or "") == "new"][
-            :remaining
-        ]
+        new_rows = [row for row in rows if str(row.get("status") or "") == "new"]
+        if query_pack is not None:
+            new_rows, screened_grey = filter_relevant_candidates(
+                new_rows,
+                query_pack,
+                min_relevance=float(
+                    getattr(cfg, "factory_collect_min_relevance", 0.25) or 0.0
+                ),
+            )
+        sliced = new_rows[:remaining]
         if sliced:
             applied = apply_candidates(cfg, sliced, collection, backend=backend)
             keys = [str(k) for k in (applied.get("keys") or []) if k]
@@ -536,10 +638,44 @@ def _default_grey(
         "keys": keys,
         "review": [str(r.get("url") or "") for r in review if r.get("url")],
         "watch": watch_name,
+        "screened_out": screened_grey,
     }
 
 
-def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]:  # pragma: no cover
+def _camofox_healthy(cfg: Config) -> bool:
+    """Fast preflight check so a broken Camofox server does not fail 50+ items serially."""
+    base = str(getattr(cfg, "camofox_base_url", "") or "").strip().rstrip("/")
+    if not base:
+        return False
+    try:
+        from ..http import client as http_client
+
+        with http_client(
+            timeout=2.0, follow_redirects=False, guard=False, retries=0
+        ) as http:
+            resp = http.get(f"{base}/health")
+            if resp.status_code >= 500:
+                return False
+            tab_probe = http.post(f"{base}/tabs", json={"url": "about:blank"})
+            if tab_probe.status_code >= 500:
+                return False
+            if tab_probe.status_code < 300:
+                from contextlib import suppress
+
+                with suppress(Exception):
+                    tid = (tab_probe.json() or {}).get("id") or (
+                        tab_probe.json() or {}
+                    ).get("tab_id")
+                    if tid:
+                        http.delete(f"{base}/tabs/{tid}")
+        return True
+    except Exception:
+        return False
+
+
+def _default_run(
+    cfg: Config, collection: str, backend: Any
+) -> dict[str, Any]:  # pragma: no cover
     from ..catalogue import items_without_stored_pdf
     from ..cli_runtime import _flush
     from ..pipeline import Pipeline
@@ -556,6 +692,8 @@ def _default_run(cfg: Config, collection: str, backend: Any) -> dict[str, Any]: 
     _admit, sources, _notes = _admit_fetch_meta(cfg)
     sources = with_recover_lane(cfg, sources, during_run=False)
     sources = with_camofox_lane(cfg, sources, during_run=False)
+    if "camofox" in sources and todo and not _camofox_healthy(cfg):
+        sources = [s for s in sources if s != "camofox"]
     from .. import cli_runtime as cli_mod
 
     live = _factory_console()
@@ -599,17 +737,86 @@ def _default_gaps(cfg: Config, collection: str, backend: Any) -> list[str]:
     return sorted(set(missing))
 
 
-def _default_ingest(cfg: Config, collection: str) -> None:  # pragma: no cover
+def _heartbeat_track(
+    inner: Any,
+    *,
+    log: Any,
+    prefix: str,
+    emit_non_tty: bool,
+    every_items: int = 20,
+    every_seconds: float = 60.0,
+) -> Any:
+    """Wrap a ``Track`` generator so non-TTY logs emit periodic item heartbeats."""
+    import time
+
+    def _track(rows: Any):
+        todo = list(rows)
+        total = len(todo)
+        t0 = time.monotonic()
+        last_t = t0
+        for idx, item in enumerate(inner(todo), start=1):
+            yield item
+            now = time.monotonic()
+            if (
+                emit_non_tty
+                and log is not None
+                and total > 0
+                and (
+                    idx == 1
+                    or idx == total
+                    or idx % every_items == 0
+                    or (now - last_t) >= every_seconds
+                )
+            ):
+                log.print(
+                    f"[dim]{prefix} · {idx}/{total} items (+{now - t0:.1f}s)[/]"
+                )
+                last_t = now
+
+    return _track
+
+
+def _default_ingest(
+    cfg: Config,
+    collection: str,
+    *,
+    factory_id: str = "",
+    log: Any = None,
+) -> None:  # pragma: no cover
+    import time
+
     from .. import cli_runtime as cli_mod
     from ..rag.ingest import ingest_entries, select_entries
 
+    t_ing = time.monotonic()
     entries = select_entries(cfg, collections=[collection])
+    prefix = f"factory {factory_id}: rag ingest" if factory_id else "rag ingest"
     with cli_mod._item_progress() as progress:
-        ingest_entries(
+        emit_non_tty = bool(
+            log is not None and not getattr(progress.console, "is_terminal", True)
+        )
+        base_track = cli_mod._track(progress, "Indexing new PDFs")
+        ocr_base = cli_mod._track(progress, "Running OCR")
+        batch = ingest_entries(
             cfg,
             entries,
-            track=cli_mod._track(progress, "Indexing new PDFs"),
-            ocr_track=cli_mod._track(progress, "Running OCR"),
+            track=_heartbeat_track(
+                base_track, log=log, prefix=prefix, emit_non_tty=emit_non_tty
+            ),
+            ocr_track=_heartbeat_track(
+                ocr_base, log=log, prefix=f"{prefix} (ocr)", emit_non_tty=emit_non_tty
+            ),
+        )
+    if emit_non_tty and log is not None:
+        rows = getattr(batch, "rows", []) or []
+        pdf_n = sum(1 for r in rows if getattr(r, "status", "") in {"pdf", "ocr"})
+        web_n = sum(1 for r in rows if getattr(r, "status", "") == "web")
+        unchanged_n = sum(
+            1 for r in rows if getattr(r, "status", "") == "unchanged"
+        )
+        log.print(
+            f"[dim]{prefix} · done ({pdf_n} pdf, {web_n} web, "
+            f"{unchanged_n} unchanged · +{time.monotonic() - t_ing:.1f}s)[/]"
         )
 
 
@@ -703,14 +910,23 @@ def collect_library(
         from ..library import mirrored
 
         with _spinner("Connecting to library scope…"):
-            backend = mirrored(cfg, open_library(cfg))
+            try:
+                lib = open_library(cfg, read_only=True)
+            except TypeError:
+                lib = open_library(cfg)
+            backend = mirrored(cfg, lib)
 
     log = _factory_console()
+    import time as _time
+
+    collect_timings: dict[str, float] = {}
     dest = factory_dir(cfg, factory_id)
     dest.mkdir(parents=True, exist_ok=True)
     queries_path = dest / "queries.json"
     if not queries_path.is_file():
+        t_q = _time.monotonic()
         query_pack = distill_queries(cfg, prompt)
+        collect_timings["queries_s"] = round(_time.monotonic() - t_q, 3)
         atomic_write_json(queries_path, query_pack.as_dict())
         log.print(
             f"factory {factory_id}: queries · core={query_pack.core!r} · "
@@ -749,9 +965,13 @@ def collect_library(
     else:
         missing = list(_default_gaps(cfg, collection, backend) or [])
 
-    log.print(f"factory {factory_id}: rag ingest")
-    ingest_fn = hooks.rag_ingest or _default_ingest
-    ingest_fn(cfg, collection)
+    log.print(f"factory {factory_id}: rag ingest [dim]@ {utc_now()}[/]")
+    t_rag = _time.monotonic()
+    if hooks.rag_ingest is not None:
+        hooks.rag_ingest(cfg, collection)
+    else:
+        _default_ingest(cfg, collection, factory_id=factory_id, log=log)
+    collect_timings["rag_ingest_s"] = round(_time.monotonic() - t_rag, 3)
 
     keys = sorted(set(held) | set(held_no_file))
     fingerprint = _fingerprint(keys)
@@ -772,6 +992,7 @@ def collect_library(
         held_by_label=_held_by_label(cfg, keys),
         notes=notes,
         fingerprint=fingerprint,
+        stage_timings=collect_timings,
     )
     from .enrich import enrich_corpus, live_collection_fingerprint
 
@@ -816,9 +1037,14 @@ def collect(
 
     from ..snowball.command import SnowballError
 
+    import time as _time
+
+    collect_timings: dict[str, float] = {}
     log = _factory_console()
     distill = hooks.distill or distill_queries
+    t_q = _time.monotonic()
     query_pack = distill(cfg, prompt)
+    collect_timings["queries_s"] = round(_time.monotonic() - t_q, 3)
     dest = factory_dir(cfg, factory_id)
     dest.mkdir(parents=True, exist_ok=True)
     queries_path = dest / "queries.json"
@@ -840,11 +1066,20 @@ def collect(
     except SnowballError as exc:
         held_already = bool(before_keys)
         if held_already:
+            msg_low = str(exc).lower()
+            if any(tok in msg_low for tok in ("429", "budget", "rate limit", "quota")):
+                notes.append("openalex_rate_limited_partial")
             notes.append("snowball_partial_or_skipped")
             pack = {"rows": [], "run_dir": ""}
         else:
             raise FactoryCollectError(str(exc), code=1) from exc
-    rows = list(pack.get("rows") or [])
+    rows, screened_out = filter_relevant_candidates(
+        list(pack.get("rows") or []),
+        query_pack,
+        min_relevance=float(getattr(cfg, "factory_collect_min_relevance", 0.25) or 0.0),
+    )
+    if screened_out:
+        notes.append(f"snowball_screened_out:{screened_out}")
 
     remaining = max(
         0,
@@ -861,13 +1096,13 @@ def collect(
             backend=backend,
             remaining=remaining,
             factory_id=factory_id,
+            query_pack=query_pack,
         )
+    screened_out += int(grey_pack.get("screened_out") or 0)
     grey_status = str(grey_pack.get("status") or "skipped")
     grey_reason = str(grey_pack.get("reason") or "")
     grey_keys = [str(k) for k in (grey_pack.get("keys") or []) if k]
-    grey_review = [
-        str(u) for u in (grey_pack.get("review") or []) if str(u).strip()
-    ]
+    grey_review = [str(u) for u in (grey_pack.get("review") or []) if str(u).strip()]
     if grey_status == "ran":
         extra = list(grey_pack.get("rows") or [])
         for row in extra:
@@ -934,9 +1169,13 @@ def collect(
     else:
         missing = list(_default_gaps(cfg, collection, backend) or [])
 
-    log.print(f"factory {factory_id}: rag ingest")
-    ingest_fn = hooks.rag_ingest or _default_ingest
-    ingest_fn(cfg, collection)
+    log.print(f"factory {factory_id}: rag ingest [dim]@ {utc_now()}[/]")
+    t_rag = _time.monotonic()
+    if hooks.rag_ingest is not None:
+        hooks.rag_ingest(cfg, collection)
+    else:
+        _default_ingest(cfg, collection, factory_id=factory_id, log=log)
+    collect_timings["rag_ingest_s"] = round(_time.monotonic() - t_rag, 3)
 
     keys = sorted(set(held) | set(held_no_file) | set(new_parents))
     fingerprint = _fingerprint(keys)
@@ -958,6 +1197,8 @@ def collect(
         held_by_label=_held_by_label(cfg, keys),
         notes=notes,
         fingerprint=fingerprint,
+        snowball_screened_out=screened_out,
+        stage_timings=collect_timings,
     )
     from .enrich import enrich_corpus, live_collection_fingerprint
 

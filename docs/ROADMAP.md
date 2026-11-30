@@ -888,10 +888,13 @@ Workbench layers after this lane stays boring, not instead of it:
 (after-110-discovery)=
 ### Discovery and sources
 
-Paperful’s angle vs ResearchRabbit / Connected Papers / Litmaps: those tools
-do not touch your library, and Zotero plugins do not discover. The join is
-the product. Keyword search is crowded — keep it a thin layer, not a
-headline.
+Paperful’s angle vs ResearchRabbit / Connected Papers / Litmaps: citation
+maps and corpus MCPs now push **two-way Zotero collection sync** (ResearchRabbit
+RR+, Nov 2026; [scholar-mcp](https://pypi.org/project/scholar-mcp/) web-API
+sync, v0.11). They still do not run missing-PDF fetch, campus/grey playbooks,
+or a disk **restore ledger**. Zotero plugins discover poorly. The join —
+discovery into **held** PDFs you can restore — is still the product. Keyword
+search is crowded — keep it a thin layer, not a headline.
 
 - **Snowball done well.** Start from a paper’s references and citations via
   OpenAlex, drop anything already in the library, rank, say why each was

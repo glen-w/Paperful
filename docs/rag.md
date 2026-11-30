@@ -208,6 +208,7 @@ uv run paperful rag ingest -C BBNJ --dry-run     # what would be indexed; writes
 uv run paperful rag ingest -C BBNJ               # one collection
 uv run paperful rag ingest --library             # everything in the mirror
 uv run paperful rag ingest --library --limit 500 # a long first build, in parts
+uv run paperful rag compact                      # drop leftover LanceDB files
 uv run paperful rag status                       # what is indexed, what is behind
 ```
 
@@ -230,6 +231,12 @@ Ctrl-C at any time; the next run continues.
 
 `--library` with no filter and no `--limit` also removes items from the index
 that are no longer in the mirror.
+
+`paperful rag compact` vacuums leftover Lance data and full-text index files
+without re-embedding. Ingest already does this after a run that wrote rows;
+compact is the same step when the table is unchanged. If the folder on disk
+stays far larger than the live table, delete that embedding fingerprint under
+`state_dir/rag/` (keep `text/`) and run `rag ingest` again.
 
 An item with several distinct PDFs is indexed from the newest one.
 `rag status` counts these.
