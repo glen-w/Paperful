@@ -27,6 +27,9 @@ STYLE_CODES = frozenset(
         "long_sentence",
         "hedge_words",
         "passive_voice",
+        "replacement_glyph",
+        "doubled_token",
+        "truncated_url",
         *DISCOURSE_CODES,
         "text_overlap",
     }
@@ -36,7 +39,13 @@ CITES_CODES = frozenset(
         "cite_not_in_bibliography",
         "bibliography_not_cited",
         "cited_not_in_library",
+        "cite_author_form",
+        "bibliography_incomplete",
+        "bibliography_year_dual",
         "text_overlap",
+        "quote_not_in_source",
+        "quote_cite_unresolved",
+        "quote_no_held_text",
     }
 )
 STRUCTURE_CODES = frozenset(
@@ -45,6 +54,7 @@ STRUCTURE_CODES = frozenset(
         "caption_not_referenced",
         "mention_without_caption",
         "missing_mention",
+        "submission_placeholder",
     }
 )
 COMMENT_ONLY_CODES = frozenset(
@@ -57,6 +67,11 @@ COMMENT_ONLY_CODES = frozenset(
         "cite_source_contradicted",
         "cite_numeric_mismatch",
         "cite_source_unrelated",
+        "check_mismatch",
+        "check_no_held_text",
+        "quote_not_in_source",
+        "quote_cite_unresolved",
+        "quote_no_held_text",
     }
 )
 STYLE_COMMENT_CODES = frozenset(

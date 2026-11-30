@@ -13,9 +13,19 @@ SELECTION_SCHEMA = "paperful.factory.selection.v1"
 CORPUS_SCHEMA = "paperful.factory.corpus.v1"
 QUERIES_SCHEMA = "paperful.factory.queries.v1"
 TELEMETRY_SCHEMA = "paperful.factory.telemetry.v1"
+LLM_LEDGER_SCHEMA = "paperful.factory.llm_ledger.v1"
 
 CURSOR_OPTIONAL_KEYS = frozenset(
-    {"gates", "resume_after", "finish_step", "degraded_steps", "pid", "stage_timings"}
+    {
+        "gates",
+        "resume_after",
+        "finish_step",
+        "degraded_steps",
+        "pid",
+        "stage_timings",
+        "declaration_detail",
+        "declaration_scope",
+    }
 )
 
 CURSOR_KEYS = frozenset(

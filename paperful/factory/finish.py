@@ -1968,18 +1968,14 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
 
         from ..peer_review import build_peer_review
         from ..peer_review_ai_model import extra_available
-        from ..peer_review_vale import marine_policy_vale_ini, resolve_vale_ini
+        from ..peer_review_vale import vale_ini_for_run
 
         skipped: list[str] = []
         slug = str(ctx.get("style") or cfg.factory_style or "").strip().lower()
-        ini = resolve_vale_ini(cfg)
-        if ini is None and slug.replace("_", "-") in {"marine-policy", "marinepolicy"}:
-            ini = marine_policy_vale_ini(working.parent)
-            if ini is not None:
-                cfg.peer_review_vale_config = ini
-        use_vale = bool(sh.which("vale")) and (
-            ini is not None or resolve_vale_ini(cfg) is not None
-        )
+        ini = vale_ini_for_run(cfg, style_slug=slug, dest=working.parent)
+        if ini is not None:
+            cfg.peer_review_vale_config = ini
+        use_vale = bool(sh.which("vale")) and ini is not None
         if not use_vale:
             skipped.append("vale_unavailable")
         client = ctx.get("llm_client")

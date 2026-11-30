@@ -19,6 +19,14 @@ from ..snowball.bibliography import parse_bibliography_entries
 from ..zot import Item
 from ._common import _AUTHOR_YEAR, _NUM_CITE, _split_body_biblio
 
+_NARRATIVE_CITE = re.compile(
+    r"\b((?:[A-Z]{2,12})|(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,4}))\s+\((\d{4}[a-z]?)"
+)
+_VOL_ISSUE = re.compile(r"\b\d+\s*\(\d+\)")
+_VOL_WORD = re.compile(r"\b(?:vol(?:ume)?|iss(?:ue)?)\.?\s*\d+", re.I)
+_PAGES = re.compile(r"(?<!\d)\d{1,4}\s*[-–]\s*\d{1,4}(?!\d)")
+_STOP_WORDS = frozenset({"on", "of", "the", "for", "and", "a", "an", "in", "to"})
+
 
 def _bibliography_and_cites(
     cfg: Config,
@@ -72,6 +80,8 @@ def _bibliography_and_cites(
             )
     else:
         out.extend(_author_year_hygiene(doc, body, biblio))
+        out.extend(_cite_author_form(doc, body, biblio))
+    out.extend(_incomplete_doi_entries(doc, entries))
 
     years = [e.get("year") for e in entries if isinstance(e.get("year"), int)]
     item_year = getattr(item, "year", None) if item is not None else None
@@ -180,6 +190,114 @@ def _author_year_hygiene(doc: ExtractedDoc, body: str, biblio: str) -> list[Find
     ]
 
 
+def _corporate_initials(raw: str) -> str:
+    head = (raw or "").split("(")[0].split(".")[0]
+    words = re.findall(r"[A-Za-z]+", head)
+    letters = [
+        w[0].upper()
+        for w in words
+        if w.lower() not in _STOP_WORDS and w[:1].isupper()
+    ]
+    return "".join(letters)
+
+
+def _cite_author_form(doc: ExtractedDoc, body: str, biblio: str) -> list[Finding]:
+    lines = [ln.strip() for ln in (biblio or "").splitlines() if ln.strip()]
+    if not lines:
+        return []
+    out: list[Finding] = []
+    seen: set[str] = set()
+    for m in _NARRATIVE_CITE.finditer(body or ""):
+        token = m.group(1).strip()
+        year = m.group(2)[:4]
+        key = f"{token}|{year}"
+        if key in seen:
+            continue
+        seen.add(key)
+        year_lines = [ln for ln in lines if year in ln]
+        if not year_lines:
+            continue
+        if token.isupper() and 2 <= len(token) <= 12:
+            for ln in year_lines:
+                head = re.split(r"https?://", ln, maxsplit=1)[0]
+                initials = _corporate_initials(head)
+                if initials == token and not re.search(
+                    rf"\b{re.escape(token)}\b", head, re.I
+                ):
+                    out.append(
+                        make_finding(
+                            code="cite_author_form",
+                            severity="info",
+                            loc=loc_of_span(doc, m.group(0)),
+                            quote=m.group(0),
+                            detail=(
+                                f"In-text {token} ({year}) matches a bibliography "
+                                "corporate author by initials; align the author string."
+                            ),
+                            source="rule",
+                        )
+                    )
+                    break
+        elif " " in token:
+            prefix = token.lower()
+            for ln in year_lines:
+                low = ln.lower()
+                if low.startswith(prefix) and len(low) > len(prefix) + 4:
+                    rest = ln[len(token) :].lstrip(" ,")
+                    if rest[:1].islower() or rest[:1] in {",", "("}:
+                        continue
+                    if rest[:3].lower() in {"for", "of ", "on "}:
+                        out.append(
+                            make_finding(
+                                code="cite_author_form",
+                                severity="info",
+                                loc=loc_of_span(doc, m.group(0)),
+                                quote=m.group(0),
+                                detail=(
+                                    f"In-text {token!r} is a short form of a longer "
+                                    "corporate author in the bibliography."
+                                ),
+                                source="rule",
+                            )
+                        )
+                        break
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _incomplete_doi_entries(
+    doc: ExtractedDoc, entries: list[dict[str, Any]]
+) -> list[Finding]:
+    samples: list[str] = []
+    n = 0
+    for entry in entries:
+        doi = str(entry.get("doi") or "").strip()
+        raw = str(entry.get("raw") or "")
+        if not doi or not raw:
+            continue
+        if _VOL_ISSUE.search(raw) or _VOL_WORD.search(raw) or _PAGES.search(raw):
+            continue
+        n += 1
+        title = str(entry.get("title") or doi)
+        if len(samples) < 8:
+            samples.append(title[:80] or doi)
+    if not n:
+        return []
+    extra = "" if n <= 8 else "+"
+    return [
+        make_finding(
+            code="bibliography_incomplete",
+            severity="info",
+            detail=(
+                f"{n}{extra} journal/book reference(s) with a DOI omit volume, issue, "
+                f"or page numbers (e.g. {'; '.join(samples[:3])})."
+            ),
+            source="rule",
+        )
+    ]
+
+
 def _biblio_numbers(biblio: str) -> set[int]:
     found: set[int] = set()
     for m in re.finditer(r"(?m)^\s*\[(\d+)\]", biblio or ""):
@@ -253,7 +371,9 @@ def _cited_work_status(
                     source="crossref",
                 )
             )
-        year, surnames, unresolved = _crossref_work(client, cfg, doi)
+        year, surnames, unresolved, print_year, online_year = _crossref_work(
+            client, cfg, doi
+        )
         if unresolved:
             out.append(
                 make_finding(
@@ -274,6 +394,36 @@ def _cited_work_status(
         vor = _preprint_vor_finding(client, cfg, doi, cache=vor_cache)
         if vor is not None:
             out.append(vor)
+        if (
+            print_year
+            and online_year
+            and print_year != online_year
+        ):
+            entry_year = None
+            for e in entries:
+                if normalize_doi(e.get("doi")) != doi:
+                    continue
+                entry_year = e.get("year")
+                if not isinstance(entry_year, int):
+                    raw = str(e.get("raw") or "")
+                    ym = re.search(r"\b((?:19|20)\d{2})\b", raw)
+                    if ym:
+                        entry_year = int(ym.group(1))
+                break
+            if entry_year in {print_year, online_year}:
+                out.append(
+                    make_finding(
+                        code="bibliography_year_dual",
+                        severity="info",
+                        quote=doi,
+                        detail=(
+                            f"DOI {doi} has online year {online_year} and print year "
+                            f"{print_year}; the bibliography year {entry_year} matches "
+                            "only one of them."
+                        ),
+                        source="crossref",
+                    )
+                )
     if resolved and authors:
         rate = self_hits / max(1, resolved)
         out.append(
@@ -287,10 +437,21 @@ def _cited_work_status(
     return out
 
 
+def _year_from_crossref(msg: dict[str, Any], key: str) -> int | None:
+    parts = ((msg.get(key) or {}).get("date-parts") or [[]])[0]
+    if not parts:
+        return None
+    try:
+        return int(parts[0])
+    except (TypeError, ValueError):
+        return None
+
+
 def _crossref_work(
     client: httpx.Client, cfg: Config, doi: str
-) -> tuple[int | None, set[str], bool]:
+) -> tuple[int | None, set[str], bool, int | None, int | None]:
     cleaned = normalize_doi(doi) or doi
+    empty: set[str] = set()
     try:
         params = {"mailto": cfg.email} if cfg.email else None
         resp = client.get(
@@ -299,30 +460,24 @@ def _crossref_work(
             timeout=20,
         )
     except httpx.HTTPError:
-        return None, set(), False
+        return None, empty, False, None, None
     if resp.status_code == 404:
-        return None, set(), True
+        return None, empty, True, None, None
     if resp.status_code != 200:
-        return None, set(), False
+        return None, empty, False, None, None
     try:
         msg = resp.json().get("message") or {}
     except ValueError:
-        return None, set(), False
-    year = None
-    for key in ("published-print", "published-online", "issued"):
-        parts = ((msg.get(key) or {}).get("date-parts") or [[]])[0]
-        if parts:
-            try:
-                year = int(parts[0])
-            except (TypeError, ValueError):
-                year = None
-            if year:
-                break
+        return None, empty, False, None, None
+    print_year = _year_from_crossref(msg, "published-print")
+    online_year = _year_from_crossref(msg, "published-online")
+    issued = _year_from_crossref(msg, "issued")
+    year = print_year or online_year or issued
     surnames: set[str] = set()
     for author in msg.get("author") or []:
         if isinstance(author, dict) and author.get("family"):
             surnames.add(str(author["family"]).lower())
-    return year, surnames, False
+    return year, surnames, False, print_year, online_year
 
 
 def _preprint_vor_finding(

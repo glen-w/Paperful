@@ -50,6 +50,18 @@ def resolve_vale_ini(cfg: Config) -> Path | None:
     return sibling if sibling.is_file() else None
 
 
+def vale_ini_for_run(
+    cfg: Config, *, style_slug: str = "", dest: Path | None = None
+) -> Path | None:
+    """Prefer the bundled Marine Policy pack when the factory style is that venue."""
+    slug = (style_slug or "").replace("_", "-").strip().lower()
+    if slug in {"marine-policy", "marinepolicy"} and dest is not None:
+        ini = marine_policy_vale_ini(dest)
+        if ini is not None:
+            return ini
+    return resolve_vale_ini(cfg)
+
+
 def marine_policy_vale_ini(dest: Path) -> Path | None:
     """Write a Vale ini that loads the bundled MarinePolicy pack."""
     styles = Path(__file__).resolve().parents[1] / "styles"

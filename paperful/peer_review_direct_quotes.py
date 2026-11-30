@@ -17,6 +17,11 @@ _GUIL_OPEN = "\u00ab"
 _GUIL_CLOSE = "\u00bb"
 _ASCII_DQ = '"'
 _BLOCK_LINE = re.compile(r"^[ \t]*(>+\s*)(.*)$", re.MULTILINE)
+_OPENERS = frozenset({_SMART_OPEN, _SMART_SQ_OPEN, _GUIL_OPEN, _ASCII_DQ})
+_CLOSERS = frozenset({_SMART_CLOSE, _SMART_SQ_CLOSE, _GUIL_CLOSE, _ASCII_DQ})
+_ELLIPSIS = re.compile(
+    r"(?:\s*(?:\.{3}|…|\[[\s.…]*\]|\(\s*\.\.\.\s*\))\s*)+"
+)
 
 
 def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -91,6 +96,35 @@ def direct_quote_ranges(text: str) -> tuple[tuple[int, int], ...]:
     parts.extend(_ascii_double_ranges(text))
     parts.extend(_block_quote_ranges(text))
     return tuple(_merge_ranges(parts))
+
+
+def quote_interior(text: str, start: int, end: int) -> str:
+    """Text inside a ``direct_quote_ranges`` span, without delimiters."""
+    if start < 0 or end <= start or end > len(text or ""):
+        return ""
+    s, e = start, end
+    if text[s] in _OPENERS:
+        s += 1
+    if e > s and text[e - 1] in _CLOSERS:
+        e -= 1
+    return text[s:e]
+
+
+def ellipsis_chunks(interior: str, *, min_words: int = 6) -> list[str]:
+    """Split a quoted span on ellipsis markers; keep chunks with ``min_words``+.
+
+    Academic quotes often omit middle material with ``…``, ``...``, or
+    ``[…]``. Each remaining contiguous chunk must appear in the cited work
+    when verifying attribution accuracy.
+    """
+    floor = max(1, int(min_words))
+    parts = _ELLIPSIS.split(interior or "")
+    out: list[str] = []
+    for part in parts:
+        cleaned = re.sub(r"\s+", " ", (part or "").strip())
+        if len(cleaned.split()) >= floor:
+            out.append(cleaned)
+    return out
 
 
 def span_in_direct_quote(text: str, start: int, end: int) -> bool:

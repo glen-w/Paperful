@@ -28,6 +28,7 @@ already hold — not a mark, not a referee, not a paper generator.
   overlap locators are there so you can check the PDF.
 - Suggest edits never overwrites the source. Stuff **suggests** extra
   library cites; it does not insert them into the manuscript.
+- Journal disclosure wording: [generative AI declarations](ai-declarations.md).
 
 ## Two paths
 
@@ -310,6 +311,7 @@ chunk plan is huge and wall time matters.
 
 | Doc | Role |
 | --- | --- |
+| [ai-declarations.md](ai-declarations.md) | Journal generative-AI statements; which verbs are generative |
 | [llm.md](llm.md) | Install, config keys, verb behaviour, troubleshooting |
 | [rag.md](rag.md) | Index, Ask, embedding providers |
 | [browser-agent-models.md](browser-agent-models.md) | Recover / Ollama VRAM bands |

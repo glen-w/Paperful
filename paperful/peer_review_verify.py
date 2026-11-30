@@ -38,6 +38,11 @@ Return JSON only:
 Rules:
 - Quotes MUST be substrings of the segment or excerpt.
 - Do not invent papers, theorems, or numbers.
+- Flag a stated count of channels, propositions, or scenarios that disagrees with the list in the excerpt (verify_inconsistency).
+- Flag a recommendation that treats two decisions as independent when an earlier span in the excerpt says one depends on the other (verify_gap).
+- Flag a cited theory applied to the opposite situation from how that same excerpt describes the theory (verify_logic).
+- Do not name a precedent, treaty article, or document that is not already in the excerpt or bibliography.
+- Do not report a bracketed placeholder as already completed.
 - No score, grade, or accept/reject.
 - Do not claim plagiarism or misconduct.
 - At most 6 comments. Prefer fewer sharp issues.
@@ -48,6 +53,8 @@ Return JSON only:
 {"comments": [{"code": "verify_logic|verify_gap", "quote": "span from the segment", "detail": "specific issue"}]}
 Rules:
 - Quotes MUST be substrings of the segment or excerpt.
+- Flag a count, recommendation dependency, or theory-application mismatch only when both sides are in the excerpt.
+- Do not name a precedent or document that is not in the excerpt. Do not treat a bracketed placeholder as finished.
 - Skip generic style notes. At most 3 comments.
 - No score, grade, or accept/reject.
 """
@@ -66,7 +73,9 @@ _REFINE_SYSTEM = """You refine section-verify comments for one manuscript.
 Return JSON only:
 {"comments": [{"code": "verify_logic|verify_math|verify_inconsistency|verify_gap", "quote": "span from the paper", "detail": "clear specific comment"}]}
 Drop comments that are invalid, generic, already done in the paper, score-like,
-or that invent a paper or theorem not in the excerpt or bibliography.
+that invent a paper or theorem not in the excerpt or bibliography,
+that name a precedent or treaty article absent from the excerpt,
+or that treat a bracketed placeholder as already completed.
 Keep at most the asked maximum. No accept/reject or grade.
 """
 

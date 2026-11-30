@@ -75,6 +75,7 @@ serpapi
 camofox
 grobid
 ai
+ai-declarations
 llm
 rag
 browser-agent-models

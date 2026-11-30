@@ -59,6 +59,26 @@ def factory(
         exists=False,
         dir_okay=False,
     ),
+    simple: bool = typer.Option(
+        False,
+        "--simple",
+        help="AI declaration: short Paperful sentence (default detail).",
+    ),
+    complete: bool = typer.Option(
+        False,
+        "--complete",
+        help="AI declaration: list features and models (implies --generative if no scope).",
+    ),
+    generative: bool = typer.Option(
+        False,
+        "--generative",
+        help="AI declaration scope: generative/depends features only.",
+    ),
+    all_llm: bool = typer.Option(
+        False,
+        "--all",
+        help="AI declaration scope: every LLM-involved feature that ran.",
+    ),
     config: Path | None = ConfigOpt,
     fmt: str = AgentFormatOpt,
 ) -> None:
@@ -81,6 +101,10 @@ def factory(
         csl=str(csl) if csl else None,
         resume=resume,
         library_only=skip_collect,
+        declaration_simple=simple,
+        declaration_complete=complete,
+        declaration_generative=generative,
+        declaration_all=all_llm,
     )
 
 
@@ -100,6 +124,26 @@ def factory_continue(
         exists=False,
         dir_okay=False,
     ),
+    simple: bool = typer.Option(
+        False,
+        "--simple",
+        help="AI declaration: short Paperful sentence.",
+    ),
+    complete: bool = typer.Option(
+        False,
+        "--complete",
+        help="AI declaration: list features and models.",
+    ),
+    generative: bool = typer.Option(
+        False,
+        "--generative",
+        help="AI declaration scope: generative/depends features only.",
+    ),
+    all_llm: bool = typer.Option(
+        False,
+        "--all",
+        help="AI declaration scope: every LLM-involved feature that ran.",
+    ),
     config: Path | None = ConfigOpt,
     fmt: str = AgentFormatOpt,
 ) -> None:
@@ -114,6 +158,10 @@ def factory_continue(
         fmt=fmt,
         style=style,
         csl=str(csl) if csl else None,
+        declaration_simple=simple,
+        declaration_complete=complete,
+        declaration_generative=generative,
+        declaration_all=all_llm,
     )
 
 

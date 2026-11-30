@@ -30,10 +30,11 @@ or PaperGuard detectors; docs credit the patterns.
 | File health | checked | `needs_ocr`, `empty_extract`, `short_pdf`, `skipped_not_pdf` |
 | Structure | checked | `missing_section` (methods, results, limitations, related work) |
 | Identity / integrity | checked | lint codes; PPS / retraction flags as `pps_*` (same honesty as [screen](screen.md)) |
-| Bibliography | checked | `cite_not_in_bibliography`, `bibliography_not_cited`, `cited_not_in_library` |
-| Cited-work status (online) | checked | `unresolved_doi`; `cited_retracted` (major); `cited_withdrawn` / `cited_expression_of_concern` (warn); `cited_preprint_has_vor` (warn; published DOI named, cite unchanged); `citation_age`; `self_citation`. Same Crossref/OpenAlex cache as [screen](screen.md); VoR edges from Crossref / arXiv / bioRxiv only |
+| Bibliography | checked | `cite_not_in_bibliography`, `bibliography_not_cited`, `cited_not_in_library`; `cite_author_form` (acronym or short corporate name vs the bibliography string); `bibliography_incomplete` (DOI row with no volume, issue, or pages) |
+| Cited-work status (online) | checked | `unresolved_doi`; `cited_retracted` (major); `cited_withdrawn` / `cited_expression_of_concern` (warn); `cited_preprint_has_vor` (warn; published DOI named, cite unchanged); `citation_age`; `self_citation`; `bibliography_year_dual` (Crossref online and print years differ). Same Crossref/OpenAlex cache as [screen](screen.md); VoR edges from Crossref / arXiv / bioRxiv only |
 | Floats | checked | `caption_not_referenced`, `mention_without_caption` (both directions) |
-| Acronyms | checked | `acronym_undefined` (first use before an expansion); house glossary `acronym_expansion_mismatch` / `acronym_phrase_mismatch` when `state/glossary/` has entries |
+| Acronyms | checked | `acronym_undefined` (first use before an expansion; tokens inside `[...]` are skipped); house glossary `acronym_expansion_mismatch` / `acronym_phrase_mismatch` when `state/glossary/` has entries |
+| Submission readiness | checked | `submission_placeholder` (`[CHECK]`, `[PLACEHOLDER]`, figure/author brackets, author's checklist); `replacement_glyph` (U+FFFD); `doubled_token` (`PressOxford`); `truncated_url`; `check_no_held_text` when a `[CHECK]` cites a scoped item with no indexed text. A competing-interest mention that exists only inside brackets still counts as `missing_mention` |
 | Abstract numbers | checked | `abstract_number_missing` (`info`; rounding can false-positive) |
 | Reproducibility / ethics | checked | `missing_mention` (limitations, data, funding, ethics, COI, code/data URL) |
 | Checklists | checked | `checklist_prisma` / `checklist_consort` — mention only, when the text looks like a review or trial |
@@ -41,6 +42,7 @@ or PaperGuard detectors; docs credit the patterns.
 | Prose | checked | `long_sentence` (≥40 words), `hedge_words`, `passive_voice` (`info` only). Skips direct quotations (quoted spans and `>` block lines) |
 | Metrics | checked | `readability_summary` (Flesch / Fog / ARI), `lexical_diversity_summary` (TTR / MTLD / hapax). Academic FRE is often 0–30; that is expected, not a defect |
 | Heuristic AI-prose tells | suggested | `ai_tell`, `ai_tell_summary`, `ai_tells_abstain` (abstain below 150 words). Formal academic English often looks “smooth” on the same signals |
+| Direct quotations | checked | `quote_not_in_source` (warn: attributed quoted span does not occur in held text of the cited item); `quote_cite_unresolved` / `quote_no_held_text` (info). Needs `-C` / `--library` and `state/rag/text/`. Ellipsis (`…` / `...` / `[…]`) splits the quote; each remaining chunk of ≥6 words must appear (whitespace/case normalized). Scare quotes with no nearby cite are skipped. Flags to review, not a misconduct verdict |
 | Library text overlap | checked | `text_overlap` (unquoted distinctive n-grams vs `state/rag/text/`, with page locator and quote/cite/review action); `overlap_skipped_no_text`. Spans already in quotation marks are skipped. Flags to review, not a plagiarism verdict |
 | House style (optional Vale) | checked | `vale_*` from your `.vale.ini` rules; alerts inside direct quotations are dropped; `vale_unavailable` / `vale_no_config` / `vale_failed` / `vale_truncated` when the extra is on |
 | Forensics (optional PaperGuard) | suggested | `paperguard_*` from `paperguard scan` (`--forensics`); skip codes `paperguard_unavailable` / `paperguard_no_input` / `paperguard_failed` / `paperguard_truncated`; not a misconduct verdict |
@@ -67,6 +69,8 @@ on CPU. Do not narrate misconduct.
 | `review` | Hybrid near-match without an exact quote in stored page text |
 
 Needs `state/rag/text/` (`rag ingest`). `overlap_skipped_no_text` when that cache is empty. Pack `overlap` rows carry `other_key`, `other_loc`, `source_quote`, and `action`. Extra cites that are only similar, not overlapping, stay on [`stuff`](stuff.md).
+
+Attributed **direct quotations** are a separate always-on check when `-C` / `--library` is set: the interior of `"…"` / smart quotes (and `>` block lines) with a nearby `(Author, YYYY)`, narrative `Author (YYYY)`, `[@key]`, or numeric `[n]` cite is matched against that item’s held pages. Overlap deliberately skips quoted spans; this checker is the attribution accuracy path for them. Suggest edits comments mismatches and does not rewrite the quoted wording.
 
 ## CLI
 
@@ -102,26 +106,20 @@ uv run paperful peer-review dismiss FINDING_ID
 uv run paperful peer-review dismiss FINDING_ID --peer-review-id KEY
 ```
 
-`--dry-run` prints findings and does not write `state/peer-reviews/`. `--apply`
-posts a tagged child note only for a library `--item`. Uploads stay disk-only.
-`--lane NAME` (repeatable: `reviewers`, `marg`, `adversary`, `outline`, `claims`, `verify`,
-`context`, `context-web`)
-selects suggested review lanes for this run. `[peer_review].lanes` is the config
-list; when it is empty, `[peer_review].llm` / `[peer_review].advanced` still map to
-`reviewers` / `marg`. `--llm` / `--no-llm` and `--advanced` / `--no-advanced`
-are aliases that add or remove those two ids. `--grobid` / `--no-grobid`
-override `[grobid].enabled` and affect MARG-S / claims / verify PDF chunks
-(`--grobid` still attempts the sidecar even when `[grobid].enabled` is false,
-same as `extract-sections`). `--ai-model` turns the
-Binoculars extra on for this run (git overlay; there is no
-`--no-ai-model`; set `[peer_review].ai_model = false` in config). `--vale` turns the Vale house-style
-pass on for this run (there is no `--no-vale`; set `[peer_review].vale = false`).
-`--forensics` turns the PaperGuard subprocess on for this run (there is no
-`--no-forensics`; set `[peer_review].forensics = false`).
-`-C` is the overlap / “cited but not in library” corpus (repeatable; the
-collections are unioned). `paperful jobs` lists
-`peer-review` under completeness.
-Not in `paperful all`.
+| Flag | Effect |
+| --- | --- |
+| `--dry-run` | Print findings; do not write `state/peer-reviews/`. |
+| `--apply` | Post a tagged child note for a library `--item` only. Uploads stay disk-only. |
+| `--lane NAME` | Select suggested review lanes for this run (repeatable: `reviewers`, `marg`, `adversary`, `outline`, `claims`, `verify`, `context`, `context-web`). `[peer_review].lanes` is the config list; when empty, `[peer_review].llm` / `[peer_review].advanced` still map to `reviewers` / `marg`. |
+| `--llm` / `--no-llm` | Alias: add or remove the `reviewers` lane. |
+| `--advanced` / `--no-advanced` | Alias: add or remove the `marg` lane. |
+| `--grobid` / `--no-grobid` | Override `[grobid].enabled` for MARG-S / claims / verify PDF chunks. `--grobid` still attempts the sidecar when `[grobid].enabled` is false (same as `extract-sections`). |
+| `--ai-model` | Turn the Binoculars extra on for this run (git overlay). No `--no-ai-model`; set `[peer_review].ai_model = false` in config. |
+| `--vale` | Turn the Vale house-style pass on for this run. No `--no-vale`; set `[peer_review].vale = false`. |
+| `--forensics` | Turn the PaperGuard subprocess on for this run. No `--no-forensics`; set `[peer_review].forensics = false`. |
+| `-C` | Overlap / “cited but not in library” corpus (repeatable; collections are unioned). |
+
+`paperful jobs` lists `peer-review` under completeness. Not in `paperful all`.
 
 Packs land in `state/peer-reviews/<id>/<stamp>/` as `pack.json`
 (`paperful.peer_review.pack.v1`) and `pack.md`. `<id>` is the library item key
@@ -364,7 +362,13 @@ excerpt, then synthesizes. Comments that invent a title or DOI not in the
 extract, bibliography, or Crossref/OpenAlex status cache are dropped; a DOI
 with no cache hit may record `verify_cite_unchecked` (no live HTTP). Codes:
 `verify_logic`, `verify_math`,
-`verify_inconsistency`, `verify_gap`. Caps: `verify_timeout_s` (`0` →
+`verify_inconsistency`, `verify_gap`. The prompts also ask for a channel or
+proposition count that disagrees with a list in the excerpt, a recommendation
+that ignores a dependency already stated, and a cited theory applied the
+wrong way; they must not name a document absent from the excerpt or treat a
+bracketed placeholder as finished. When `verify` or `reviewers` runs, a
+capped pass compares `[CHECK]` sentences to held text of the nearest cite
+(`check_mismatch`; TRACE numeric mismatch does not need the model). Caps: `verify_timeout_s` (`0` →
 `max([llm].timeout_s, 600)`), `verify_max_comments` (default 16),
 `verify_max_segments` (default 8). Wall-clock overrun records `skipped:
 timeout` plus incomplete-lane rows for unfinished segments. Optional GROBID

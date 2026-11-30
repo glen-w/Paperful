@@ -2198,7 +2198,7 @@ def test_cited_withdrawn_and_eoc_are_warn(cfg, tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr(
         "paperful.peer_review_checks.biblio._crossref_work",
-        lambda *_a, **_k: (None, set(), False),
+        lambda *_a, **_k: (None, set(), False, None, None),
     )
     path = tmp_path / "status.md"
     path.write_text(

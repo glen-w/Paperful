@@ -29,6 +29,8 @@ ezproxy-cookies.txt
 compose.override.yaml
 docker-compose.override.yml
 assessments/
+# Google Deep Review paste mirror (canonical copy in Untangle publications/<slug>/deep-review/). Local only.
+assessments/google-deep-review/
 docs/dogfood/
 docs/bbnj-author-lanes.md
 # Internal factory write-up until local/factory merges and 2.0 ships.

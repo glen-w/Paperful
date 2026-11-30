@@ -65,8 +65,21 @@ def _abstract_numbers(doc: ExtractedDoc) -> list[Finding]:
 def _mentions_and_urls(doc: ExtractedDoc) -> list[Finding]:
     out: list[Finding] = []
     text = doc.text
+    from .readiness import strip_bracket_spans
+
     for code, rx in _MENTIONS.items():
-        if not rx.search(text):
+        probe = text
+        if code == "conflict":
+            probe = "\n".join(
+                strip_bracket_spans(line)
+                for line in text.splitlines()
+                if not re.search(
+                    r"\[(?:CHECK|PLACEHOLDER)\b|author['\u2019]s checklist",
+                    line,
+                    re.I,
+                )
+            )
+        if not rx.search(probe):
             out.append(
                 make_finding(
                     code="missing_mention",

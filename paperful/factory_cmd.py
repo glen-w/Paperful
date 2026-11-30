@@ -72,6 +72,10 @@ def run_factory(
     unread: set[str] | None = None,
     public_dois: list[str] | None = None,
     backend: Any = None,
+    declaration_simple: bool = False,
+    declaration_complete: bool = False,
+    declaration_generative: bool = False,
+    declaration_all: bool = False,
 ) -> None:
     from . import cli_runtime as cli_mod
 
@@ -79,6 +83,20 @@ def run_factory(
     coll = (collection[0] if collection else "").strip()
     cfg = cli_mod._cfg(config)
     json_out = cli_mod._agent_json(fmt)
+    from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
+
+    try:
+        decl_detail, decl_scope = resolve_declaration_mode(
+            simple=declaration_simple,
+            complete=declaration_complete,
+            generative=declaration_generative,
+            all_llm=declaration_all,
+            default_detail=str(getattr(cfg, "factory_declaration_detail", "simple")),
+            default_scope=str(getattr(cfg, "factory_declaration_scope", "") or ""),
+        )
+    except DeclarationFlagError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
     cursor: dict[str, Any] | None = None
     if resume:
         try:
@@ -133,6 +151,10 @@ def run_factory(
         cursor = create_run(cfg, prompt=text, collection=coll)
         factory_id = str(cursor["factory_id"])
         gate_set = parse_gates(gates if gates is not None else cfg.factory_gates)
+    assert cursor is not None
+    cursor["declaration_detail"] = decl_detail
+    cursor["declaration_scope"] = decl_scope
+    write_cursor(cfg, cursor)
     import time as _time
 
     from .factory.schemas import utc_now as _utc_now
@@ -400,6 +422,8 @@ def run_factory(
         public_dois=public_dois,
         fingerprint=result.fingerprint,
         json_out=json_out,
+        declaration_detail=decl_detail,
+        declaration_scope=decl_scope,
     )
 
 
@@ -420,8 +444,13 @@ def run_factory_continue(
     unread: set[str] | None = None,
     public_dois: list[str] | None = None,
     live_fingerprint: str | None = None,
+    declaration_simple: bool = False,
+    declaration_complete: bool = False,
+    declaration_generative: bool = False,
+    declaration_all: bool = False,
 ) -> None:
     from . import cli_runtime as cli_mod
+    from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
 
     cfg = cli_mod._cfg(config)
     json_out = cli_mod._agent_json(fmt)
@@ -430,6 +459,28 @@ def run_factory_continue(
     except FactoryCursorError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(1) from exc
+    try:
+        decl_detail, decl_scope = resolve_declaration_mode(
+            simple=declaration_simple,
+            complete=declaration_complete,
+            generative=declaration_generative,
+            all_llm=declaration_all,
+            default_detail=str(
+                cursor.get("declaration_detail")
+                or getattr(cfg, "factory_declaration_detail", "simple")
+            ),
+            default_scope=str(
+                cursor.get("declaration_scope")
+                if "declaration_scope" in cursor
+                else getattr(cfg, "factory_declaration_scope", "") or ""
+            ),
+        )
+    except DeclarationFlagError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+    cursor["declaration_detail"] = decl_detail
+    cursor["declaration_scope"] = decl_scope
+    write_cursor(cfg, cursor)
     resume_after = str(cursor.get("resume_after") or "")
     if resume_after == "corpus":
         run_factory(
@@ -449,6 +500,10 @@ def run_factory_continue(
             cite_runner=cite_runner,
             unread=unread,
             public_dois=public_dois,
+            declaration_simple=declaration_simple,
+            declaration_complete=declaration_complete,
+            declaration_generative=declaration_generative,
+            declaration_all=declaration_all,
         )
         return
     pick = option
@@ -477,6 +532,8 @@ def run_factory_continue(
         json_out=json_out,
         check_live=True,
         live_fingerprint=live_fingerprint,
+        declaration_detail=decl_detail,
+        declaration_scope=decl_scope,
     )
 
 
@@ -500,6 +557,8 @@ def _continue_body(
     json_out: bool,
     check_live: bool = False,
     live_fingerprint: str | None = None,
+    declaration_detail: str | None = None,
+    declaration_scope: str | None = None,
 ) -> None:
     from . import cli_runtime as cli_mod
 
@@ -962,27 +1021,51 @@ def _continue_body(
         if total_elapsed < continue_elapsed:
             total_elapsed = continue_elapsed
         cursor["stage_timings"] = dict(stage_timings)
-        atomic_write_json(
-            telemetry_path,
-            {
-                "schema": TELEMETRY_SCHEMA,
-                "factory_id": factory_id,
-                "collection": str(cursor.get("collection") or ""),
-                "finished_at": utc_now(),
-                "continue_elapsed_s": continue_elapsed,
-                "total_elapsed_s": total_elapsed,
-                "stage_timings": stage_timings,
-                "hygiene_steps": hygiene_timings,
-                "counts": {
-                    "kept": written.kept,
-                    "dropped": written.dropped,
-                    "cites": len(written.cites),
-                    "hygiene_skipped": len(hygiene_skipped),
-                    "hygiene_degraded": len(hygiene_degraded),
-                },
-                "skipped": hygiene_skipped,
-                "degraded": hygiene_degraded,
+        telemetry_payload = {
+            "schema": TELEMETRY_SCHEMA,
+            "factory_id": factory_id,
+            "collection": str(cursor.get("collection") or ""),
+            "finished_at": utc_now(),
+            "continue_elapsed_s": continue_elapsed,
+            "total_elapsed_s": total_elapsed,
+            "stage_timings": stage_timings,
+            "hygiene_steps": hygiene_timings,
+            "counts": {
+                "kept": written.kept,
+                "dropped": written.dropped,
+                "cites": len(written.cites),
+                "hygiene_skipped": len(hygiene_skipped),
+                "hygiene_degraded": len(hygiene_degraded),
             },
+            "skipped": hygiene_skipped,
+            "degraded": hygiene_degraded,
+        }
+        atomic_write_json(telemetry_path, telemetry_payload)
+        from .factory.declaration import write_declaration_artifacts
+
+        decl_detail_eff = str(
+            declaration_detail
+            if declaration_detail is not None
+            else cursor.get("declaration_detail")
+            or getattr(cfg, "factory_declaration_detail", "simple")
+            or "simple"
+        )
+        decl_scope_eff = str(
+            declaration_scope
+            if declaration_scope is not None
+            else cursor.get("declaration_scope")
+            if "declaration_scope" in cursor
+            else getattr(cfg, "factory_declaration_scope", "") or ""
+        )
+        cursor["declaration_detail"] = decl_detail_eff
+        cursor["declaration_scope"] = decl_scope_eff
+        ledger_path, decl_path = write_declaration_artifacts(
+            cfg,
+            factory_id,
+            detail=decl_detail_eff,
+            scope=decl_scope_eff,
+            telemetry=telemetry_payload,
+            cursor=cursor,
         )
         cursor = set_stage(
             cfg,
@@ -990,7 +1073,11 @@ def _continue_body(
             stage="done",
             status="done",
             note="degraded_core_hygiene" if hygiene_degraded else "",
-            paths={"telemetry": str(telemetry_path)},
+            paths={
+                "telemetry": str(telemetry_path),
+                "declaration": str(decl_path),
+                "llm_ledger": str(ledger_path),
+            },
         )
         _report(
             cfg,
@@ -1009,6 +1096,8 @@ def _continue_body(
             console.print(f"factory {factory_id}: done · {paper / 'draft.styled.md'}")
         if (paper / "draft.plain.md").is_file():
             console.print(f"factory {factory_id}: done · {paper / 'draft.plain.md'}")
+        if (paper / "declaration.md").is_file():
+            console.print(f"factory {factory_id}: done · {paper / 'declaration.md'}")
         if json_out:
             from .agent_json import envelope
 
@@ -1210,7 +1299,14 @@ def run_factory_status(
     paper = run_root / "paper"
     deliverables = {
         name: str(paper / name)
-        for name in ("draft.md", "draft.plain.md", "draft.styled.md", "telemetry.json")
+        for name in (
+            "draft.md",
+            "draft.plain.md",
+            "draft.styled.md",
+            "telemetry.json",
+            "declaration.md",
+            "llm_ledger.json",
+        )
         if (paper / name).is_file()
     }
     telemetry: dict[str, Any] = {}

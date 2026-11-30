@@ -452,6 +452,8 @@ class Config:
     factory_gates: str = "option"
     factory_hygiene: bool = True
     factory_finish_profile: str = "full"  # full | light
+    factory_declaration_detail: str = "simple"  # simple | complete
+    factory_declaration_scope: str = ""  # "" | generative | all
     factory_finish_timeout_s: float = 0  # 0 = max(llm_timeout_s, 600)
     factory_ai_model: str = "if_available"
     factory_forensics: str = "if_available"

@@ -78,9 +78,13 @@ def _acronyms(doc: ExtractedDoc) -> list[Finding]:
             defined_at[token] = m.start()
     seen: set[str] = set()
     out: list[Finding] = []
+    from .readiness import in_square_brackets
+
     for m in _ACRONYM.finditer(body):
         token = m.group(0)
         if token in _SKIP_ACRONYM or token in seen:
+            continue
+        if in_square_brackets(body, m.start(), m.end()):
             continue
         first_def = defined_at.get(token)
         if first_def is not None and first_def <= m.start():

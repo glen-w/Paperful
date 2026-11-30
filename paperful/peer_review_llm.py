@@ -297,6 +297,7 @@ class _LaneState:
     claims_meta: dict[str, Any] = field(default_factory=dict)
     verify_meta: dict[str, Any] = field(default_factory=dict)
     context_meta: dict[str, Any] = field(default_factory=dict)
+    check_meta: dict[str, Any] = field(default_factory=dict)
 
     def absorb(
         self,
@@ -751,6 +752,29 @@ def suggested_from_llm(
     )
     state.absorb(extra_v, state.verify_meta)
 
+    def _checks() -> tuple[list[Finding], dict[str, Any]]:
+        from .peer_review_check_resolve import suggested_from_checks
+
+        return suggested_from_checks(
+            cfg,
+            doc,
+            client=client,
+            scope_items=scope_items or [],
+            on_status=say,
+        )
+
+    extra_ch, state.check_meta = _run_optional_lane(
+        enabled=run_verify or run_reviewers,
+        start_msg="",
+        done_label="CHECK vs held text done",
+        runner=_checks,
+        say=say,
+    )
+    if extra_ch or (state.check_meta.get("calls") or 0):
+        state.absorb(extra_ch, state.check_meta)
+    else:
+        state.out.extend(extra_ch)
+
     def _context() -> tuple[list[Finding], dict[str, Any]]:
         from .peer_review_context import suggested_from_context
 
@@ -828,6 +852,10 @@ def suggested_from_llm(
             row["claims_ledger"] = list(claims_meta.get("ledger") or [])
         if verify_meta:
             row["verify"] = {k: v for k, v in verify_meta.items() if k != "reviewers"}
+        if state.check_meta:
+            row["check"] = {
+                k: v for k, v in state.check_meta.items() if k != "reviewers"
+            }
         if context_meta:
             row["context"] = {k: v for k, v in context_meta.items() if k != "reviewers"}
         return row

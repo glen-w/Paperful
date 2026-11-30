@@ -1144,6 +1144,8 @@ FACTORY_TOML_KEYS = frozenset(
         "query_max",
         "options_attempts",
         "finish_profile",
+        "declaration_detail",
+        "declaration_scope",
         "finish_timeout_s",
         "cover_cap",
         "write_cover_cap",
@@ -1233,6 +1235,24 @@ def _factory_query_distill(value: Any) -> str:
     return raw
 
 
+def _factory_declaration_detail(value: Any) -> str:
+    raw = str(value or "simple").strip().lower() or "simple"
+    if raw not in ("simple", "complete"):
+        raise ValueError("[factory].declaration_detail must be simple or complete")
+    return raw
+
+
+def _factory_declaration_scope(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in ("", "none", "off"):
+        return ""
+    if raw not in ("generative", "all"):
+        raise ValueError(
+            "[factory].declaration_scope must be empty, generative, or all"
+        )
+    return raw
+
+
 def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
     section = raw.get("factory")
     if not isinstance(section, dict):
@@ -1284,6 +1304,16 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
             ("gates", "factory_gates", _factory_gates),
             ("hygiene", "factory_hygiene", bool),
             ("finish_profile", "factory_finish_profile", str),
+            (
+                "declaration_detail",
+                "factory_declaration_detail",
+                _factory_declaration_detail,
+            ),
+            (
+                "declaration_scope",
+                "factory_declaration_scope",
+                _factory_declaration_scope,
+            ),
             (
                 "finish_timeout_s",
                 "factory_finish_timeout_s",

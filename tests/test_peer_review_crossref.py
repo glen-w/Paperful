@@ -51,17 +51,29 @@ def test_crossref_work_paths(cfg):
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     try:
-        year, names, missing = _crossref_work(client, cfg, "10.1000/ok")
+        year, names, missing, print_y, online_y = _crossref_work(
+            client, cfg, "10.1000/ok"
+        )
         assert year == 2019
+        assert print_y == 2019
+        assert online_y is None
         assert "smith" in names
         assert missing is False
-        year, names, missing = _crossref_work(client, cfg, "10.1000/gone")
+        year, names, missing, print_y, online_y = _crossref_work(
+            client, cfg, "10.1000/gone"
+        )
         assert missing is True
-        year, names, missing = _crossref_work(client, cfg, "10.1000/bad")
+        year, names, missing, print_y, online_y = _crossref_work(
+            client, cfg, "10.1000/bad"
+        )
         assert year is None and missing is False
-        year, names, missing = _crossref_work(client, cfg, "10.1000/oops")
+        year, names, missing, print_y, online_y = _crossref_work(
+            client, cfg, "10.1000/oops"
+        )
         assert year is None
-        year, names, missing = _crossref_work(client, cfg, "10.1000/empty")
+        year, names, missing, print_y, online_y = _crossref_work(
+            client, cfg, "10.1000/empty"
+        )
         assert year is None
     finally:
         client.close()
@@ -72,7 +84,9 @@ def test_crossref_work_paths(cfg):
         )
     )
     try:
-        year, names, missing = _crossref_work(boom, cfg, "10.1000/x")
+        year, names, missing, print_y, online_y = _crossref_work(
+            boom, cfg, "10.1000/x"
+        )
         assert year is None and missing is False
     finally:
         boom.close()

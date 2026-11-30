@@ -1356,6 +1356,7 @@ until Wanted is honest. Do not grow 1.x into a second product.
 | Post-hoc Crossref / retraction check after a draft | Peer review | Existence ≠ claim support | [peer_review.md](peer-review.md) |
 | ScholarPeer historian / scout / novelty Q&A (three-round retrieve, investigation log; no venue scores) | Peer review | Suggested lane only; local RAG or opt-in OpenAlex/SearXNG; not OSP | [peer_review.md](peer-review.md) (shipped 1.9.5) |
 | Main-body-first reading of LLM peer-review (appendix bias literacy; optional prompt/pack slices later) | Peer review | Suggested lanes only; no scores; see arXiv:2611.17811 | [peer_review.md](peer-review.md#reading-llm-lanes-main-text-vs-appendix), [ROADMAP](#peer-review-llm-literacy) |
+| Deep Review **model** classes (doctrine, procedural counterfactuals, missing comparators; bracket-named primaries beyond cite-support) | Peer review / factory finish | Opt-in lanes with held authentic text; comparators not in default `critique_revise` | [ROADMAP](#deep-review-error-classes) |
 | Apply a peer-review pack as locatable edits / tracked changes (worklog, align-then-generate, selected-span prompts; no vendor) | Write | Pack required; never overwrite the source; no invented numbers/cites | [rewrite.md](rewrite.md) (shipped) |
 | Deepen `rewrite` from PaperOrchestra **patterns** (allowed-facts worklog, citation checklist, fail-closed critic). Do **not** vendor the pipeline | Write | Still pack-required; critic may only reject or comment; local `[llm]`; no web search from rewrite | [Rewrite deepen](#rewrite-deepen-paperorchestra-patterns) (later) |
 | Deep forensics on supplementary tables / stats / figures (external tool) | Screen / audit | No merged score; subprocess or hand-off | [PaperGuard](#after-110-research-integrity-paperguard) |
@@ -2338,6 +2339,101 @@ Critical path).
 3. **Checked heuristic** — warn when named core sections are empty in the main
    body but substantial under appendix (human “presentation” appendix criticism;
    complements `missing_section`).
+
+(deep-review-error-classes)=
+### Deep Review error classes (gaps after deterministic plan)
+
+**Source:** [assessments/2026-11-30-deep-review-error-classes.md](../assessments/2026-11-30-deep-review-error-classes.md)
+(BBNJ secretariat Deep Review vs factory `critique_revise` packs, Nov 2026).
+
+**In flight (not duplicated here):** placeholders, glyph/doubled-token/URL
+shape, biblio identity (author-year form, incomplete DOI rows, online/print
+year), venue Vale winning over a global ini, capped `[CHECK]` vs held text,
+and narrow verify prompts for channel/proposition count and recommendation
+dependency mismatches — see the Cursor plan *Deterministic review checks*.
+
+**Status:** not on the [live order](#after-17-order). Buffet rows below are
+grouped by Deep Review **class**. Each slice can stop; none belong in the
+default factory `critique_revise` swarm (that path already paraphrases
+checklists and can report placeholders as done).
+
+#### Primary-source and treaty reading
+
+Deep Review’s doctrinal and procedural comments need the **authentic** treaty
+article, draft rule, or ballot text beside the manuscript sentence — not
+extract-only verify.
+
+1. **Doctrinal mis-attribution** — treaty vs bracketed draft rule vs
+   General Assembly / host-state practice compressed into one legal chain
+   (e.g. Article 47 consensus, financial rules, privileges, assessed
+   contributions). **Lane:** opt-in pass with held primary text in the prompt
+   window; substring quotes only; no invented symbols. **Not** regex on the
+   draft alone.
+2. **Procedural counterfactual** — scenarios that need draft Rule 47(5),
+   Article 47(4), CRP.9 ballot mechanics, or UNGA servicing-away-from-HQ
+   costs deduced from rules the manuscript has not adopted. **Lane:** same
+   family as (1), with CRP.9 / rules-of-procedure PDFs on the mirror when
+   the draft names them.
+3. **`verify` fetch honesty** — `verify_cite_unchecked` when a DOI has no
+   cache hit; verify refuses invented titles and does not fetch today.
+   Treaty/doctrine lanes may need explicit “open this held item” retrieval,
+   still fail-closed when the mirror lacks text.
+
+#### Missing comparators and precedent retrieval
+
+Errors are **absences**: a relevant precedent exists but the manuscript’s
+comparator table or survey omits it (IRENA 2009 headquarters split, UNFSA /
+DOALOS default under extended Article 50(2), CBD BCH vs ABSCH vs Global
+Mechanism).
+
+1. **Comparator corpus** — retrieval over a **fixed or configured** precedent
+   list for a literature family, or opt-in `context-web` / collection-scoped
+   retrieve — not the default local `context` shelf restatement.
+2. **Factory default** — missing-comparator search stays **out** of default
+   `critique_revise`; factory `full` already omits `context-web` so review
+   does not grow the bibliography by default (`paperful/factory/lanes.py`).
+
+#### Deterministic surface copy (after readiness checkers)
+
+Venue Vale and the readiness module close most glyph, dialect, and placeholder
+patterns. Gaps that stayed rule-sized in the assessment but **outside** the
+deterministic plan:
+
+1. **Recommendation fragments** — verbless bullets in a recommendations
+   section (e.g. Section 8 stubs with no finite verb). Small list-item parser,
+   not an LLM lane.
+2. **Table currency hygiene** — one table mixing USD and EUR (or annual vs
+   biennial figures) with no footnote or conversion note. Deterministic float /
+   table scan when numeric columns and currency tokens disagree across rows.
+3. **Methods arithmetic (optional)** — internal count disagreements in one
+   section (`verify_gap` already caught CHM factory drafts); a deterministic
+   “stated minus stated” scan is an alternative when verify is off.
+
+#### `[CHECK]`, cite-support, and bracket-named primaries
+
+Cite-support scores **the work the sentence cites** on held pages. Deep Review
+often opens the record **named in the bracket**, including when that record is
+not the sentence’s `[@key]`.
+
+1. **Bracket-named file without a nearby cite** — resolve `[CHECK: …]` against
+   the symbol or URL inside the bracket when `state/rag/text` exists, even
+   when cite-support’s cite key points elsewhere (assessment §1.1).
+2. **Facts outside the scored window** — held text can correct a claim the
+   manuscript never stated (e.g. arrears plus a prior-year line in the same
+   UN note). Roadmap: optional wider TRACE window or a second pass when the
+   bracket names a specific paragraph, still no web fetch of uncited UN docs.
+
+#### Factory critique architecture
+
+1. **Lane mix** — treaty-chain reading and missing-comparator search stay out
+   of the default critique call; folding them into `reviewers` produces
+   restatements and false “placeholder already resolved” comments (assessment
+   §2, §4 item 5).
+2. **Pre-citeproc noise** — `finish._drop_pre_citeproc_noise` drops Vale codes
+   with submission-only suffixes on working-draft factory passes, which can
+   silence `vale_marinepolicy_requiredcompetinginterests` even when the phrase
+   is absent. Revisit which drops apply **after** deterministic readiness
+   checkers own submission placeholders.
 
 (rewrite-deepen-paperorchestra-patterns)=
 ### Rewrite deepen (PaperOrchestra patterns; later)

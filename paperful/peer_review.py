@@ -54,6 +54,9 @@ _HYGIENE_CODES = frozenset(
         "ai_tell",
         "ai_tell_summary",
         "ai_tells_abstain",
+        "replacement_glyph",
+        "doubled_token",
+        "truncated_url",
     }
 )
 _OUTLINE_HYGIENE_CODES = frozenset({"missing_section", "missing_mention"})

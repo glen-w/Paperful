@@ -22,6 +22,8 @@ from .structure import (
     _structure,
 )
 from .discourse import scan_discourse
+from .quotes import scan_quote_source
+from .readiness import scan_readiness
 from .style import (
     _abstract_numbers,
     _checklists,
@@ -71,6 +73,7 @@ def run_checks(
     findings.extend(_glossary_acronyms(cfg, doc))
     findings.extend(_abstract_numbers(doc))
     findings.extend(_mentions_and_urls(doc))
+    findings.extend(scan_readiness(cfg, doc, scope_items=scope_items))
     findings.extend(_checklists(doc, item))
     findings.extend(_stats(doc))
     findings.extend(_prose(doc))
@@ -86,6 +89,10 @@ def run_checks(
         say("Checkers: identity and integrity")
         findings.extend(_identity(cfg, item, client, backend, offline))
         findings.extend(_integrity_item(cfg, item, client, backend, offline))
+
+    if scope_items:
+        say("Checkers: quoted span vs cited held text")
+        findings.extend(scan_quote_source(cfg, doc, scope_items=scope_items))
 
     n_scope = len(scope_items)
     if n_scope:

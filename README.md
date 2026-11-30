@@ -88,7 +88,7 @@ machine can run it, or hosted APIs via
 
 | Tool | What it does | Guide |
 | --- | --- | --- |
-| [Peer review](docs/peer-review.md) ⚙️ | A draft you already wrote: structure and citations always; unquoted overlap vs held PDFs; optional academic discourse; optional claim locators | [guide](docs/peer-review.md) |
+| [Peer review](docs/peer-review.md) ⚙️ | A draft you already wrote: structure and citations always; attributed quotes vs held cited PDFs; unquoted overlap vs held PDFs; optional academic discourse; optional claim locators | [guide](docs/peer-review.md) |
 | [Suggest edits](docs/rewrite.md) ⚙️ | Apply a peer-review pack as locatable edits / tracked changes; overlap comments name a held item (no cite insert); strip hidden trackers on the copy; never overwrites the source | [guide](docs/rewrite.md) |
 | [Stuff](docs/stuff.md) ⚙️ | Extra library cites per sentence or outline section (needs the index; no chat model) | [guide](docs/stuff.md) |
 
