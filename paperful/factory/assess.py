@@ -11,7 +11,7 @@ from ..config import Config
 from ..fsio import atomic_write_json, atomic_write_text
 from .genre import prompt_fit_tokens, prompt_genre
 from .schemas import BANNER, factory_dir
-from .write import MARKER_RE
+from .write import MARKER_RE, split_draft_sentences
 
 _HEADING = re.compile(r"^(#{2,3})\s+(.+)$", re.M)
 _ANY_HEADING = re.compile(r"^(#{1,3})\s+(.+)$", re.M)
@@ -155,6 +155,22 @@ def assess_draft(
         notes.append(
             f"body {word_count(body)} words with {len(unused)} unused snippets"
         )
+    marker_keys = [m.group("key") for m in MARKER_RE.finditer(body)]
+    if marker_keys:
+        top_n = max(marker_keys.count(key) for key in set(marker_keys))
+        top_key_share = round(top_n / len(marker_keys), 4)
+    else:
+        top_key_share = 0.0
+    multi_marker_sentences = sum(
+        1
+        for sent in split_draft_sentences(body)
+        if len(list(MARKER_RE.finditer(sent))) in {2, 3}
+    )
+    from .finish import acronym_collisions
+
+    collisions = {
+        acr: sorted(exps) for acr, exps in acronym_collisions(body).items()
+    }
     deepen = should_deepen(
         genre=genre,
         approach=approach,
@@ -179,6 +195,9 @@ def assess_draft(
         "jobs_overlap": len(prompt_fit_tokens(jobs) & have),
         "deepen": deepen,
         "notes": notes,
+        "top_key_share": top_key_share,
+        "multi_marker_sentences": multi_marker_sentences,
+        "acronym_collisions": collisions,
     }
 
 

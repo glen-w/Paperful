@@ -14,6 +14,7 @@ FACTORY_FULL_LANES: tuple[str, ...] = (
     "verify",
     "context",
 )
+FACTORY_WORKING_LANES: tuple[str, ...] = ("reviewers", "claims")
 _OFF = frozenset({"off", "none", "false", "0"})
 
 
@@ -27,16 +28,18 @@ def resolve_factory_lanes(
     bibliography by default.
     """
     if raw is None:
-        raw = getattr(cfg, "factory_lanes", "full") if cfg is not None else "full"
+        raw = getattr(cfg, "factory_lanes", "working") if cfg is not None else "working"
     if isinstance(raw, (list, tuple)):
         text = ",".join(str(item) for item in raw if str(item).strip())
     else:
         text = str(raw or "").strip()
     if not text:
-        text = "full"
+        text = "working"
     low = text.casefold()
     if low in _OFF:
         return ()
     if low == "full":
         return FACTORY_FULL_LANES
+    if low == "working":
+        return FACTORY_WORKING_LANES
     return ordered_lanes(parse_peer_review_lanes(text))

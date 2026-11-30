@@ -190,7 +190,10 @@ def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:
     overlap = len(want & have) / max(1, len(want))
     score = overlap
     option_id = int(option.get("option_id") or 0)
-    if genre == "briefing" and option_id in {901, 902}:
+    approach = str(option.get("approach") or "").strip().lower()
+    if approach and approach == genre:
+        score += 0.25
+    if genre == "briefing" and (option.get("scaffold") or option_id in {901, 902}):
         score -= 0.15
     if genre == "briefing" and headings_are_review_skeleton(heads):
         score -= 0.5
@@ -209,4 +212,14 @@ def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:
 def auto_pick_option(survivors: list[dict[str, Any]], prompt: str) -> dict[str, Any]:
     if not survivors:
         raise ValueError("no surviving options")
-    return max(survivors, key=lambda opt: option_prompt_fit(opt, prompt))
+    pool = list(survivors)
+    if prompt_genre(prompt) == "review":
+        preferred = [
+            opt
+            for opt in pool
+            if str(opt.get("approach") or "").strip().lower() in {"review", "policy"}
+        ]
+        if not preferred:
+            raise ValueError("no review option")
+        pool = preferred
+    return max(pool, key=lambda opt: option_prompt_fit(opt, prompt))

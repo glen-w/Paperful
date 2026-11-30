@@ -61,8 +61,11 @@ def cites_ok(text: str, hay: str) -> bool:
 
 def numbers_ok(text: str, hay: str) -> bool:
     haystack = hay or ""
-    for num in numbers_in(text):
-        if num not in haystack:
+    source = text or ""
+    for match in _NUMBER.finditer(source):
+        if match.start() > 0 and source[match.start() - 1].isalpha():
+            continue
+        if match.group(0) not in haystack:
             return False
     return True
 

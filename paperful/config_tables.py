@@ -1337,7 +1337,7 @@ def apply_factory(raw: dict[str, Any], cfg: "Config") -> None:
                 "factory_csl",
                 lambda v: Path(str(v)).expanduser() if str(v).strip() else None,
             ),
-            ("lanes", "factory_lanes", lambda v: str(v).strip() or "full"),
+            ("lanes", "factory_lanes", lambda v: str(v).strip() or "working"),
             ("query_distill", "factory_query_distill", _factory_query_distill),
             (
                 "query_max",

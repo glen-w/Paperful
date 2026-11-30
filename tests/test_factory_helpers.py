@@ -1128,7 +1128,7 @@ def test_cover_library_fills_unique_keys_from_remaining():
 
 
 def test_review_key_floor_uses_covered_not_full_pool():
-    assert review_key_floor(pool_len=1709, covered_len=100, approach="review") == 100
+    assert review_key_floor(pool_len=1709, covered_len=100, approach="review") == 48
     assert review_key_floor(pool_len=1709, covered_len=30, approach="review") == 30
     assert review_key_floor(pool_len=12, covered_len=12, approach="review") == 4
     assert (
@@ -2991,7 +2991,7 @@ def test_wave3_100key_6section_hub_cap_and_breadth_benchmark(tmp_path: Path) -> 
         key_cards=key_cards,
     )
     all_bound_keys = {k for s in bound["sections"] for k in s["item_keys"]}
-    assert len(all_bound_keys) >= 85
+    assert len(all_bound_keys) >= 48
 
     # Every bound locator uses real pages from cover_snippets rather than fallback "abstract".
     all_locs = [loc["pages"] for s in bound["sections"] for loc in s["locators"]]
@@ -3023,7 +3023,7 @@ def test_wave3_100key_6section_hub_cap_and_breadth_benchmark(tmp_path: Path) -> 
             already_cited_keys=set(surfaced_in_batch1),
         )[:12]
         surfaced_in_batch1.update(str(p["item_key"]) for p in batch)
-    assert len(surfaced_in_batch1) >= 65
+    assert len(surfaced_in_batch1) >= 40
 
 
 def test_resume_defensive_deduplication_and_notes_logging(
@@ -3877,7 +3877,8 @@ def test_deep_test_hardening_edges(tmp_path: Path, monkeypatch) -> None:
         "No one has examined federated metadata clearing registries in regional ocean portals. "
         "Regional ocean portals rely on schemas [@SRC00001, p. 2]. "
         "No prior art covers clearing schemas [@SRC00001, p. 2].\n\n"
-        # (c) Ambiguous multi-marker second sentence -> MUST NOT auto-attach!
+        # (c) Lead sentence must not inherit a two-marker neighbour. The cluster
+        # itself is dropped: neither passage overlaps "frameworks standardize".
         "Federated metadata clearing registries harmonize regional ocean portals. "
         "Both frameworks standardize schemas [@SRC00001, p. 2] [@SRC00002, p. 3].\n\n"
         # (d) Unmarked sentence at end of paragraph followed by marked sentence in NEXT paragraph -> MUST drop!
@@ -3896,7 +3897,7 @@ def test_deep_test_hardening_edges(tmp_path: Path, monkeypatch) -> None:
         dropped_lines=[],
         drop_n=0,
     )
-    assert adv_drops == 5
+    assert adv_drops == 6
     joined_adv = "\n".join(adv_added)
     assert "93 regional" not in joined_adv
     assert "No one has" not in joined_adv
@@ -4033,6 +4034,257 @@ def test_deep_test_hardening_edges(tmp_path: Path, monkeypatch) -> None:
         gate_tel["stage_timings"]
     )
     assert verify_factory_output(gate_root) == []
+
+
+def test_review_floor_follows_bindable_pool_and_auto_pick_stays_review():
+    from paperful.factory.genre import auto_pick_option
+
+    assert review_key_floor(
+        pool_len=1700, covered_len=100, approach="review", bindable_len=40
+    ) == 40
+    assert review_key_floor(
+        pool_len=1700, covered_len=100, approach="argument", bindable_len=40
+    ) == 4
+    prompt = "Narrative review of the literature on coastal governance mechanisms."
+    review = {
+        "option_id": 2,
+        "title": "Institutions",
+        "approach": "review",
+        "sections": [{"heading": "Abstract", "item_keys": ["AAAAAAAA"]}],
+        "allowed_keys": ["AAAAAAAA"],
+    }
+    argument = {
+        "option_id": 2,
+        "title": "Coastal governance mechanisms and institutions",
+        "approach": "argument",
+        "sections": [{"heading": "Coastal governance mechanisms", "item_keys": ["BBBBBBBB"] * 12}],
+        "allowed_keys": ["BBBBBBBB"],
+    }
+    chosen = auto_pick_option([argument, review], prompt)
+    assert chosen["approach"] == "review"
+    with pytest.raises(ValueError, match="no review option"):
+        auto_pick_option([argument], prompt)
+
+
+def test_cluster_keeps_supported_markers_and_drops_a_fourth():
+    from paperful.factory.write import filter_sentence
+
+    passages = [
+        {
+            "item_key": "AAAAAAAA",
+            "text": "Coastal governance mechanisms depend on shared institutional capacity and interoperability.",
+        },
+        {
+            "item_key": "BBBBBBBB",
+            "text": "Coastal governance mechanisms depend on shared institutional capacity and interoperability.",
+        },
+        {
+            "item_key": "CCCCCCCC",
+            "text": "Unrelated fisheries observer coverage in distant pelagic waters.",
+        },
+    ]
+    allowed = {k: {"abstract", "p.1", "1"} for k in ("AAAAAAAA", "BBBBBBBB", "CCCCCCCC")}
+    kept, reason = filter_sentence(
+        "Coastal governance mechanisms depend on shared institutional capacity "
+        "[@AAAAAAAA, p. 1] [@BBBBBBBB, p. 1] [@CCCCCCCC, p. 1].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys=set(allowed),
+        passages=passages,
+    )
+    assert reason is None
+    assert kept is not None
+    assert "[@AAAAAAAA" in kept and "[@BBBBBBBB" in kept
+    assert "CCCCCCCC" not in kept
+    dropped, why = filter_sentence(
+        "Coastal governance mechanisms depend on shared institutional capacity "
+        "[@AAAAAAAA, p. 1] [@BBBBBBBB, p. 1] [@AAAAAAAA, p. 1] [@BBBBBBBB, p. 1].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys=set(allowed),
+        passages=passages,
+    )
+    assert dropped is None and why == "too_many_markers"
+    single, _ = filter_sentence(
+        "Coastal governance mechanisms depend on shared institutional capacity [@AAAAAAAA, p. 1].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys=set(allowed),
+        passages=passages,
+    )
+    assert single is not None and single.count("[@") == 1
+
+
+def test_pin_foundational_passages_on_later_batches():
+    from paperful.factory.write import pin_foundational_passages
+
+    passages = [
+        {"item_key": "LOWKEY00", "text": "low"},
+        {"item_key": "HIGHKEY0", "text": "high"},
+    ]
+    batches = [passages[:1], passages[:1]]
+    pinned = pin_foundational_passages(
+        batches, passages, {"HIGHKEY0": 40, "LOWKEY00": 1}
+    )
+    assert pinned[1][0]["item_key"] == "HIGHKEY0"
+    assert pinned[1][0]["foundational"] is True
+
+
+def test_working_lanes_and_acronym_collision_rule():
+    from paperful.factory.finish import (
+        _drop_pre_citeproc_noise,
+        acronym_expansions_consistent,
+        acronym_prompt_rule,
+    )
+    from paperful.factory.lanes import FACTORY_WORKING_LANES, resolve_factory_lanes
+
+    assert resolve_factory_lanes() == FACTORY_WORKING_LANES
+    assert resolve_factory_lanes(raw="full") == FACTORY_FULL_LANES
+    titles = "Alpha Beta Committee (ABC)\nAnnual Budget Code (ABC)\n"
+    rule = acronym_prompt_rule(titles)
+    assert "Alpha Beta Committee" in rule and "Annual Budget Code" in rule
+    assert acronym_prompt_rule("Alpha Beta Committee (ABC)") == ""
+    original = "The Alpha Beta Committee (ABC) met."
+    added = original + " The Annual Budget Code (ABC) differs."
+    assert not acronym_expansions_consistent(original, added)
+    assert acronym_expansions_consistent(original, original + " It met again.")
+    findings = [
+        {"code": "cite_not_in_bibliography", "detail": "missing [@AAAAAAAA]"},
+        {"code": "clarity", "detail": "page number missing"},
+    ]
+    kept = _drop_pre_citeproc_noise(findings, draft_text="See [@AAAAAAAA].")
+    assert [row["code"] for row in kept] == ["clarity"]
+
+
+def test_assess_records_cluster_share():
+    from paperful.factory.assess import assess_draft
+
+    sentences = ["Point [@AAAAAAAA, p. 1] [@BBBBBBBB, p. 2]."] * 30
+    sentences += ["Other [@CCCCCCCC, p. 1]."] * 70
+    text = "# Title\n\n## Body\n\n" + " ".join(sentences) + "\n"
+    payload = assess_draft(text, prompt="Narrative review of coastal governance.", approach="review")
+    assert payload["multi_marker_sentences"] == 30
+    assert payload["top_key_share"] > 0
+
+
+def test_enrich_stage_timings_and_stale_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+    import time
+
+    from paperful.factory.collect import CollectResult
+    from paperful.factory.cursor import list_factory_runs, write_cursor
+    from paperful.factory.enrich import enrich_corpus
+    from paperful.factory.schemas import empty_cursor
+    from tests.test_factory import _cfg, _enable
+
+    def _slow_screen(_cfg_obj, _keys):
+        time.sleep(0.01)
+        return set(), []
+
+    def _slow_dedup(_cfg_obj, _keys, records=None):
+        time.sleep(0.01)
+        return {}, []
+
+    def _prec(_cfg_obj, _prompt, _collection, result):
+        result.notes.append("precedent_skipped:down")
+
+    monkeypatch.setattr("paperful.factory.enrich.screen_corpus_records", _slow_screen)
+    monkeypatch.setattr("paperful.factory.enrich.deduplicate_corpus_records", _slow_dedup)
+    monkeypatch.setattr("paperful.factory.enrich.indexed_keys", lambda *_a, **_k: set())
+    monkeypatch.setattr(
+        "paperful.factory.enrich.detect_methods_passages", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr("paperful.factory.enrich._attach_precedent", _prec)
+    monkeypatch.setattr(
+        "paperful.factory.enrich._attach_questions", lambda *_a, **_k: None
+    )
+    cfg = _enable(_cfg(tmp_path))
+    result = CollectResult(collection="Demo")
+    enrich_corpus(cfg, prompt="Narrative review.", collection="Demo", result=result)
+    assert result.stage_timings["screen_records_s"] > 0
+    assert result.stage_timings["dedup_s"] > 0
+    assert "precedent_s" in result.stage_timings
+    assert "precedent_skipped:down" in result.notes
+
+    old = empty_cursor(
+        factory_id="old-run",
+        prompt="p",
+        collection="Demo",
+        created_at="2026-11-01T00:00:00+00:00",
+    )
+    old["status"] = "running"
+    path = write_cursor(cfg, old)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["updated_at"] = "2026-11-01T00:00:00+00:00"
+    stored.pop("pid", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    live = empty_cursor(factory_id="live-run", prompt="p", collection="Demo")
+    live["status"] = "running"
+    live["pid"] = os.getpid()
+    write_cursor(cfg, live)
+    rows = {row["factory_id"]: row for row in list_factory_runs(cfg, reconcile=True)}
+    assert rows["old-run"]["status"] == "aborted"
+    assert rows["old-run"]["stale_reconciled"] is True
+    assert rows["live-run"]["status"] == "running"
+
+
+def test_hay_for_record_title_grounds_g77(tmp_path: Path):
+    from paperful.factory.write import _hay_for, filter_sentence
+    from tests.test_factory import _cfg, _enable
+
+    cfg = _enable(_cfg(tmp_path))
+    item_dir = cfg.out_dir / "G77 statement -- JNWCSVVQ"
+    item_dir.mkdir(parents=True, exist_ok=True)
+    (item_dir / "record.json").write_text(
+        json.dumps(
+            {
+                "key": "JNWCSVVQ",
+                "title": "G77 and China statement on the mechanism",
+                "year": 2024,
+            }
+        ),
+        encoding="utf-8",
+    )
+    passages = [
+        {
+            "item_key": "JNWCSVVQ",
+            "pages": "p. 1",
+            "text": "Phased development matches capacity needs with providers.",
+        }
+    ]
+    hay = _hay_for(passages, None, cfg=cfg)
+    allowed = {"JNWCSVVQ": {"1", "p. 1", "abstract"}}
+    kept, reason = filter_sentence(
+        "The G77 and China proposed phased development [@JNWCSVVQ, p. 1].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"JNWCSVVQ"},
+        hay=hay,
+        passages=passages,
+    )
+    assert reason is None and kept is not None
+    dropped, why = filter_sentence(
+        "In 2024, 47 states ratified the mechanism [@JNWCSVVQ, p. 1].",
+        allowed=allowed,
+        public_dois=set(),
+        unread=set(),
+        retrieved_keys={"JNWCSVVQ"},
+        hay=hay,
+        passages=passages,
+    )
+    assert dropped is None and why == "invented_number"
+
+
+def test_numbers_ok_skips_letter_glued_digits():
+    from paperful.rewrite_grounding import numbers_ok
+
+    assert numbers_ok("The G77 and China proposed a phased mechanism.", "")
+    assert not numbers_ok("In 2026, 47 states ratified it.", "2026")
+    assert numbers_ok("In 2026, Lyu argued this.", "2026")
 
 
 

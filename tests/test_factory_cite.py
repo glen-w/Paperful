@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from paperful.factory.cite_render import (
+    collapse_nested_doi_links,
+    join_citation_clusters,
     load_cited_records,
     render_styled,
     resolve_csl,
@@ -414,4 +416,19 @@ def test_wave3_grey_lit_csl_sanitizer_and_pandoc_render(tmp_path: Path) -> None:
         assert "Centre for Sustainable Development Reform - UNSW SYDNEY" in rendered
         assert "2025." in rendered
         assert "n.d." not in rendered
+
+
+def test_join_clusters_and_collapse_nested_dois():
+    joined = join_citation_clusters(
+        "General point [@AAAAAAAA, p. 1] [@BBBBBBBB, p. 4]. One [@CCCCCCCC, p. 2]."
+    )
+    assert "[@AAAAAAAA, p. 1; @BBBBBBBB, p. 4]." in joined
+    assert "[@CCCCCCCC, p. 2]." in joined
+    nested = (
+        "https://doi.org/[10.1007/978-3-031-72100-7_15]"
+        "(https://doi.org/10.1007/978-3-031-72100-7_15)"
+    )
+    collapsed = collapse_nested_doi_links(nested)
+    assert collapsed == "<https://doi.org/10.1007/978-3-031-72100-7_15>"
+    assert "https://doi.org/[" not in collapsed
 

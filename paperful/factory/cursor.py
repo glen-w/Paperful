@@ -183,8 +183,12 @@ def list_factory_runs(
             cur = load_cursor(cfg, sub.name)
         except FactoryCursorError:
             continue
+        before_status = str(cur.get("status") or "")
         if reconcile:
             cur = reconcile_stale_cursor(cfg, cur)
+        stale_reconciled = (
+            before_status == "running" and str(cur.get("status") or "") == "aborted"
+        )
         draft_p = sub / "paper" / "draft.md"
         words = 0
         if draft_p.is_file():
@@ -218,6 +222,7 @@ def list_factory_runs(
                 "words": words,
                 "elapsed_s": elapsed_s,
                 "updated_at": str(cur.get("updated_at") or ""),
+                "stale_reconciled": stale_reconciled,
             }
         )
         if limit > 0 and len(rows) >= limit:

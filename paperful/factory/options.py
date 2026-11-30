@@ -354,15 +354,25 @@ def review_key_floor(
     approach: str,
     prompt: str = "",
     cfg: Config | None = None,
+    bindable_len: int | None = None,
 ) -> int:
+    """How many thematic keys a surviving outline must place.
+
+    On a large shelf a review floor follows the keys the binder may actually
+    place (the on-topic pool), and stops at 48 so the writer can cite them.
+    ``covered_len`` is that bindable count when ``bindable_len`` is omitted.
+    """
+    del cfg
     if prompt_genre(prompt) == "briefing":
         return min(4, max(0, pool_len if pool_len < 4 else 4))
     if approach not in {"review", "policy"}:
         return 4
     if pool_len < 100:
         return min(4, max(0, pool_len))
-    cap = cover_key_cap(pool_len, cfg)
-    return min(cap, max(4, covered_len))
+    bindable = covered_len if bindable_len is None else int(bindable_len)
+    if bindable <= 0:
+        bindable = covered_len
+    return min(bindable, max(16, min(48, bindable)))
 
 
 def _load_run_queries(
@@ -479,17 +489,46 @@ def scaffold_review_option(
         approach=approach,
         prompt=prompt,
     )
-    per_section = max(3, (floor + len(section_specs) - 1) // len(section_specs))
+    front_specs = [
+        spec for spec in section_specs if spec[0].casefold() in {"abstract", "methods"}
+    ]
+    thematic_specs = [
+        spec
+        for spec in section_specs
+        if spec[0].casefold() not in {"abstract", "methods"}
+    ]
+    per_thematic = max(
+        3, (floor + max(1, len(thematic_specs)) - 1) // max(1, len(thematic_specs))
+    )
     sections: list[dict[str, Any]] = []
     cursor = 0
-    for heading, job in section_specs:
+
+    def _take(n: int) -> list[str]:
+        nonlocal cursor
         chunk: list[str] = []
-        for _ in range(per_section):
-            if not keys:
-                break
+        if not keys:
+            return chunk
+        for _ in range(n):
             chunk.append(keys[cursor % len(keys)])
             cursor += 1
-        chunk = list(dict.fromkeys(chunk))
+        return list(dict.fromkeys(chunk))
+
+    taken = {spec[0]: _take(3 if spec in front_specs else per_thematic) for spec in section_specs}
+    # The floor counts thematic keys only, so those sections must hold it.
+    thematic_have: set[str] = set()
+    for spec in thematic_specs:
+        thematic_have.update(taken[spec[0]])
+    while keys and len(thematic_have) < min(floor, len(keys)) and thematic_specs:
+        spec = thematic_specs[len(thematic_have) % len(thematic_specs)]
+        nxt = keys[cursor % len(keys)]
+        cursor += 1
+        if nxt not in taken[spec[0]]:
+            taken[spec[0]].append(nxt)
+        thematic_have.add(nxt)
+        if cursor > len(keys) * 2:
+            break
+    for heading, job in section_specs:
+        chunk = taken[heading]
         locators = [{"item_key": k, "pages": "abstract"} for k in chunk]
         sections.append(
             {
@@ -507,6 +546,7 @@ def scaffold_review_option(
         "question": prompt[:500] if prompt else "What does the literature show?",
         "sections": sections,
         "will_not_claim": ["No claim of exhaustive global coverage beyond held PDFs."],
+        "scaffold": True,
     }
 
 
@@ -582,6 +622,7 @@ def scaffold_briefing_option(
         else "What techniques does held work support?",
         "sections": sections,
         "will_not_claim": ["No claim of exhaustive global coverage beyond held PDFs."],
+        "scaffold": True,
     }
 
 
@@ -791,11 +832,17 @@ def validate_option(
     used = {k for section in sections for k in _section_keys(section)}
     covered_n = len(covered_keys) if covered_keys else len(pool)
     genre = prompt_genre(prompt)
+    raw_bindable = option.get("_bindable_n")
+    try:
+        bindable_n = int(raw_bindable) if raw_bindable is not None else covered_n
+    except (TypeError, ValueError):
+        bindable_n = covered_n
     floor = review_key_floor(
         pool_len=len(pool),
         covered_len=covered_n,
         approach=approach,
         prompt=prompt,
+        bindable_len=bindable_n,
     )
     if approach in {"review", "policy"} and len(pool) >= 100 and genre != "briefing":
         if not _headings_contain_review_skeleton(
@@ -804,7 +851,18 @@ def validate_option(
             return "missing_prompt_section"
     used_pool = used & pool
     if len(pool) >= 100:
-        if len(used_pool) < min(floor, len(pool)):
+        counted = used_pool
+        if approach in {"review", "policy"} and genre != "briefing":
+            counted = set()
+            for section in sections:
+                heading = str(
+                    section.get("heading") or section.get("title") or ""
+                ).casefold()
+                if heading in {"abstract", "methods"}:
+                    continue
+                counted.update(_section_keys(section))
+            counted &= pool
+        if len(counted) < min(floor, len(pool)):
             return "thin_keyset"
     elif len(pool) >= 4 and len(used_pool) < min(4, len(pool)):
         return "thin_keyset"
@@ -1230,7 +1288,7 @@ def bind_option_passages(
         prompt=prompt,
     )
 
-    floor = review_key_floor(
+    provisional = review_key_floor(
         pool_len=eff_pool_len,
         covered_len=len(valid_listed),
         approach=approach,
@@ -1238,15 +1296,27 @@ def bind_option_passages(
         cfg=cfg,
     )
     on_anchor_count = len(valid_listed) - len(off_anchor_keys)
-    strict_subtopic = bool(off_anchor_keys) and on_anchor_count >= min(floor, 20)
+    strict_subtopic = bool(off_anchor_keys) and on_anchor_count >= min(provisional, 20)
     section_pool = (
         [k for k in valid_listed if k not in off_anchor_keys]
         if strict_subtopic
         else valid_listed
     )
-    per_section = max(
-        3, (max(floor, 6) + len(raw_sections) - 1) // max(1, len(raw_sections))
+    bindable = len(section_pool)
+    floor = review_key_floor(
+        pool_len=eff_pool_len,
+        covered_len=bindable,
+        approach=approach,
+        prompt=prompt,
+        cfg=cfg,
+        bindable_len=bindable,
     )
+    thematic_n = sum(
+        1
+        for sec in raw_sections
+        if str(sec.get("heading") or "").casefold() not in {"abstract", "methods"}
+    ) or len(raw_sections) or 1
+    per_section = min(8, max(3, (floor + thematic_n - 1) // thematic_n))
     recency = recency_year_for(prompt)
     hub_cap_active = len(valid_listed) >= 40
 
@@ -1354,9 +1424,17 @@ def bind_option_passages(
             }
         )
 
+    def _thematic_placed() -> set[str]:
+        placed: set[str] = set()
+        for sec in bound_sections:
+            if str(sec.get("heading") or "").casefold() in {"abstract", "methods"}:
+                continue
+            placed.update(sec["_keys"])
+        return placed
+
     # Deterministically top up unused listed_keys on review/policy options to satisfy key floor,
     # routing each leftover to its highest lexical-affinity thematic section and hydrating real locators.
-    if len(all_used) < floor and valid_listed and bound_sections:
+    if len(_thematic_placed()) < floor and valid_listed and bound_sections:
         leftovers = [
             k
             for k in valid_listed
@@ -1384,7 +1462,7 @@ def bind_option_passages(
         cards = key_cards or {}
         snips_map = cover_snippets or {}
         for extra_key in leftovers:
-            if len(all_used) >= floor:
+            if len(_thematic_placed()) >= floor:
                 break
             snips = snips_map.get(extra_key) or []
             key_blob = " ".join(
@@ -1468,6 +1546,7 @@ def bind_option_passages(
 
     out = dict(raw_option)
     out["sections"] = final_sections
+    out["_bindable_n"] = bindable
     return out
 
 
@@ -1692,14 +1771,54 @@ def default_proposer(
             if ok >= 2:
                 break
             if attempt + 1 < max_attempts and drops:
-                feedback = (
-                    "\n\nPrior options failed validation. Fix these and return "
-                    "2-3 compact options as JSON only:\n"
-                    + "\n".join(f"- {d}" for d in drops[-12:])
-                )
+                thin = [d for d in drops if str(d).endswith("thin_keyset")]
+                if thin:
+                    floor_n = review_key_floor(
+                        pool_len=len(pool),
+                        covered_len=len(listed_keys),
+                        approach="review",
+                        prompt=prompt,
+                    )
+                    feedback = (
+                        "\n\nPrior options missed the key floor. "
+                        f"A review on this shelf needs about {floor_n} distinct "
+                        "held keys in the thematic sections. Abstract and Methods "
+                        "do not count. Return 2-3 review options with the required "
+                        "headings. Do not answer with a shorter argument.\n"
+                        + "\n".join(f"- {d}" for d in drops[-12:])
+                    )
+                else:
+                    feedback = (
+                        "\n\nPrior options failed validation. Fix these and return "
+                        "2-3 compact options as JSON only:\n"
+                        + "\n".join(f"- {d}" for d in drops[-12:])
+                    )
         return bound_final
 
     return propose
+
+
+def _renumber_survivors(survivors: list[dict[str, Any]], dest: Path) -> None:
+    """Write survivors as ``1..n`` unless every survivor is a scaffold fallback."""
+    if not survivors:
+        return
+    scaffold_only = all(
+        bool(opt.get("scaffold")) or int(opt.get("option_id") or 0) in {901, 902}
+        for opt in survivors
+    )
+    if scaffold_only:
+        return
+    kept: set[int] = set()
+    for index, opt in enumerate(survivors, start=1):
+        opt["option_id"] = index
+        atomic_write_json(dest / f"{index}.json", opt)
+        atomic_write_text(dest / f"{index}.md", render_option_md(opt))
+        kept.add(index)
+    for path in dest.iterdir():
+        if path.suffix not in {".json", ".md"}:
+            continue
+        if path.stem.isdigit() and int(path.stem) not in kept:
+            path.unlink()
 
 
 def propose_options(
@@ -1880,6 +1999,7 @@ def propose_options(
         survivors.append(option)
         if len(survivors) >= n:
             break
+    _renumber_survivors(survivors, dest)
     if drop_records:
         dropped_path = dest / "dropped.jsonl"
         lines = [json.dumps(row, ensure_ascii=False) for row in drop_records]

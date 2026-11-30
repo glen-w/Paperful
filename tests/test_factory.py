@@ -1074,6 +1074,25 @@ def test_split_draft_sentences_keeps_pp_markers():
     ]
 
 
+def test_split_draft_sentences_keeps_quoted_internal_periods():
+    from paperful.factory.contract import body_sentence_problems
+
+    quote = (
+        '"Nothing under this Agreement shall be interpreted as requiring '
+        'a Party to disclose information. Access may be subject to conditions." '
+        "[@GOLDHOLD, p. 9]."
+    )
+    parts = split_draft_sentences("Lead claim [@GOLDHOLD, p. 8]. " + quote)
+    assert parts == [
+        "Lead claim [@GOLDHOLD, p. 8].",
+        quote,
+    ]
+    assert body_sentence_problems(
+        "## Equity\n\nLead claim [@GOLDHOLD, p. 8]. " + quote + "\n",
+        allowed={"GOLDHOLD"},
+    ) == []
+
+
 def test_write_draft_injects_operator_prompt(tmp_path: Path):
     cfg = _enable(_cfg(tmp_path))
     option = {
@@ -1459,6 +1478,23 @@ def test_empty_retrieve_omits_section(tmp_path: Path):
         tmp_path / "state" / "factory" / "run1" / "paper" / "dropped.md"
     ).read_text(encoding="utf-8")
     assert "no retrieved passage" in dropped
+
+
+def test_stuff_multi_sentence_quote_keeps_contract():
+    from paperful.factory.contract import body_sentence_problems
+
+    quote = (
+        "Nothing under this Agreement shall be interpreted as requiring "
+        "a Party to disclose information. Access may be subject to conditions."
+    )
+    text = "## Equity\n\nLead claim [@GOLDHOLD, p. 8].\n"
+    out = grounded_stuff_insert(
+        text,
+        [{"item_key": "GOLDHOLD", "passage": quote, "pages": "p. 9"}],
+        allowed_keys={"GOLDHOLD"},
+    )
+    assert quote in out
+    assert body_sentence_problems(out, allowed={"GOLDHOLD"}) == []
 
 
 def test_stuff_similarity_without_quote_not_inserted():
@@ -1872,6 +1908,75 @@ def test_gates_none_auto_picks_and_writes(tmp_path: Path, monkeypatch):
         "cite_s",
     } <= set(telem["stage_timings"])
     assert isinstance(telem.get("total_elapsed_s"), (int, float))
+
+
+def test_gates_none_refuses_argument_for_narrative_review(tmp_path: Path, monkeypatch):
+    import typer
+    from rich.console import Console
+
+    from paperful.factory_cmd import run_factory
+
+    cfg = _enable(_cfg(tmp_path))
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _p: cfg)
+    argument = dict(_two_options()[1])
+    with pytest.raises(typer.Exit) as exc:
+        run_factory(
+            Console(),
+            prompt=["Narrative review of coastal governance mechanisms."],
+            collection=["Demo"],
+            config=None,
+            fmt="text",
+            gates="none",
+            hooks=_collect_hooks(),
+            propose=lambda _c: [argument],
+            retrieved_keys={"AAAAAAAA"},
+            methods_passages=True,
+        )
+    assert exc.value.exit_code == 0
+    factory_id = next((tmp_path / "state" / "factory").iterdir()).name
+    cursor = load_cursor(cfg, factory_id)
+    assert cursor.get("resume_after") == "options_genre"
+    assert cursor["status"] == "needs_human"
+    assert not (
+        tmp_path / "state" / "factory" / factory_id / "paper" / "draft.md"
+    ).is_file()
+
+
+def test_duplicate_option_ids_renumber_on_disk(tmp_path: Path):
+    cfg = _enable(_cfg(tmp_path))
+    section = {
+        "heading": "Background",
+        "job": "Survey held work",
+        "item_keys": ["AAAAAAAA"],
+        "locators": [{"item_key": "AAAAAAAA", "pages": "p. 1"}],
+    }
+    raw = {
+        "option_id": 2,
+        "title": "First framing",
+        "approach": "argument",
+        "question": "What is known?",
+        "sections": [section],
+        "will_not_claim": [],
+    }
+    other = dict(raw, title="Second framing")
+    result = propose_options(
+        cfg,
+        factory_id="dup-ids",
+        corpus={"collection": "Demo", "held_pdfs": ["AAAAAAAA"]},
+        retrieved_keys={"AAAAAAAA"},
+        methods_passages=True,
+        propose=lambda _c: [raw, other],
+        prompt="How do institutions interact?",
+    )
+    assert [opt["option_id"] for opt in result.survivors] == [1, 2]
+    root = tmp_path / "state" / "factory" / "dup-ids" / "options"
+    assert json.loads((root / "1.json").read_text(encoding="utf-8"))["title"] == (
+        "First framing"
+    )
+    assert json.loads((root / "2.json").read_text(encoding="utf-8"))["title"] == (
+        "Second framing"
+    )
+    assert not (root / "3.json").is_file()
 
 
 def test_finish_stop_after_claim_check(tmp_path: Path):

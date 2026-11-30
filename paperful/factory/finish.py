@@ -701,6 +701,8 @@ def _drop_pre_citeproc_noise(
         detail = str(row.get("detail") or "")
         if code.startswith("vale_") and "citation" in code:
             continue
+        if code == "cite_not_in_bibliography" and "[@" in (draft_text or ""):
+            continue
         if code.startswith("vale_") and code.endswith(_SUBMISSION_ONLY_VALE_SUFFIXES):
             continue
         if code.startswith("vale_") and code.endswith("_acronyms"):
@@ -850,12 +852,42 @@ def _extract_acronym_pairs(text: str) -> set[tuple[str, str]]:
     return out
 
 
+def acronym_collisions(text: str) -> dict[str, set[str]]:
+    """Acronyms whose bound text expands them in more than one way."""
+    by_acr: dict[str, set[str]] = {}
+    for exp, acr in _extract_acronym_pairs(text):
+        by_acr.setdefault(acr, set()).add(exp)
+    return {acr: exps for acr, exps in by_acr.items() if len(exps) > 1}
+
+
+def acronym_prompt_rule(text: str) -> str:
+    collisions = acronym_collisions(text)
+    if not collisions:
+        return ""
+    bits = [
+        f"{acr} is used for more than one expansion: {'; '.join(sorted(exps))}."
+        for acr, exps in sorted(collisions.items())
+    ]
+    return (
+        " ".join(bits)
+        + " In each sentence use one of those expansions in words. "
+        "They are different things."
+    )
+
+
 def acronym_expansions_consistent(original: str, candidate: str) -> bool:
-    """Reject newly introduced ``Expansion (ACRs)`` pairs whose initials clash with ``ACR``."""
+    """Reject a new expansion that clashes with the acronym or with one already used."""
     orig_pairs = _extract_acronym_pairs(original)
     cand_pairs = _extract_acronym_pairs(candidate)
     for exp, acr in cand_pairs - orig_pairs:
         if not _expansion_matches_acronym(exp, acr):
+            return False
+    known: dict[str, set[str]] = {}
+    for exp, acr in orig_pairs:
+        known.setdefault(acr, set()).add(exp.casefold())
+    for exp, acr in cand_pairs:
+        prior = known.get(acr)
+        if prior and exp.casefold() not in prior:
             return False
     return True
 
@@ -2078,7 +2110,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         except ValueError as exc:
             return {"skipped": f"lanes_invalid:{exc}"}
         skipped: list[str] = []
-        notes: list[str] = []
+        notes: list[str] = [f"lanes: {','.join(lanes)}"]
         original = working.read_text(encoding="utf-8")
         current = original
         allowed = set(ctx.get("allowed_keys") or [])

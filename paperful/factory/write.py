@@ -40,6 +40,7 @@ _ABBREV_DOT_RE = re.compile(
     r"\b(?:pp?|et\s+al|e\.g|i\.e|cf|vs?|viz|paras?|arts?|secs?|figs?|nos?|vols?|eds?|ch|inc|ltd|co|dr|prof|mr|mrs|ms)\.",
     re.I,
 )
+_QUOTE_SPAN_RE = re.compile(r'"[^"\n]{1,800}"|[“][^”\n]{1,800}[”]')
 
 
 def split_draft_sentences(text: str) -> list[str]:
@@ -51,6 +52,9 @@ def split_draft_sentences(text: str) -> list[str]:
         return f"\x00{len(blobs) - 1}\x00"
 
     protected = MARKER_RE.sub(_stash, text or "")
+    # Stuff weaves quoted passages that often contain internal periods
+    # (treaty articles, numbered lists). Those must stay one host sentence.
+    protected = _QUOTE_SPAN_RE.sub(_stash, protected)
     protected = _ABBREV_DOT_RE.sub(lambda m: m.group(0).replace(".", "\x01"), protected)
     parts = re.split(r"(?<=[.?!])\s+", protected)
     out: list[str] = []
@@ -117,6 +121,75 @@ def passage_batches(
 ) -> list[list[dict[str, Any]]]:
     n = max(1, int(size or 1))
     return [passages[i : i + n] for i in range(0, len(passages), n)] if passages else []
+
+
+def pin_foundational_passages(
+    batches: list[list[dict[str, Any]]],
+    passages: list[dict[str, Any]],
+    counts: dict[str, int | None],
+    *,
+    slots: int = 2,
+) -> list[list[dict[str, Any]]]:
+    """Keep the highest-cited retrieved passages in every batch."""
+    if not batches or not passages:
+        return batches
+    seen: list[str] = []
+    for row in passages:
+        key = str(row.get("item_key") or "").strip()
+        if key and key not in seen and counts.get(key) is not None:
+            seen.append(key)
+    if not seen:
+        return batches
+
+    def _rank(key: str) -> tuple[int, str]:
+        return (-(counts.get(key) or 0), key)
+
+    pins: list[dict[str, Any]] = []
+    pin_keys: set[str] = set()
+    for key in sorted(seen, key=_rank):
+        if len(pins) >= max(0, slots):
+            break
+        for row in passages:
+            if str(row.get("item_key") or "").strip() != key:
+                continue
+            pinned = dict(row)
+            pinned["foundational"] = True
+            if counts.get(key) is not None:
+                pinned["cited_by_count"] = counts[key]
+            pins.append(pinned)
+            pin_keys.add(key)
+            break
+    if not pins:
+        return batches
+    out: list[list[dict[str, Any]]] = []
+    for batch in batches:
+        rest = [
+            row
+            for row in batch
+            if str(row.get("item_key") or "").strip() not in pin_keys
+        ]
+        out.append([*pins, *rest])
+    return out
+
+
+def cited_counts_for(cfg: Config | None, keys: set[str] | list[str]) -> dict[str, int | None]:
+    """Local metrics-cache citation counts. Missing keys stay ``None`` (no network)."""
+    if cfg is None:
+        return {str(key): None for key in keys}
+    try:
+        from ..metrics import cited_by_count_for, load_cache
+
+        cache = load_cache(cfg)
+    except Exception:
+        cache = {}
+    out: dict[str, int | None] = {}
+    for key in keys:
+        token = str(key or "").strip()
+        if not token:
+            continue
+        row = cache.get(token) if isinstance(cache, dict) else None
+        out[token] = cited_by_count_for(row if isinstance(row, dict) else None)
+    return out
 
 
 def write_units(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -338,6 +411,20 @@ def locator_ok(
     return want in expanded or loc in expanded
 
 
+def _passage_supports(sentence: str, key: str, passages: list[dict[str, Any]]) -> bool:
+    """True when ``key``'s passages share enough content tokens with ``sentence``."""
+    sent_toks = _pair_content_tokens(MARKER_RE.sub("", sentence))
+    if len(sent_toks) < 2:
+        return False
+    blob = " ".join(
+        str(p.get("text") or "")
+        for p in passages
+        if str(p.get("item_key") or "").strip() == key
+    )
+    overlap = sent_toks & _pair_content_tokens(blob)
+    return len(overlap) >= 2 and (len(overlap) / len(sent_toks)) >= 0.25
+
+
 def filter_sentence(
     sentence: str,
     *,
@@ -346,6 +433,7 @@ def filter_sentence(
     unread: set[str],
     retrieved_keys: set[str],
     hay: str = "",
+    passages: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None]:
     text = rewrite_near_keys((sentence or "").strip(), retrieved_keys)
     if not text:
@@ -376,6 +464,19 @@ def filter_sentence(
                 return None, "public_metadata_page_cite"
             return None, "marker_outside_allowed"
         cites.append((key, loc))
+    if len(markers) > 3:
+        return None, "too_many_markers"
+    if len(markers) > 1 and passages:
+        kept_bits: list[str] = []
+        for found, (key, _loc) in zip(markers, cites, strict=True):
+            if _passage_supports(text, key, passages):
+                kept_bits.append(found.group(0).strip())
+        if len(kept_bits) != len(markers):
+            if not kept_bits:
+                return None, "no_marker"
+            bare = MARKER_RE.sub(" ", text)
+            bare = re.sub(r"\s+", " ", bare).strip().rstrip(".!?")
+            text = f"{bare} {' '.join(kept_bits)}."
     if hay:
         from ..rewrite_grounding import numbers_ok
 
@@ -910,7 +1011,11 @@ def write_draft(
             mixed_date_notes.append(
                 f"mixed-claim: {heading} years {sorted(set(years))}"
             )
-        batches = list(passage_batches(passages, write_batch_size(cfg)))
+        batches = pin_foundational_passages(
+            list(passage_batches(passages, write_batch_size(cfg))),
+            passages,
+            cited_counts_for(cfg, retrieved_all),
+        )
         multi_batch = len(batches) >= 2 and not front
         qa_reserve = 0.16 if (multi_batch and write_qa_enabled(cfg)) else 0.0
         target_pool = int(cap * (1.0 - qa_reserve)) if multi_batch else cap
@@ -1424,6 +1529,7 @@ def _hay_for(
                     str(p.get("pages") or ""),
                     str(p.get("year") or ""),
                     rec_yr,
+                    str(rec.get("title") or ""),
                 )
                 if bit
             )
@@ -1518,6 +1624,7 @@ def _keep_body(
                 unread=unread_keys,
                 retrieved_keys=retrieved_keys,
                 hay=hay,
+                passages=passages,
             )
             if kept is None and reason == "no_marker" and idx + 1 < len(sents):
                 kept = _recover_pair_marker(
@@ -1911,7 +2018,6 @@ def _section_prompt(
     lines = [
         "Write this section from the passages only.",
         "Write paragraphs separated by blank lines, not one sentence per line.",
-        "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract].",
         "Copy KEY characters exactly. Do not invent numbers, DOIs, or keys.",
         "Do not pad. Do not repeat claims already covered.",
         "Never adopt a cited study's empirical fieldwork, interviews, or observations as your own methodology.",
@@ -1920,9 +2026,15 @@ def _section_prompt(
         f"Job: {section.get('job') or ''}",
     ]
     if head == "abstract":
+        lines.append(
+            "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract]."
+        )
         lines.append("At most eight sentences and about 250 words.")
         lines.append("Do not recap methods or restate every outline heading.")
     elif head == "methods":
+        lines.append(
+            "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract]."
+        )
         lines.append(
             "One paragraph on inclusion from the held shelf and how the paper "
             "is organised."
@@ -1932,14 +2044,18 @@ def _section_prompt(
         )
     else:
         lines.append(
-            "Develop the section job: core arguments, mechanisms, evidence, and "
-            "points of disagreement."
+            "Every sentence ends with one, two, or three markers "
+            "[@KEY, loc]. A sentence that reports one passage's finding, quote, "
+            "or number ends with that one marker. A sentence that states a "
+            "general point supported by more than one passage in this batch ends "
+            "with two or three markers, one per supporting passage, highest "
+            "cited_by_count first. Do not end five consecutive sentences on the "
+            "same single key when the batch contains other supporting passages. "
+            "Never write an unmarked setup sentence."
         )
         lines.append(
-            "Synthesize related sources together (2-3 distinct [@KEY, loc] markers "
-            "per paragraph where passages share a theme) rather than summarizing a "
-            "single source across 5+ consecutive sentences, and never write an "
-            "unmarked setup sentence expecting the next sentence's [@KEY] to cover it."
+            "Develop the section job: core arguments, mechanisms, evidence, and "
+            "points of disagreement."
         )
     if mixed_dates:
         lines.append(
@@ -1964,10 +2080,26 @@ def _section_prompt(
         for sent in already_covered[-12:]:
             clean_sent = MARKER_RE.sub("", sent).strip()
             lines.append(f"- {clean_sent or sent}")
+    titles: list[str] = []
+    for row in passages:
+        key = str(row.get("item_key") or "").strip()
+        rec = _lookup_record(key, records, cfg, {})
+        title = str(rec.get("title") or "").strip()
+        if title:
+            titles.append(title)
+    if titles:
+        from .finish import acronym_prompt_rule
+
+        rule = acronym_prompt_rule("\n".join(titles))
+        if rule:
+            lines.append(rule)
     lines.append("Passages:")
     for row in passages:
-        key = row.get("item_key")
+        pkey = str(row.get("item_key") or "")
         pages = row.get("pages") or "abstract"
         prov = _passage_provenance_tag(row, records=records, cfg=cfg)
-        lines.append(f"- {key}{prov} {pages}: {row.get('text') or ''}")
+        found = " foundational" if row.get("foundational") else ""
+        count = row.get("cited_by_count")
+        count_bit = f" cited_by={count}" if count is not None else ""
+        lines.append(f"- {pkey}{prov}{found}{count_bit} {pages}: {row.get('text') or ''}")
     return "\n".join(lines)

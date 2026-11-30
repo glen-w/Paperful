@@ -996,7 +996,14 @@ def collect_library(
     )
     from .enrich import enrich_corpus, live_collection_fingerprint
 
-    enrich_corpus(cfg, prompt=prompt, collection=collection, result=result)
+    enrich_corpus(
+        cfg,
+        prompt=prompt,
+        collection=collection,
+        result=result,
+        log=log,
+        factory_id=factory_id,
+    )
     try:
         live = live_collection_fingerprint(cfg, collection)
         if result.indexed_keys:
@@ -1202,7 +1209,14 @@ def collect(
     )
     from .enrich import enrich_corpus, live_collection_fingerprint
 
-    enrich_corpus(cfg, prompt=prompt, collection=collection, result=result)
+    enrich_corpus(
+        cfg,
+        prompt=prompt,
+        collection=collection,
+        result=result,
+        log=log,
+        factory_id=factory_id,
+    )
     try:
         live = live_collection_fingerprint(cfg, collection)
         if result.indexed_keys:

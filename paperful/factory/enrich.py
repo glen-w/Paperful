@@ -288,35 +288,68 @@ def detect_methods_passages(cfg: Config, keys: list[str]) -> bool:
     return False
 
 
+def _stamp_enrich(
+    result: Any,
+    name: str,
+    started: float,
+    *,
+    log: Any = None,
+    factory_id: str = "",
+    label: str = "",
+) -> None:
+    import time
+
+    elapsed = round(time.monotonic() - started, 3)
+    timings = getattr(result, "stage_timings", None)
+    if isinstance(timings, dict):
+        timings[name] = elapsed
+    if log is not None and factory_id:
+        log.print(f"factory {factory_id}: enrich · {label or name} +{elapsed:.1f}s")
+
+
 def enrich_corpus(
     cfg: Config,
     *,
     prompt: str,
     collection: str,
     result: Any,
+    log: Any = None,
+    factory_id: str = "",
 ) -> None:
     """Mutate ``result`` with RAG/precedent notes. Soft-skip when offline."""
+    import time
+
     keys = sorted(set(result.held) | set(result.new_parents) | set(result.held_no_file))
     try:
         indexed = indexed_keys(cfg, collection)
     except Exception as exc:
         result.notes.append(f"index_unavailable:{exc}")
         indexed = set()
+    t_screen = time.monotonic()
     try:
         quarantined, meta_warns = screen_corpus_records(
             cfg, sorted(set(keys) | indexed)
         )
     except Exception as exc:
         quarantined, meta_warns = set(), [f"screen_records_skipped:{exc}"]
+    finally:
+        _stamp_enrich(
+            result, "screen_records_s", t_screen, log=log, factory_id=factory_id, label="screen"
+        )
     if quarantined:
         indexed = indexed - quarantined
         result.excluded_synthetic_keys = sorted(quarantined)
         result.notes.append(f"quarantined_synthetic:{len(quarantined)}")
+    t_dedup = time.monotonic()
     try:
         surviving = sorted((set(keys) | indexed) - quarantined)
         dedup_map, dedup_warns = deduplicate_corpus_records(cfg, surviving)
     except Exception as exc:
         dedup_map, dedup_warns = {}, [f"dedup_records_skipped:{exc}"]
+    finally:
+        _stamp_enrich(
+            result, "dedup_s", t_dedup, log=log, factory_id=factory_id, label="dedup"
+        )
     if dedup_map:
         dup_set = set(dedup_map)
         indexed = indexed - dup_set
@@ -331,13 +364,31 @@ def enrich_corpus(
     result.indexed_keys = sorted(indexed)
     if not indexed:
         result.notes.append("index_empty")
+    t_methods = time.monotonic()
     try:
         result.methods_passages = detect_methods_passages(cfg, keys or sorted(indexed))
     except Exception as exc:
         result.notes.append(f"methods_skipped:{exc}")
         result.methods_passages = False
+    finally:
+        _stamp_enrich(
+            result,
+            "methods_s",
+            t_methods,
+            log=log,
+            factory_id=factory_id,
+            label="methods",
+        )
+    t_prec = time.monotonic()
     _attach_precedent(cfg, prompt, collection, result)
+    _stamp_enrich(
+        result, "precedent_s", t_prec, log=log, factory_id=factory_id, label="precedent"
+    )
+    t_q = time.monotonic()
     _attach_questions(cfg, collection, indexed, result)
+    _stamp_enrich(
+        result, "questions_s", t_q, log=log, factory_id=factory_id, label="questions"
+    )
 
 
 def _attach_precedent(  # pragma: no cover

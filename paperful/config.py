@@ -461,7 +461,7 @@ class Config:
     factory_resume: bool = True
     factory_style: str = ""
     factory_csl: Path | None = None
-    factory_lanes: str = "full"
+    factory_lanes: str = "working"
     factory_query_distill: str = "auto"  # auto | on | off
     factory_query_max: int = 6
     factory_cover_cap: int = 0  # 0 = auto (100 keys when the shelf is large)

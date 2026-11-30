@@ -22,6 +22,7 @@ from .factory.collect import (
 from .factory.cursor import (
     FactoryCursorError,
     create_run,
+    list_factory_runs,
     load_cursor,
     set_stage,
     write_cursor,
@@ -32,7 +33,7 @@ from .factory.finish import (
     finish_step_order,
     next_finish_step,
 )
-from .factory.genre import auto_pick_option
+from .factory.genre import auto_pick_option, prompt_genre
 from .factory.options import (
     FactoryOptionsError,
     load_option,
@@ -82,6 +83,16 @@ def run_factory(
     text = " ".join(p for p in prompt if p and str(p).strip()).strip()
     coll = (collection[0] if collection else "").strip()
     cfg = cli_mod._cfg(config)
+    flipped = [
+        str(row.get("factory_id") or "")
+        for row in list_factory_runs(cfg, reconcile=True, limit=50)
+        if row.get("stale_reconciled")
+    ]
+    if flipped:
+        console.print(
+            f"factory: reconciled {len(flipped)} stale running "
+            f"cursor{'s' if len(flipped) != 1 else ''} to aborted"
+        )
     json_out = cli_mod._agent_json(fmt)
     from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
 
@@ -402,7 +413,44 @@ def run_factory(
 
     pick = option
     if pick is None:
-        chosen = auto_pick_option(proposed.survivors, text)
+        pool = list(proposed.survivors)
+        if prompt_genre(text) == "review":
+            preferred = [
+                opt
+                for opt in pool
+                if str(opt.get("approach") or "").strip().lower()
+                in {"review", "policy"}
+            ]
+            if not preferred:
+                cursor = set_stage(
+                    cfg,
+                    cursor,
+                    stage="needs_human",
+                    status="needs_human",
+                    note="resume_after: options_genre",
+                )
+                cursor["resume_after"] = "options_genre"
+                cursor["gates"] = sorted(gate_set)
+                write_cursor(cfg, cursor)
+                _report(
+                    cfg,
+                    factory_id,
+                    coll,
+                    cursor,
+                    result,
+                    extra={"options": len(proposed.survivors)},
+                )
+                console.print(
+                    f"factory {factory_id}: needs_human "
+                    "(no review outline survived; no draft)"
+                )
+                if proposed.dropped:
+                    console.print("[dim]Options dropped:[/]")
+                    for row in proposed.dropped[:20]:
+                        console.print(f"  [dim]{escape(row)}[/]")
+                raise typer.Exit(0)
+            pool = preferred
+        chosen = auto_pick_option(pool, text)
         pick = int(chosen["option_id"])
         console.print(f"factory {factory_id}: options · auto-pick {pick}")
     _continue_body(

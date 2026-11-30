@@ -525,6 +525,41 @@ def _independent_parent(root: Any) -> str | None:
     return None
 
 
+_CLUSTER_RE = re.compile(
+    r"((?:\[(?:see\s+)?@[A-Za-z0-9]+(?:,\s*(?:p{1,2}\.\s*)?(?:\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]\s*){2,})([.?!])",
+    re.I,
+)
+_NESTED_DOI_RE = re.compile(
+    r"https://doi\.org/\[(?P<shown>10\.[^\]\s]+)\]\(https://doi\.org/(?P<target>10\.[^)\s]+)\)",
+    re.I,
+)
+
+
+def join_citation_clusters(text: str) -> str:
+    """Turn consecutive terminal markers into one Pandoc citation group."""
+
+    def _join(match: re.Match[str]) -> str:
+        inners = re.findall(r"\[([^\]]+)\]", match.group(1))
+        if len(inners) < 2:
+            return match.group(0)
+        return "[" + "; ".join(part.strip() for part in inners) + "]" + match.group(2)
+
+    return _CLUSTER_RE.sub(_join, text or "")
+
+
+def collapse_nested_doi_links(text: str) -> str:
+    """Turn ``https://doi.org/[doi](https://doi.org/doi)`` into one angle-bracket URL."""
+
+    def _collapse(match: re.Match[str]) -> str:
+        shown = match.group("shown").replace("\\", "").rstrip("/")
+        target = match.group("target").replace("\\", "").rstrip("/")
+        if shown != target:
+            return match.group(0)
+        return f"<https://doi.org/{match.group('target').replace(chr(92), '')}>"
+
+    return _NESTED_DOI_RE.sub(_collapse, text or "")
+
+
 def split_draft_for_citeproc(text: str) -> tuple[str, str, str]:
     """Body, raw References block, and Not-read/comments tail."""
     not_read = ""
@@ -577,6 +612,7 @@ def render_styled(
         body,
         flags=re.IGNORECASE,
     )
+    cite_body = join_citation_clusters(cite_body)
     cite_in = paper / "draft.citeproc-in.md"
     atomic_write_text(
         cite_in,
@@ -611,7 +647,8 @@ def render_styled(
         )
     if styled.is_file():
         raw_painted = styled.read_text(encoding="utf-8")
-        painted = _ESCAPED_NUM_CITE_RE.sub(r"[\1]", raw_painted)
+        painted = collapse_nested_doi_links(raw_painted)
+        painted = _ESCAPED_NUM_CITE_RE.sub(r"[\1]", painted)
         painted = _ESCAPED_PARENS_YEAR_RE.sub(r"(\1)", painted)
         painted = _EMPTY_LINK_RE.sub(r"\1", painted)
         parts = [painted.rstrip()]
