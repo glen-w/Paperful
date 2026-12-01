@@ -32,6 +32,7 @@ from paperful.factory.finish import (
     finish_step_order,
     mixed_date_notes,
     revise_keeps,
+    strip_pipeline_comments,
     tell_loop_keep,
 )
 from paperful.factory.genre import (
@@ -1253,9 +1254,42 @@ def test_finish_order_compose_before_style():
     )
     assert FINISH_STEP_ORDER.index("cite_support") < FINISH_STEP_ORDER.index("screen")
     assert FINISH_STEP_ORDER.index("compose") < FINISH_STEP_ORDER.index("rewrite")
+    assert FINISH_STEP_ORDER.index("tell_loop") < FINISH_STEP_ORDER.index(
+        "publish_clean"
+    )
+    assert FINISH_STEP_ORDER.index("publish_clean") < FINISH_STEP_ORDER.index("assess")
     assert FINISH_STEP_ORDER.index("assess") < FINISH_STEP_ORDER.index("plain_sidecar")
     assert FINISH_STEP_ORDER.index("plain_sidecar") == len(FINISH_STEP_ORDER) - 1
     assert "coherence" not in FINISH_STEP_ORDER
+    assert "publish_clean" in FINISH_STEP_ORDER
+
+
+def test_strip_pipeline_comments_keeps_banner_only():
+    from paperful.factory.schemas import BANNER
+
+    raw = (
+        f"<!-- {BANNER} -->\n\n"
+        "## Body\n\n"
+        "Held claim [@AAAAAAAA, p. 2]. <!-- cite_source_contradicted: AAAAAAAA -->\n\n"
+        "<!-- discourse:discourse_scaffold: monitoring, reporting, and verification -->\n"
+        "<!-- factory:corpus-methods -->\nInventory.\n<!-- /factory:corpus-methods -->\n"
+    )
+    cleaned, notes = strip_pipeline_comments(raw)
+    assert BANNER in cleaned
+    assert "cite_source_contradicted" not in cleaned
+    assert "discourse_scaffold" not in cleaned
+    assert "factory:corpus-methods" not in cleaned
+    assert any("cite_source_contradicted" in n for n in notes)
+    assert any("discourse_scaffold" in n for n in notes)
+
+
+def test_clean_record_title_strips_page_header_prefix():
+    from paperful.factory.cite_render import clean_record_title
+
+    assert (
+        clean_record_title("- 1 - Japan's view on The implications of the Agreement")
+        == "Japan's view on The implications of the Agreement"
+    )
 
 
 def test_finish_profile_light_skips_heavy_steps(tmp_path: Path):

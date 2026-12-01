@@ -1421,6 +1421,102 @@ def select_subtopic_keys(
     return [*matched, *unmatched], set(unmatched)
 
 
+_KEY_CARD_LEAD_RE = re.compile(r"^-\s*[A-Z0-9]{8}\s*(?:\[[^\]]+\]\s*)?")
+
+
+def listed_key_title_abstract(
+    key: str,
+    *,
+    key_cards: dict[str, str] | None = None,
+    cover_snippets: dict[str, list[dict[str, Any]]] | None = None,
+    records: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Title and abstract-like text for prompt-fit filtering of a listed key."""
+    rec = (records or {}).get(key) if records else None
+    title = ""
+    abstract = ""
+    if isinstance(rec, dict):
+        title = str(rec.get("title") or "").strip()
+        abstract = str(rec.get("abstract") or "").strip()
+    card = str((key_cards or {}).get(key) or "").strip()
+    if not title and card:
+        rest = _KEY_CARD_LEAD_RE.sub("", card).strip()
+        rest = re.sub(r"^.*?\s+—\s+", "", rest, count=1).strip()
+        title = rest
+    snips = (cover_snippets or {}).get(key) or []
+    if not abstract:
+        abstract = " ".join(
+            str(s.get("text") or s.get("passage") or "") for s in snips[:2]
+        )
+    return title, abstract
+
+
+def listed_key_matches_prompt(
+    title: str,
+    abstract: str = "",
+    *,
+    pack: Any,
+) -> bool:
+    """Keep keys whose title matches the distilled core or ≥2 prompt tokens."""
+    from .collect import candidate_relevance_score
+    from .genre import prompt_fit_tokens
+
+    title = (title or "").strip()
+    if not title:
+        return True
+    score = candidate_relevance_score({"title": title, "abstract": abstract}, pack)
+    if score >= 1.0:
+        return True
+    hay = f"{title} {abstract}"
+    doc = prompt_fit_tokens(hay)
+    all_tokens = prompt_fit_tokens(
+        " ".join(
+            [
+                str(getattr(pack, "core", "") or ""),
+                *list(getattr(pack, "queries", None) or []),
+                str(getattr(pack, "prompt", "") or ""),
+            ]
+        )
+    )
+    if not all_tokens:
+        return True
+    return len(doc & all_tokens) >= 2
+
+
+def filter_listed_keys_for_prompt(
+    keys: list[str],
+    *,
+    prompt: str,
+    core_query: str = "",
+    queries: list[str] | None = None,
+    key_cards: dict[str, str] | None = None,
+    cover_snippets: dict[str, list[dict[str, Any]]] | None = None,
+    records: dict[str, Any] | None = None,
+) -> list[str]:
+    """Drop listed keys that only share generic tokens with the operator prompt."""
+    from .queries import QueryPack
+
+    if not keys:
+        return []
+    pack = QueryPack(
+        prompt=prompt or "",
+        mode="passthrough",
+        core=(core_query or prompt or "").strip(),
+        queries=[str(q).strip() for q in (queries or []) if str(q).strip()],
+    )
+    kept: list[str] = []
+    for key in keys:
+        title, abstract = listed_key_title_abstract(
+            key,
+            key_cards=key_cards,
+            cover_snippets=cover_snippets,
+            records=records,
+        )
+        if listed_key_matches_prompt(title, abstract, pack=pack):
+            kept.append(key)
+    return kept
+
+
 def bind_option_passages(
     raw_option: dict[str, Any],
     *,
@@ -1451,6 +1547,16 @@ def bind_option_passages(
         cover_snippets=cover_snippets,
         key_cards=key_cards,
     )
+    filtered_listed = filter_listed_keys_for_prompt(
+        valid_listed,
+        prompt=prompt,
+        core_query=core_query,
+        queries=queries,
+        key_cards=key_cards,
+        cover_snippets=cover_snippets,
+    )
+    if filtered_listed:
+        valid_listed = filtered_listed
     eff_pool_len = int(pool_len) if pool_len is not None else len(valid_pool)
     off_anchor_keys: set[str] = set()
     if eff_pool_len >= 30 and (key_cards or cover_snippets):
@@ -1729,6 +1835,13 @@ def bind_option_passages(
                 if score > best_score:
                     best_score = score
                     best_idx = idx
+            dest_overlap = (
+                len(ktoks & sec_toks[best_idx]) / max(1.0, math.sqrt(len(sec_toks[best_idx])))
+                if ktoks and sec_toks[best_idx]
+                else 0.0
+            )
+            if ktoks and dest_overlap <= 0:
+                continue
             dest_sec = bound_sections[best_idx]
             if extra_key not in dest_sec["_keys"]:
                 dest_sec["_keys"].append(extra_key)
@@ -1865,7 +1978,20 @@ def default_proposer(
                 core_query=core_query,
                 pool_len=len(pool),
             )
-        key_lines = [key_cards_by_key[key] for key in listed_keys]
+        filtered_listed = filter_listed_keys_for_prompt(
+            listed_keys,
+            prompt=prompt,
+            core_query=core_query,
+            queries=queries,
+            key_cards=key_cards_by_key,
+            cover_snippets=cover_snippets_by_key,
+            records=rec_map,
+        )
+        if filtered_listed:
+            listed_keys = filtered_listed
+        key_lines = [
+            key_cards_by_key[key] for key in listed_keys if key in key_cards_by_key
+        ]
         lines = []
         for hit in passages:
             yr = f" ({hit.get('year')})" if hit.get("year") else ""

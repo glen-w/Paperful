@@ -2097,6 +2097,7 @@ def test_default_finish_steps_run_offline(tmp_path: Path, monkeypatch):
     assert result.draft_path.is_file()
     names = set(default_finish_steps(cfg))
     assert "evidence" in names and "tell_loop" in names
+    assert "publish_clean" in names
     assert "plain_sidecar" in names
     assert "critique_revise" in names
     assert "compress" in names

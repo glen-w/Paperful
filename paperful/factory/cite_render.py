@@ -170,6 +170,7 @@ _FILE_TAG_PREFIX_RE = re.compile(
     re.I,
 )
 _ORPHAN_COLON_DASH_RE = re.compile(r":\s*[-–—]\s+")
+_PAGE_HEADER_PREFIX_RE = re.compile(r"^(?:-\s*)?\d{1,3}\s*[-–—]\s+")
 _SEO_PIPE_SUFFIX_RE = re.compile(
     r"^(?P<main>.{18,}?)\s+\|\s+(?P<site>[A-Z][^\n|]{3,90})$"
 )
@@ -193,6 +194,7 @@ def clean_record_title(title: str) -> str:
     cleaned, _ = split_seo_title_suffix(unescaped)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = re.sub(r"^[\*\u2022]+\s+", "", cleaned)
+    cleaned = _PAGE_HEADER_PREFIX_RE.sub("", cleaned).strip()
     cleaned = _FILE_TAG_PREFIX_RE.sub("", cleaned).strip()
     cleaned = _DOC_STAMP_PREFIX_RE.sub("", cleaned).strip()
     cleaned = _PUB_HEADER_STAMP_RE.sub("", cleaned).strip()

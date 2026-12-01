@@ -46,7 +46,7 @@ COMPOSE_STEPS: tuple[str, ...] = ("compose",)
 CLAIM_STEPS: tuple[str, ...] = ("claim_check", "cite_support", "screen")
 REVIEW_STEPS: tuple[str, ...] = ("critique_revise",)
 REWRITE_STEPS: tuple[str, ...] = ("rewrite",)
-POLISH_STEPS: tuple[str, ...] = ("scrub", "discourse", "tell_loop")
+POLISH_STEPS: tuple[str, ...] = ("scrub", "discourse", "tell_loop", "publish_clean")
 ASSESS_STEPS: tuple[str, ...] = ("assess",)
 SIDECAR_STEPS: tuple[str, ...] = ("plain_sidecar",)
 
@@ -1983,6 +1983,27 @@ def _append_notes(notes_path: Path, lines: list[str]) -> None:
     atomic_write_text(notes_path, extra + "\n".join(lines) + "\n")
 
 
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+
+
+def strip_pipeline_comments(text: str) -> tuple[str, list[str]]:
+    """Remove non-banner HTML comments from a published draft; return notes lines."""
+    notes: list[str] = []
+
+    def _keep(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        inner = raw[4:-3].strip()
+        if inner == BANNER or inner.startswith(BANNER):
+            return raw
+        notes.append(re.sub(r"\s+", " ", raw).strip())
+        return ""
+
+    cleaned = _HTML_COMMENT_RE.sub(_keep, text or "")
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned, notes
+
+
 def _factory_llm_client(cfg: Config) -> Any:
     if not bool(getattr(cfg, "llm_enabled", False)):
         return None
@@ -3043,6 +3064,22 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
             return {"text": current, "notes": notes}
         return {"notes": notes}
 
+    def publish_clean(
+        cfg: Config, working: Path, ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        text = working.read_text(encoding="utf-8")
+        cleaned, stripped = strip_pipeline_comments(text)
+        if stripped:
+            notes_path = ctx.get("notes_path")
+            if isinstance(notes_path, Path):
+                _append_notes(notes_path, ["publish_clean:"] + stripped)
+        if cleaned != text:
+            return {
+                "text": cleaned,
+                "notes": [f"stripped_comments:{len(stripped)}"],
+            }
+        return {}
+
     def plain_sidecar(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
@@ -3150,6 +3187,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         "scrub": scrub,
         "discourse": discourse,
         "tell_loop": tell_loop,
+        "publish_clean": publish_clean,
         "assess": assess,
         "plain_sidecar": plain_sidecar,
     }

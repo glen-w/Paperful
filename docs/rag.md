@@ -342,9 +342,10 @@ Skip if the extra is missing (`nli_skipped: extra_missing`). TRACE
 
 Pack statuses include `supported`, `thin`, `unsupported`, `unchecked`,
 `numeric_mismatch`, `contradicted`, `unrelated`, and (NLI only)
-`nli_abstract_entailed`. Factory HTML comments cover misses and
+`nli_abstract_entailed`. Factory writes HTML TRACE comments for misses and
 contradictions (`cite_source_unsupported`, `cite_source_contradicted`,
-`cite_numeric_mismatch`, `cite_source_unrelated`); `thin` and
+`cite_numeric_mismatch`, `cite_source_unrelated`) during hygiene; `publish_clean`
+moves them to `notes.md` so the canonical draft stays comment-clean. `thin` and
 `nli_abstract_entailed` stay in the pack. Screen later adds
 `cited_retracted` and `cited_preprint_has_vor` (published DOI named; the
 cite is not rewritten). Suggest edits treats those cite codes as comments

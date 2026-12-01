@@ -12,7 +12,7 @@ from paperful.factory.cite_render import resolve_csl
 from paperful.factory.collect import CollectHooks, FactoryCollectError, collect_library
 from paperful.factory.finish import _drop_pre_citeproc_noise, default_finish_steps
 from paperful.factory.genre import prompt_wants_inventory
-from paperful.factory.options import normalize_review_frontmatter
+from paperful.factory.options import bind_option_passages, normalize_review_frontmatter
 from paperful.factory.passage_class import is_boilerplate_passage, prioritize_spine_keys
 from paperful.factory.preflight import FactoryPreflightError, preflight
 from paperful.factory.style_pack import pack_csl_slug
@@ -320,6 +320,13 @@ def test_corpus_methods_mentions_prompt_recency():
         selection={"allowed_keys": ["A"]},
     )
     assert "2016 onward" in text
+    low = text.casefold()
+    assert "scoping review" not in low
+    assert "snowball" not in low
+    assert "thematic synthesis" not in low
+    assert "full text" not in low
+    assert "unread" not in low
+    assert "lacking accessible" not in low
 
 
 def test_drop_submission_vale_prisma():
@@ -1139,3 +1146,107 @@ def test_finish_grouped_cite_candidate_and_evidence_protected_critique(tmp_path:
     assert not res.skipped
     final_txt = draft_path.read_text(encoding="utf-8")
     assert "[@AAAAAAA1, p. 1] [@BBBBBBB2, p. 2]" in final_txt
+
+
+def test_bind_drops_off_prompt_membrane_key():
+    on_topic = "GESAMP01"
+    leak = "MEMB0001"
+    pads = [f"PAD{i:05d}" for i in range(1, 16)]
+    cards = {
+        on_topic: (
+            "- GESAMP01 GESAMP — The State of the Science for Marine "
+            "Carbon Dioxide Removal (mCDR)"
+        ),
+        leak: (
+            "- MEMB0001 Mollahosseini — Polymeric membranes in carbon capture, "
+            "utilization, and storage"
+        ),
+        **{
+            k: f"- {k} Author — Marine carbon dioxide removal field trial"
+            for k in pads
+        },
+    }
+    keys = [on_topic, leak, *pads]
+    bound = bind_option_passages(
+        {
+            "option_id": 1,
+            "title": "mCDR review",
+            "approach": "review",
+            "sections": [
+                {
+                    "heading": "Techniques",
+                    "job": "mCDR methods.",
+                    "seed_keys": [on_topic],
+                },
+                {
+                    "heading": "Legal Framework",
+                    "job": "BBNJ EIA.",
+                    "seed_keys": [on_topic],
+                },
+            ],
+        },
+        prompt=(
+            "Literature review of marine carbon dioxide removal (mCDR) "
+            "techniques, regulation and legal framework"
+        ),
+        core_query="marine carbon dioxide removal",
+        retrieve_fn=lambda _q, pool: [
+            {
+                "item_key": k,
+                "pages": "p. 2",
+                "text": "Marine carbon dioxide removal governance.",
+            }
+            for k in pool[:6]
+        ],
+        listed_keys=keys,
+        retrieved_keys=set(keys),
+        pool_len=40,
+        key_cards=cards,
+    )
+    bound_keys = {k for s in bound["sections"] for k in (s.get("item_keys") or [])}
+    assert on_topic in bound_keys
+    assert leak not in bound_keys
+
+
+def test_section_qa_retrieves_from_pool_keys_only(tmp_path: Path, monkeypatch):
+    from paperful.factory import write as write_mod
+
+    pools: list[list[str]] = []
+
+    def fake_retrieve_section_passages(
+        _cfg, _retrieve, _probe, keys, **_kwargs
+    ):
+        pools.append(list(keys))
+        return [
+            {
+                "item_key": "SECTKEY1",
+                "pages": "p. 2",
+                "text": "London Protocol ocean fertilization research limits.",
+            }
+        ]
+
+    monkeypatch.setattr(
+        write_mod, "retrieve_section_passages", fake_retrieve_section_passages
+    )
+    cfg = _enable(_cfg(tmp_path))
+    write_mod._section_qa(
+        cfg,
+        heading="Techniques",
+        section={"job": "mCDR methods."},
+        question="How is mCDR governed?",
+        already=["Ocean alkalinity enhancement is early stage [@SECTKEY1, p. 2]."],
+        retrieve=lambda *_a, **_k: [],
+        complete=lambda _p: '{"questions": ["What does the London Protocol cover?"]}',
+        keys=["SECTKEY1"],
+        pool_keys={"SECTKEY1"},
+        cover_ids=set(),
+        section_allowed={"SECTKEY1": {"2", "p. 2"}},
+        public=set(),
+        unread_keys=set(),
+        records=None,
+        on_section=None,
+        sec_i=1,
+        total_sections=2,
+    )
+    assert pools
+    assert set(pools[0]) == {"SECTKEY1"}

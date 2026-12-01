@@ -769,11 +769,11 @@ def write_corpus_methods(
     option: dict[str, Any],
     selection: dict[str, Any],
 ) -> str:
-    """Render deterministic, card-grounded scholarly Methods prose from run artifacts."""
+    """Render a deterministic corpus inventory for the Methods heading."""
     from .contract import CORPUS_METHODS_CLOSE, CORPUS_METHODS_OPEN
 
+    _ = queries_pack
     n_held = len(corpus.get("held_pdfs") or [])
-    n_unread = len(corpus.get("held_no_file") or [])
     n_new = len(corpus.get("new_parents") or [])
     allowed_n = len(selection.get("allowed_keys") or option.get("allowed_keys") or [])
     year_span = corpus.get("year_span") or [None, None]
@@ -782,12 +782,6 @@ def write_corpus_methods(
     )
     y_end = (
         year_span[1] if isinstance(year_span, list) and len(year_span) >= 2 else None
-    )
-    grey_mode = str(corpus.get("grey") or "skipped")
-    grey_reason = str(corpus.get("grey_reason") or "")
-    library_only = grey_reason == "library_only" or (
-        n_new == 0
-        and "library_only" in " ".join(str(x) for x in (corpus.get("notes") or []))
     )
 
     sents: list[str] = []
@@ -804,55 +798,28 @@ def write_corpus_methods(
     elif y_start:
         span_clause = f" published in {y_start}"
 
-    q_terms = [
-        str(q).strip()
-        for q in ((queries_pack or {}).get("queries") or [])
-        if str(q).strip()
-    ]
-    if library_only:
-        sents.append(
-            f"This scoping review synthesises an assembled corpus of {n_held} full-text "
-            f"scholarly and policy works{span_clause}."
-        )
-    else:
-        q_clause = (
-            f" using {len(q_terms)} structured search queries"
-            + (f" ({'; '.join(repr(q) for q in q_terms[:4])})" if q_terms else "")
-            if q_terms
-            else ""
-        )
-        sents.append(
-            f"Literature identification combined citation snowballing and bibliographic search"
-            f"{q_clause}, yielding an eligible full-text corpus of {n_held} works"
-            + (f" ({n_new} newly retrieved during this search)" if n_new else "")
-            + f"{span_clause}."
-        )
-        if grey_mode and grey_mode not in {"skipped", "library_only"}:
-            sents.append(
-                "Targeted web discovery of institutional reports and grey literature "
-                "supplemented peer-reviewed bibliographic databases."
-            )
+    collection = str(corpus.get("collection") or "").strip()
+    coll_clause = f" in collection {collection}" if collection else ""
+    sents.append(
+        f"This draft draws on {n_held} held items{coll_clause}{span_clause}."
+    )
+    if n_new > 0:
+        sents.append(f"{n_new} items were added this run.")
 
     n_quar = len(corpus.get("excluded_synthetic_keys") or [])
     n_dedup = len(corpus.get("deduplicated_keys") or {})
     if n_quar > 0 and n_dedup > 0:
         sents.append(
-            f"Title and record screening excluded {n_quar} non-bibliographic records and "
-            f"collapsed {n_dedup} duplicate entries prior to full-text synthesis."
+            f"The inventory excluded {n_quar} non-bibliographic records and "
+            f"collapsed {n_dedup} duplicate entries."
         )
     elif n_quar > 0:
         sents.append(
-            f"Title and record screening excluded {n_quar} non-bibliographic records "
-            "prior to full-text synthesis."
+            f"The inventory excluded {n_quar} non-bibliographic records."
         )
     elif n_dedup > 0:
         sents.append(
-            f"Deduplication collapsed {n_dedup} duplicate entries prior to full-text synthesis."
-        )
-    if n_unread > 0:
-        sents.append(
-            f"An additional {n_unread} bibliographic records lacking accessible full text "
-            "were excluded from page-level synthesis."
+            f"Deduplication collapsed {n_dedup} duplicate entries."
         )
 
     theme_heads = [
@@ -864,15 +831,11 @@ def write_corpus_methods(
     ]
     if theme_heads and allowed_n > 0:
         sents.append(
-            f"Across the {allowed_n} focal sources retained for thematic synthesis, "
-            "evidence was extracted at the passage level and structured across sections examining "
+            f"The outline uses {allowed_n} of those items across sections: "
             + "; ".join(theme_heads)
             + "."
         )
-    sents.append(
-        "All analytical claims are grounded in verifiable full-text passages or abstracts, "
-        "and claims of literature absence are excluded where full-population coverage cannot be guaranteed."
-    )
+    sents.append("Analytical claims are limited to cited passages.")
     return f"{CORPUS_METHODS_OPEN}\n" + " ".join(sents) + f"\n{CORPUS_METHODS_CLOSE}"
 
 
@@ -1253,7 +1216,7 @@ def write_draft(
                 retrieve=retrieve,
                 complete=complete,
                 keys=keys,
-                pool_keys=pool_keys,
+                pool_keys={str(k) for k in keys if k},
                 cover_ids=cover_ids,
                 section_allowed=section_allowed,
                 public=public,
