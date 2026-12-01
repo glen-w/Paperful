@@ -59,13 +59,22 @@ def vale_ini_for_run(
         ini = marine_policy_vale_ini(dest)
         if ini is not None:
             return ini
+    if slug in {"jcp", "journal-of-cleaner-production"} and dest is not None:
+        ini = house_style_vale_ini(dest, pack_name="JCP")
+        if ini is not None:
+            return ini
     return resolve_vale_ini(cfg)
 
 
 def marine_policy_vale_ini(dest: Path) -> Path | None:
     """Write a Vale ini that loads the bundled MarinePolicy pack."""
+    return house_style_vale_ini(dest, pack_name="MarinePolicy")
+
+
+def house_style_vale_ini(dest: Path, *, pack_name: str) -> Path | None:
+    """Write a Vale ini that loads one bundled pack under ``styles/``."""
     styles = Path(__file__).resolve().parents[1] / "styles"
-    pack = styles / "MarinePolicy"
+    pack = styles / pack_name
     if not pack.is_dir():
         return None
     dest.mkdir(parents=True, exist_ok=True)
@@ -74,7 +83,7 @@ def marine_policy_vale_ini(dest: Path) -> Path | None:
         f"StylesPath = {styles}\n"
         "MinAlertLevel = suggestion\n\n"
         "[*]\n"
-        "BasedOnStyles = MarinePolicy\n",
+        f"BasedOnStyles = {pack_name}\n",
         encoding="utf-8",
     )
     return ini if ini.is_file() else None

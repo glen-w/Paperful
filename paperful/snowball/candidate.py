@@ -24,6 +24,7 @@ class Candidate:
     exists_match: dict[str, str] | None = None
     keep: bool | None = None
     operator: dict[str, Any] | None = None
+    created_key: str | None = None
     schema: str = SCHEMA
 
     @property
@@ -42,6 +43,8 @@ class Candidate:
             row.pop("keep", None)
         if not row.get("operator"):
             row.pop("operator", None)
+        if not row.get("created_key"):
+            row.pop("created_key", None)
         return row
 
     @classmethod
@@ -76,5 +79,8 @@ class Candidate:
             exists_match=raw.get("exists_match"),
             keep=raw.get("keep"),
             operator=dict(operator) if operator else None,
+            created_key=str(raw["created_key"]).strip()
+            if raw.get("created_key")
+            else None,
             schema=str(raw.get("schema") or SCHEMA),
         )

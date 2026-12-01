@@ -209,6 +209,36 @@ def test_first_refresh_writes_everything_without_a_request_per_item(cfg):
     assert [c["path"] for c in cols["collections"]] == ["Alpha", "Beta"]
 
 
+def test_collection_rename_moves_item_folders_without_rereading_items(cfg):
+    """A collection rename does not bump item versions; the refresh still moves folders."""
+    from paperful.catalogue import MirrorCatalogue
+
+    zot = _library(cfg, n=2)
+    run_sync(cfg, zot)
+    assert (cfg.out_dir / "Alpha").is_dir()
+    zot.version += 1
+    zot.cols["COLA"] = Collection("COLA", "Gamma", None, "Gamma", "Gamma")
+    zot.calls.clear()
+    stats = run_sync(cfg, zot)
+    assert not stats.full
+    assert stats.relocated == 2
+    assert zot.reads() == 0
+    assert not (cfg.out_dir / "Alpha").exists()
+    gamma = cfg.out_dir / "Gamma"
+    assert gamma.is_dir()
+    recs = list(gamma.glob("*/record.json"))
+    assert len(recs) == 2
+    payload = json.loads(recs[0].read_text(encoding="utf-8"))
+    assert payload["collection_paths"] == ["Gamma"]
+    assert payload["collections"] == [{"key": "COLA", "path": "Gamma"}]
+    cat = MirrorCatalogue(cfg.out_dir)
+    col = cat.resolve_collection("Gamma")
+    assert sorted(i.key for i in cat.items_in_scope(cat.subtree_keys(col))) == [
+        "ITEM0001",
+        "ITEM0002",
+    ]
+
+
 def test_a_refresh_with_nothing_changed_reads_and_writes_nothing(cfg):
     zot = _library(cfg)
     run_sync(cfg, zot)

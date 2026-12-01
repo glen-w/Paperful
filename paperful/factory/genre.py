@@ -56,12 +56,22 @@ def briefing_prompt(prompt: str) -> bool:
     return bool(_BRIEFING.search(prompt or ""))
 
 
+_INVENTORY = re.compile(
+    r"(?i)\binventor(?:y|ies)\b|\bpolicy proposals?\b|\bsystematic mapping\b|"
+    r"\bthematic (?:clusters?|synthesis)\b|\bpolicy agenda\b"
+)
+
+
 def prompt_genre(prompt: str) -> str:
     if narrative_review_prompt(prompt):
         return "review"
     if briefing_prompt(prompt):
         return "briefing"
     return "other"
+
+
+def prompt_wants_inventory(prompt: str) -> bool:
+    return bool(_INVENTORY.search(prompt or ""))
 
 
 _LEAD_REQUEST_PREFIX_RE = re.compile(
@@ -180,6 +190,7 @@ def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:
     """Higher is a better --gates none auto-pick for this operator prompt."""
     genre = prompt_genre(prompt)
     want = prompt_fit_tokens(prompt)
+    subj = prompt_subject_tokens(prompt)
     title = str(option.get("title") or "")
     sections = option.get("sections") or []
     heads = " ".join(
@@ -188,7 +199,8 @@ def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:
     jobs = " ".join(str(s.get("job") or "") for s in sections if isinstance(s, dict))
     have = prompt_fit_tokens(f"{title} {heads} {jobs} {option.get('question') or ''}")
     overlap = len(want & have) / max(1, len(want))
-    score = overlap
+    subj_overlap = len(subj & have) / max(1, len(subj)) if subj else overlap
+    score = 0.55 * overlap + 0.45 * subj_overlap
     option_id = int(option.get("option_id") or 0)
     approach = str(option.get("approach") or "").strip().lower()
     if approach and approach == genre:
@@ -205,7 +217,19 @@ def option_prompt_fit(option: dict[str, Any], prompt: str) -> float:
         for section in sections:
             if isinstance(section, dict):
                 n_keys += len(section.get("item_keys") or [])
-    score += 0.001 * min(n_keys, 20)
+    score += 0.002 * min(n_keys, 40)
+    from contextlib import suppress
+
+    with suppress(Exception):
+        from .options import _facet_tokens, extract_prompt_facets
+
+        facets = extract_prompt_facets(prompt)
+        if len(facets) >= 2:
+            sec_blob = f"{heads} {jobs}".casefold()
+            covered_f = sum(
+                1 for f in facets if any(tok in sec_blob for tok in _facet_tokens(f))
+            )
+            score += 0.20 * (covered_f / len(facets))
     return score
 
 

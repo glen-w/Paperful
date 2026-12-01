@@ -250,6 +250,7 @@ def test_cover_library_stratifies_queries_and_recency():
     assert "eia" in seen
     assert "BBBBBBBB" in keys or snippets[0]["item_key"] == "BBBBBBBB"
     assert "EEEEEEEE" in keys
+    assert "AAAAAAAA" not in keys
 
 
 def test_prompt_required_headings_package_deal():

@@ -39,7 +39,8 @@ them. Tablet send/get stays with Zotero.
 
 ```text
 Zotero library  →  paperful sync       →  out/<collection>/<stem -- KEY>/
-                    (and the refresh every command starts with)
+                    (and the refresh every command starts with;
+                    a collection rename moves item folders on the next refresh)
                  →  paperful run       →  same folder (PDF + record.json)
                                       →  attach (imported_file)
 Firefox add-on  →  same folder (PDF or snapshot.html; does not attach)

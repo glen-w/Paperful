@@ -174,9 +174,7 @@ _SEO_PIPE_SUFFIX_RE = re.compile(
     r"^(?P<main>.{18,}?)\s+\|\s+(?P<site>[A-Z][^\n|]{3,90})$"
 )
 _TITLE_PAREN_YEAR_RE = re.compile(r"\((?:[A-Za-z]{3,9}\s+)?((?:19|20)\d{2})\)")
-_TRAILING_PAREN_DATE_RE = re.compile(
-    r"\s*\((?:[A-Za-z]{3,9}\s+)?(?:19|20)\d{2}\)\s*$"
-)
+_TRAILING_PAREN_DATE_RE = re.compile(r"\s*\((?:[A-Za-z]{3,9}\s+)?(?:19|20)\d{2}\)\s*$")
 
 
 def split_seo_title_suffix(title: str) -> tuple[str, str]:
@@ -233,6 +231,38 @@ def _is_garbled_family(family: str, key: str = "", *, given: str = "") -> bool:
     return False
 
 
+_REPO_REPORT_DOI_RE = re.compile(
+    r"^10\.(?:5281/zenodo\.|3289/|2139/ssrn\.|2172/|2760/|6084/m9\.figshare)",
+    re.I,
+)
+_REPORT_TITLE_CUE_RE = re.compile(
+    r"(?i)\b(?:workshop\s+report|technical\s+report|working\s+paper|"
+    r"policy\s+brief|summary\s+for\s+policy[- ]?makers|white\s+paper)\b"
+)
+
+
+def _normalize_person_surname(fam: str, *, has_given: bool) -> str:
+    cleaned = (fam or "").strip()
+    if not cleaned:
+        return ""
+    # Preserve institutional acronyms (e.g. GESAMP, IPCC) when there is no given name.
+    if (
+        not has_given
+        and cleaned.isupper()
+        and 2 <= len(cleaned) <= 10
+        and " " not in cleaned
+    ):
+        return cleaned
+    if (
+        has_given
+        and cleaned.isupper()
+        and len(cleaned) >= 2
+        and any(ch.isalpha() for ch in cleaned)
+    ):
+        return "-".join(part.capitalize() for part in cleaned.split("-"))
+    return cleaned
+
+
 def _record_to_csl(key: str, rec: dict[str, Any]) -> dict[str, Any]:
     item_type = str(rec.get("item_type") or rec.get("type") or "")
     raw_title = str(rec.get("title") or "")
@@ -263,6 +293,11 @@ def _record_to_csl(key: str, rec: dict[str, Any]) -> dict[str, Any]:
     container = html.unescape(
         str(rec.get("publication_title") or rec.get("container-title") or "")
     ).strip()
+    book_title = html.unescape(
+        str(rec.get("book_title") or rec.get("collection-title") or "")
+    ).strip()
+    if not container and book_title:
+        container = book_title
     publisher = html.unescape(
         str(rec.get("publisher") or rec.get("institution") or "")
     ).strip()
@@ -271,11 +306,30 @@ def _record_to_csl(key: str, rec: dict[str, Any]) -> dict[str, Any]:
     authors: list[dict[str, str]] = _authors(rec, key=key)
     if not authors and seo_site and not _is_garbled_family(seo_site, key):
         authors = [{"literal": seo_site}]
+    doi_val = str(rec.get("doi") or rec.get("DOI") or "").strip()
+    csl_type = str(
+        rec.get("type") or _ITEM_TYPE_TO_CSL.get(item_type, "article-journal")
+    )
+    if csl_type == "article-journal" and not container:
+        if _REPO_REPORT_DOI_RE.match(doi_val) or _REPORT_TITLE_CUE_RE.search(
+            cleaned_title
+        ):
+            csl_type = "report"
+        elif doi_val and re.search(r"_[0-9]{2,3}$", doi_val):
+            csl_type = "chapter"
+    if csl_type == "report" and not publisher and doi_val:
+        low_doi = doi_val.lower()
+        if low_doi.startswith("10.5281/zenodo."):
+            publisher = "Zenodo"
+        elif low_doi.startswith("10.2139/ssrn."):
+            publisher = "SSRN"
+        elif low_doi.startswith("10.3289/"):
+            publisher = "GEOMAR Helmholtz Centre for Ocean Research Kiel"
     entry: dict[str, Any] = {
         "id": key,
-        "type": rec.get("type") or _ITEM_TYPE_TO_CSL.get(item_type, "article-journal"),
+        "type": csl_type,
         "title": cleaned_title,
-        "DOI": rec.get("doi") or rec.get("DOI") or "",
+        "DOI": doi_val,
         "URL": rec.get("url") or rec.get("URL") or "",
         "container-title": container,
         "issued": issued,
@@ -298,15 +352,14 @@ def _authors(rec: dict[str, Any], *, key: str = "") -> list[dict[str, str]]:
                     out.append({"literal": lit})
                 continue
             fam = html.unescape(
-                str(
-                    row.get("lastName") or row.get("family") or row.get("name") or ""
-                )
+                str(row.get("lastName") or row.get("family") or row.get("name") or "")
             ).strip()
             giv = html.unescape(
                 str(row.get("firstName") or row.get("given") or "")
             ).strip()
             if _is_garbled_family(fam, key, given=giv):
                 continue
+            fam = _normalize_person_surname(fam, has_given=bool(giv))
             out.append({"family": fam, "given": giv})
         elif isinstance(row, str) and row.strip():
             parts = html.unescape(row).split(",", 1)
@@ -314,6 +367,7 @@ def _authors(rec: dict[str, Any], *, key: str = "") -> list[dict[str, str]]:
             giv = parts[1].strip() if len(parts) > 1 else ""
             if _is_garbled_family(fam, key, given=giv):
                 continue
+            fam = _normalize_person_surname(fam, has_given=bool(giv))
             entry = {"family": fam}
             if giv:
                 entry["given"] = giv
@@ -344,9 +398,7 @@ def clean_author_label(
     """Return a clean surname or institutional creator label, or empty string."""
     authors = _authors(rec, key=key)
     if authors:
-        return str(
-            authors[0].get("family") or authors[0].get("literal") or ""
-        ).strip()
+        return str(authors[0].get("family") or authors[0].get("literal") or "").strip()
     if fallback_author:
         parts = html.unescape(fallback_author).split(",", 1)
         fam = parts[0].strip()
@@ -359,8 +411,234 @@ def clean_author_label(
     return ""
 
 
-def load_cited_records(cfg: Config, cited: list[str]) -> dict[str, dict[str, Any]]:
-    """Better BibTeX when Zotero is up; otherwise mirrored ``record.json``."""
+def _hydrate_doi_via_crossref(doi: str, email: str) -> dict[str, Any]:
+    """Fetch missing author/container/year fields from Crossref with a short timeout."""
+    from urllib.parse import quote
+
+    cleaned = (doi or "").strip()
+    if not cleaned.startswith("10."):
+        return {}
+    try:
+        from ..http import client as http_client
+
+        params = {"mailto": email} if email else None
+        url = "https://api.crossref.org/works/" + quote(cleaned, safe="/()")
+        with http_client(
+            timeout=4.0, follow_redirects=True, guard=False, retries=0
+        ) as http:
+            resp = http.get(url, params=params)
+        if resp.status_code >= 400:
+            return {}
+        msg = (resp.json() or {}).get("message") or {}
+    except Exception:
+        return {}
+    patch: dict[str, Any] = {}
+    cr_authors: list[dict[str, str]] = []
+    for a in msg.get("author") or []:
+        if not isinstance(a, dict):
+            continue
+        if a.get("name"):
+            cr_authors.append({"literal": str(a["name"]).strip()})
+        elif a.get("family"):
+            cr_authors.append(
+                {
+                    "family": str(a.get("family") or "").strip(),
+                    "given": str(a.get("given") or "").strip(),
+                }
+            )
+    if cr_authors:
+        patch["author"] = cr_authors
+    titles = msg.get("title") or []
+    if isinstance(titles, list) and titles and str(titles[0]).strip():
+        patch["title"] = html.unescape(re.sub(r"<[^>]+>", "", str(titles[0]).strip()))
+    containers = msg.get("container-title") or []
+    if isinstance(containers, list) and containers and str(containers[0]).strip():
+        patch["container-title"] = html.unescape(str(containers[0]).strip())
+    pub = str(msg.get("publisher") or "").strip()
+    if pub:
+        patch["publisher"] = html.unescape(pub)
+    cr_type = str(msg.get("type") or "").strip()
+    if cr_type in {"book-chapter", "book-section"}:
+        patch["type"] = "chapter"
+    elif cr_type in {"report", "posted-content"}:
+        patch["type"] = "report"
+    for field_name in ("published-print", "published-online", "issued"):
+        parts = ((msg.get(field_name) or {}).get("date-parts") or [[]])[0]
+        if parts and isinstance(parts[0], int):
+            patch["year"] = parts[0]
+            break
+    return patch
+
+
+def _hydrate_doi_via_openalex(doi: str, email: str) -> dict[str, Any]:
+    """Fallback OpenAlex DOI lookup when Crossref lacks DataCite/repository works."""
+    from urllib.parse import quote
+
+    cleaned = (doi or "").strip()
+    if not cleaned.startswith("10."):
+        return {}
+    try:
+        from ..http import client as http_client
+
+        params = {"mailto": email} if email else None
+        url = "https://api.openalex.org/works/https://doi.org/" + quote(
+            cleaned, safe="/()"
+        )
+        with http_client(
+            timeout=4.0, follow_redirects=True, guard=False, retries=0
+        ) as http:
+            resp = http.get(url, params=params)
+        if resp.status_code >= 400:
+            return {}
+        data = resp.json() or {}
+    except Exception:
+        return {}
+    patch: dict[str, Any] = {}
+    oa_authors: list[dict[str, str]] = []
+    for auth in data.get("authorships") or []:
+        if not isinstance(auth, dict):
+            continue
+        disp = str((auth.get("author") or {}).get("display_name") or "").strip()
+        if not disp:
+            continue
+        parts = disp.rsplit(" ", 1)
+        if len(parts) == 2:
+            oa_authors.append({"family": parts[1].strip(), "given": parts[0].strip()})
+        else:
+            oa_authors.append({"literal": disp})
+    if oa_authors:
+        patch["author"] = oa_authors
+    disp_title = str(data.get("display_name") or data.get("title") or "").strip()
+    if disp_title:
+        patch["title"] = html.unescape(disp_title)
+    loc = data.get("primary_location") or {}
+    src = loc.get("source") if isinstance(loc, dict) else {}
+    venue = str((src or {}).get("display_name") or "").strip()
+    if venue:
+        patch["container-title"] = html.unescape(venue)
+    yr = data.get("publication_year")
+    if isinstance(yr, int):
+        patch["year"] = yr
+    wtype = str(data.get("type") or "").strip()
+    if wtype in {"report", "preprint"}:
+        patch["type"] = "report"
+    elif wtype == "book-chapter":
+        patch["type"] = "chapter"
+    return patch
+
+
+def hydrate_missing_metadata(
+    cfg: Config,
+    keys: list[str],
+    *,
+    records: dict[str, dict[str, Any]] | None = None,
+    run_root: Path | None = None,
+    allow_network: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Build a key -> record map, hydrating missing authors/venues for DOI items."""
+    from ..mirror import load_record
+
+    cache_path = (Path(run_root) / "records_hydrated.json") if run_root else None
+    cached: dict[str, dict[str, Any]] = {}
+    if cache_path and cache_path.is_file():
+        try:
+            blob = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(blob, dict):
+                cached = {
+                    str(k): dict(v) for k, v in blob.items() if isinstance(v, dict)
+                }
+        except Exception:
+            cached = {}
+
+    out: dict[str, dict[str, Any]] = {}
+    unique_keys = [str(k).strip() for k in dict.fromkeys(keys) if str(k).strip()]
+    bbt = _probe_bbt(unique_keys) if allow_network and unique_keys else {}
+    dirty = False
+    net_budget = 25
+    for key in unique_keys:
+        rec: dict[str, Any] = {}
+        if key in cached:
+            rec.update(cached[key])
+        disk = load_record(cfg.out_dir, key) or {}
+        if disk:
+            for dk, dv in disk.items():
+                if dv not in (None, "", [], {}):
+                    rec.setdefault(dk, dv)
+        if key in bbt:
+            for bk, bv in bbt[key].items():
+                if bv not in (None, "", [], {}):
+                    rec.setdefault(bk, bv)
+        if records and isinstance(records.get(key), dict):
+            rec.update(records[key])
+        doi_val = str(rec.get("doi") or rec.get("DOI") or "").strip()
+        has_auth = bool(_authors(rec, key=key))
+        has_venue = bool(
+            str(
+                rec.get("publication_title")
+                or rec.get("container-title")
+                or rec.get("book_title")
+                or ""
+            ).strip()
+        )
+        if (
+            allow_network
+            and net_budget > 0
+            and doi_val.startswith("10.")
+            and (
+                not has_auth
+                or (not has_venue and not _REPO_REPORT_DOI_RE.match(doi_val))
+            )
+        ):
+            net_budget -= 1
+            email_str = str(getattr(cfg, "email", "") or "")
+            patch = _hydrate_doi_via_crossref(doi_val, email_str)
+            if not patch:
+                patch = _hydrate_doi_via_openalex(doi_val, email_str)
+            if patch:
+                if not has_auth and patch.get("author"):
+                    rec["author"] = patch["author"]
+                if not has_venue and patch.get("container-title"):
+                    rec["container-title"] = patch["container-title"]
+                if not rec.get("publisher") and patch.get("publisher"):
+                    rec["publisher"] = patch["publisher"]
+                if not rec.get("year") and patch.get("year"):
+                    rec["year"] = patch["year"]
+                if patch.get("type") and not rec.get("type"):
+                    rec["type"] = patch["type"]
+                if patch.get("title"):
+                    cur_t = str(rec.get("title") or "")
+                    if not cur_t or cur_t == cur_t.lower():
+                        rec["title"] = patch["title"]
+                cached[key] = dict(rec)
+                dirty = True
+        out[key] = rec
+    if dirty and cache_path is not None:
+        from contextlib import suppress
+
+        with suppress(OSError):
+            atomic_write_json(cache_path, cached)
+    return out
+
+
+def load_cited_records(
+    cfg: Config,
+    cited: list[str],
+    *,
+    run_root: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Better BibTeX + mirror + cached/Crossref hydration for cited keys."""
+    cached: dict[str, dict[str, Any]] = {}
+    if run_root is not None and (run_root / "records_hydrated.json").is_file():
+        try:
+            blob = json.loads(
+                (run_root / "records_hydrated.json").read_text(encoding="utf-8")
+            )
+            if isinstance(blob, dict):
+                cached = {
+                    str(k): dict(v) for k, v in blob.items() if isinstance(v, dict)
+                }
+        except Exception:
+            cached = {}
     out: dict[str, dict[str, Any]] = {}
     missing = list(cited)
     bbt = _probe_bbt(cited)
@@ -373,6 +651,13 @@ def load_cited_records(cfg: Config, cited: list[str]) -> dict[str, dict[str, Any
     for key in missing:
         rec = load_record(cfg.out_dir, key) or {}
         out[key] = rec
+    for key in cited:
+        if key in cached:
+            merged = dict(cached[key])
+            for ok, ov in (out.get(key) or {}).items():
+                if ov not in (None, "", [], {}):
+                    merged.setdefault(ok, ov)
+            out[key] = merged
     return out
 
 
@@ -445,6 +730,11 @@ def resolve_csl(
     if local.is_file():
         shutil.copyfile(local, cached)
         return cached, local.name
+    from .style_pack import pack_csl_slug
+
+    pack_slug = pack_csl_slug(slug)
+    if pack_slug:
+        slug = pack_slug
     if not _SLUG_RE.match(slug):
         return None, "style_unresolved"
     state_csl = Path(cfg.state_dir) / "csl" / f"{slug}.csl"
@@ -526,7 +816,7 @@ def _independent_parent(root: Any) -> str | None:
 
 
 _CLUSTER_RE = re.compile(
-    r"((?:\[(?:see\s+)?@[A-Za-z0-9]+(?:,\s*(?:p{1,2}\.\s*)?(?:\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]\s*){2,})([.?!])",
+    r"((?:\[(?:see\s+)?@[A-Za-z0-9]+(?:,\s*(?:p{1,2}\.\s*)?(?:\d+(?:\s*[-–—]\s*\d+)?|abstract|body))?\]\s*){2,})([.?!])",
     re.I,
 )
 _NESTED_DOI_RE = re.compile(
@@ -592,7 +882,9 @@ def render_styled(
     loaded = dict(records or {})
     missing = [k for k in cited if k not in loaded]
     if missing:
-        loaded.update(load_cited_records(cfg, missing))
+        loaded.update(
+            load_cited_records(cfg, missing, run_root=factory_dir(cfg, factory_id))
+        )
     refs = refs_from_records(loaded, cited)
     atomic_write_json(paper / "refs.json", refs)
     csl_path, style_id = resolve_csl(cfg, csl=csl, style=style, dest=paper)
@@ -607,9 +899,12 @@ def render_styled(
         )
     body, _raw_refs, tail = split_draft_for_citeproc(text)
     cite_body = re.sub(
+        r"<!--(?!\s*This file is machine-written).*?-->", "", body, flags=re.S
+    )
+    cite_body = re.sub(
         r"(\[@[A-Za-z0-9._-]+),\s*(?:abstract|body)\s*(\])",
         r"\1\2",
-        body,
+        cite_body,
         flags=re.IGNORECASE,
     )
     cite_body = join_citation_clusters(cite_body)

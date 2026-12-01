@@ -30,6 +30,7 @@ from .zot import (
     build_collection_tree,
     parse_year,
     person_creators,
+    resolve_collection_in,
 )
 
 API = "https://api.mendeley.com"
@@ -969,9 +970,22 @@ class MendeleyBackend(ExcludeMixin):
         return new_id
 
     def ensure_collection_path(self, path: str) -> str:
-        parts = [p for p in path.strip("/").split("/") if p]
+        raw_clean = path.strip().strip("/")
+        parts = [p for p in raw_clean.split("/") if p]
         if not parts:
             raise LibraryError(f"empty folder path {path!r}")
+        if "/" not in raw_clean and "\\" not in raw_clean:
+            self._collections = None
+            cols = self.collections()
+            try:
+                found = resolve_collection_in(cols, parts[0])
+            except LookupError as exc:
+                if "ambiguous" in str(exc).lower():
+                    raise LibraryError(str(exc)) from exc
+                found = None
+            if found is not None:
+                self._check_collection_op("ensure_path", found.key)
+                return found.key
         self._check_path_op("ensure_path", "/".join(parts))
         parent: str | None = None
         built: list[str] = []

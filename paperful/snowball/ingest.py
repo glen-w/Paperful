@@ -159,6 +159,7 @@ def create_new(
                 tally.advance(1)
             continue
         created += 1
+        row.created_key = key
         if tally is not None:
             tally.created = created
             tally.advance(1)

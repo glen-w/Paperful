@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 from ..config import Config
+from ..progress import Track
 from ..identity import LibraryFingerprint
 from ..interop.load import parent_payload
 from ..library import LibraryBackend, LibraryError, get_backend
@@ -50,6 +51,7 @@ def apply_candidates(
     *,
     backend: LibraryBackend | None = None,
     urls: list[str] | None = None,
+    track: Track | None = None,
 ) -> dict[str, Any]:
     """Create ``new`` rows in ``collection``. Dry-run when backend is a stub that records."""
     wanted = {u.strip() for u in (urls or []) if str(u).strip()}
@@ -69,7 +71,8 @@ def apply_candidates(
     failed = 0
     errors: list[str] = []
     keys: list[str] = []
-    for row in rows:
+    _rows: Iterable[Any] = track(rows) if track is not None else rows
+    for row in _rows:
         title = normalize_saved_title(
             str(row.get("title") or row.get("url") or "Untitled")
         )

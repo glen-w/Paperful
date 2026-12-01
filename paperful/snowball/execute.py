@@ -16,7 +16,7 @@ from .crawl import NoKeywordSeeds
 from .expand import apply_filters, normalize_direction, truncate
 from .fill import FillPaused, s2_api_key, s2_paper
 from .openalex import OpenAlexClient
-from .queue import write_queue, write_report
+from .queue import rewrite_candidates, write_queue, write_report
 from .discover import prioritize_for
 from .rank import apply_overlap
 from .relevance import filter_hop_neighbors
@@ -468,6 +468,8 @@ def _execute_create_and_fill(
             local_cites=_local_cites(cfg, lib, request.collection),
             allowlist=_title_allowlist(cfg),
         )
+        if counts.get("created"):
+            rewrite_candidates(dest, rows)
     except LibraryError as exc:
         tally.stop()
         raise SnowballError(str(exc)) from exc

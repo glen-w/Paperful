@@ -44,6 +44,11 @@ writes the `paperful.search.v1` pack only; it does not imply `--apply`.
 
 Exit **2** when SearXNG is unset (`paperful doctor` shows the same amber row).
 
+On a TTY, a live run prints a scope line, a SearXNG query counter, a probe
+bar (`n/N` with host and title), a library check spinner, and an apply bar when
+`--apply` is set. `--format json` keeps stdout to the final JSON envelope only
+(no progress on stdout).
+
 ## Ranking
 
 Blocked hosts (Scholar, ResearchGate, Wikipedia, doi.org, …) and large

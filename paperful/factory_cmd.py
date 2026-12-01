@@ -128,6 +128,8 @@ def run_factory(
             admit=admit,
             style=style,
             csl=csl,
+            library_only=library_only,
+            backend=backend,
         )
     except FactoryPreflightError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
@@ -170,9 +172,7 @@ def run_factory(
 
     from .factory.schemas import utc_now as _utc_now
 
-    front_timings: dict[str, float] = dict(
-        (cursor or {}).get("stage_timings") or {}
-    )
+    front_timings: dict[str, float] = dict((cursor or {}).get("stage_timings") or {})
     try:
         if not skip_collect:
             t_col = _time.monotonic()
@@ -208,6 +208,9 @@ def run_factory(
             front_timings.update(result.stage_timings or {})
             front_timings["collect_s"] = round(_time.monotonic() - t_col, 3)
         assert result is not None
+        if result.collection:
+            coll = result.collection
+            cursor["collection"] = coll
         console.print(
             f"factory {factory_id}: corpus · {len(result.held)} PDFs, "
             f"{len(result.held_no_file)} metadata-only, "
@@ -314,6 +317,16 @@ def run_factory(
 
         def _options_log(msg: str) -> None:
             console.print(f"factory {factory_id}: {msg}")
+
+        if records is None and propose is None and retrieve is None and keys:
+            from .factory.cite_render import hydrate_missing_metadata
+
+            records = hydrate_missing_metadata(
+                cfg,
+                sorted(keys)[:80],
+                run_root=factory_dir(cfg, factory_id),
+                allow_network=True,
+            )
 
         t_opt = _time.monotonic()
         with cli_mod._spinner("Thinking…"):
@@ -698,9 +711,7 @@ def _continue_body(
         if not skip_strengthen:
             t_str = time.monotonic()
             cursor = set_stage(cfg, cursor, stage="strengthen", status="running")
-            console.print(
-                f"factory {factory_id}: strengthen [dim]@ {_utc_now()}[/]"
-            )
+            console.print(f"factory {factory_id}: strengthen [dim]@ {_utc_now()}[/]")
             option = strengthen_outline(
                 cfg,
                 factory_id=factory_id,
@@ -736,6 +747,18 @@ def _continue_body(
         skip_write = (
             resume_after == "claims" and draft_path.is_file()
         ) or interrupted_finish
+        is_live_continue = records is None and retrieve is None and complete is None
+        if records is None:
+            from .factory.cite_render import hydrate_missing_metadata
+
+            allowed_for_meta = list(option.get("allowed_keys") or [])
+            if allowed_for_meta:
+                records = hydrate_missing_metadata(
+                    cfg,
+                    allowed_for_meta,
+                    run_root=run_root,
+                    allow_network=is_live_continue,
+                )
         if not skip_write and (retrieve is None or complete is None):
             complete = complete or _live_complete(cfg)
             retrieve = retrieve or _live_retrieve(cfg)
@@ -1137,8 +1160,7 @@ def _continue_body(
         )
         paper = factory_dir(cfg, factory_id) / "paper"
         console.print(
-            f"factory {factory_id}: done · {paper / 'draft.md'} "
-            f"[dim]@ {_utc_now()}[/]"
+            f"factory {factory_id}: done · {paper / 'draft.md'} [dim]@ {_utc_now()}[/]"
         )
         if (paper / "draft.styled.md").is_file():
             console.print(f"factory {factory_id}: done · {paper / 'draft.styled.md'}")

@@ -41,6 +41,15 @@ _INDEXES: dict[Path, "MirrorIndex"] = {}
 _INDEX_LOCK = threading.Lock()
 
 
+def record_collection_keys(record: dict[str, Any]) -> set[str]:
+    """Collection keys stored on the item, independent of the current folder path."""
+    keys: set[str] = set()
+    for row in record.get("collections") or []:
+        if isinstance(row, dict) and row.get("key"):
+            keys.add(str(row["key"]))
+    return keys
+
+
 def _clean_prefixes(prefixes: list[str] | None) -> list[str]:
     return [p.strip("/") for p in (prefixes or []) if p and p.strip("/")]
 

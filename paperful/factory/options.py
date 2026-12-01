@@ -17,6 +17,7 @@ from .genre import (
     headings_are_review_skeleton,
     prompt_genre,
     prompt_topic_core,
+    prompt_wants_inventory,
 )
 from .absence import has_absence_claim
 from .schemas import (
@@ -147,6 +148,8 @@ def cover_key_cap(n_held: int, cfg: Config | None = None) -> int:
     held = max(0, int(n_held))
     if held >= 100:
         return 100
+    if held >= 25:
+        return min(85, max(24, int(round(0.75 * held))))
     return min(24, held)
 
 
@@ -254,6 +257,73 @@ def prompt_required_headings(prompt: str) -> list[str]:
     return deduped
 
 
+def extract_prompt_facets(
+    prompt: str, *, queries: list[str] | None = None
+) -> list[str]:
+    """Extract soft thematic facets from ``AND <facet>`` queries or 3+-item coordinations.
+
+    Unlike ``prompt_required_headings``, these guide proposer hints, missing-facet
+    coverage on medium/large reviews, and ``auto_pick_option`` scoring without
+    turning 2-adjective open-ended prompts into rigid section mandates.
+    """
+    facets: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        cleaned = _clean_facet_phrase(re.sub(r"[\"']", "", raw or ""))
+        if (
+            not cleaned
+            or len(cleaned) < 4
+            or len(cleaned) > 70
+            or len(cleaned.split()) > 6
+        ):
+            return
+        low = cleaned.casefold()
+        if low in _FACET_CONTAINER_STOP or low in seen:
+            return
+        if re.fullmatch(r"(?:19|20)\d{2}(?:\s*[-–]\s*(?:19|20)\d{2})?", low):
+            return
+        seen.add(low)
+        facets.append(cleaned)
+
+    for label in prompt_required_headings(prompt):
+        _add(label)
+
+    q_list = [str(q).strip() for q in (queries or []) if str(q).strip()]
+    if len(q_list) >= 2:
+        for q in q_list[1:]:
+            m = re.search(r"(?i)\bAND\s+([A-Za-z][A-Za-z0-9\s/-]{2,50})$", q)
+            if m:
+                _add(m.group(1))
+
+    if len(facets) < 2 and prompt:
+        stripped = re.sub(r"\([^)]{1,30}\)", " ", prompt)
+        stripped = re.sub(
+            r"(?i)\bwith\s+a\s+focus\s+on\s+(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b",
+            "",
+            stripped,
+        ).strip(" .,;:")
+        m_coord = re.search(
+            r"([A-Za-z][A-Za-z0-9/-]*(?:\s+[A-Za-z0-9/-]+){0,3})\s*,\s*"
+            r"([A-Za-z][A-Za-z0-9/-]*(?:\s+[A-Za-z0-9/-]+){0,3})\s*,?\s+and\s+"
+            r"([A-Za-z][A-Za-z0-9/-]*(?:\s+[A-Za-z0-9/-]+){0,3})\s*$",
+            stripped,
+        )
+        if m_coord:
+            p1, p2, p3 = m_coord.group(1), m_coord.group(2), m_coord.group(3)
+            # Strip shared topic prefix off p1 when p1 = "<topic> <facet1>" (e.g. "removal techniques")
+            core_toks = [
+                t.casefold()
+                for t in re.findall(r"[A-Za-z0-9]+", prompt_topic_core(prompt))
+            ]
+            p1_words = p1.split()
+            while len(p1_words) > 1 and p1_words[0].casefold() in core_toks:
+                p1_words.pop(0)
+            for part in (" ".join(p1_words), p2, p3):
+                _add(part)
+    return facets
+
+
 def display_heading_for(slug: str) -> str:
     text = (slug or "").strip()
     if not text:
@@ -358,20 +428,24 @@ def review_key_floor(
 ) -> int:
     """How many thematic keys a surviving outline must place.
 
-    On a large shelf a review floor follows the keys the binder may actually
-    place (the on-topic pool), and stops at 48 so the writer can cite them.
-    ``covered_len`` is that bindable count when ``bindable_len`` is omitted.
+    On medium and large shelves a review floor follows the keys the binder may
+    actually place (the on-topic pool), scaling smoothly across 25..99 held PDFs
+    and capping at 48 on broad shelves. Tiny fixture pools (<25) stay at 4.
     """
     del cfg
     if prompt_genre(prompt) == "briefing":
         return min(4, max(0, pool_len if pool_len < 4 else 4))
     if approach not in {"review", "policy"}:
         return 4
-    if pool_len < 100:
+    if pool_len < 25:
         return min(4, max(0, pool_len))
     bindable = covered_len if bindable_len is None else int(bindable_len)
     if bindable <= 0:
         bindable = covered_len
+    if pool_len < 100:
+        if bindable < 8:
+            return min(4, max(0, bindable))
+        return min(bindable, max(12, min(36, int(round(0.55 * bindable)))))
     return min(bindable, max(16, min(48, bindable)))
 
 
@@ -513,7 +587,10 @@ def scaffold_review_option(
             cursor += 1
         return list(dict.fromkeys(chunk))
 
-    taken = {spec[0]: _take(3 if spec in front_specs else per_thematic) for spec in section_specs}
+    taken = {
+        spec[0]: _take(3 if spec in front_specs else per_thematic)
+        for spec in section_specs
+    }
     # The floor counts thematic keys only, so those sections must hold it.
     thematic_have: set[str] = set()
     for spec in thematic_specs:
@@ -658,7 +735,7 @@ def cover_library(
     key_limit = max(0, key_limit)
     buckets: dict[str, list[dict[str, Any]]] = {k: [] for k in pool}
     order: list[str] = []
-    broad_anchors = extract_prompt_anchors(prompt) if len(pool) >= 200 else set()
+    broad_anchors = extract_prompt_anchors(prompt) if len(pool) >= 30 else set()
 
     def _take(hits: list[dict[str, Any]]) -> None:
         ranked = list(hits)
@@ -693,6 +770,10 @@ def cover_library(
             key = str(hit.get("item_key") or "").strip()
             if key not in buckets:
                 continue
+            if recency_year is not None:
+                year = _hit_year(hit)
+                if year is not None and year < recency_year:
+                    continue
             if key not in order and len(order) >= key_limit:
                 continue
             if len(buckets[key]) >= per_key:
@@ -971,6 +1052,7 @@ def normalize_review_frontmatter(
     genre: str,
     eff_pool_len: int,
     prompt: str = "",
+    queries: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Split merged Abstract+Methods headings and enforce canonical review front-matter."""
     if approach not in {"review", "policy"} or genre == "briefing":
@@ -1070,13 +1152,124 @@ def normalize_review_frontmatter(
                     "job": "Describe corpus scope, selection, and thematic structure.",
                 },
             )
-    if eff_pool_len >= 100 and _wants_policy_section(prompt, approach):
+    if prompt_wants_inventory(prompt) and approach in {"review", "policy"}:
+        lower_heads = [str(s.get("heading") or "").casefold() for s in sections]
+        if not any("inventory" in h or "mapping" in h for h in lower_heads):
+            insert_idx = 0
+            for i, head in enumerate(lower_heads):
+                if head in {"abstract", "methods"}:
+                    insert_idx = i + 1
+            sections.insert(
+                insert_idx,
+                {
+                    "heading": "Inventory of policy proposals",
+                    "job": (
+                        "Tabulate canonical maps of policy themes, instruments, "
+                        "and sources; cite the mapping papers."
+                    ),
+                },
+            )
+    thematic_before = [
+        str(s.get("heading") or "").casefold()
+        for s in sections
+        if str(s.get("heading") or "").casefold() not in {"abstract", "methods"}
+    ]
+    if (
+        eff_pool_len >= 25
+        and approach in {"review", "policy"}
+        and len(thematic_before) < 4
+        and not prompt_wants_inventory(prompt)
+    ):
+        has_intro_like = any(
+            any(tok in h for tok in ("introduction", "background", "overview"))
+            for h in thematic_before[:1]
+        )
+        if not has_intro_like:
+            lower_heads = [str(s.get("heading") or "").casefold() for s in sections]
+            insert_idx = 0
+            for i, head in enumerate(lower_heads):
+                if head in {"abstract", "methods"}:
+                    insert_idx = i + 1
+            sections.insert(
+                insert_idx,
+                {
+                    "heading": "Introduction and Analytical Scope",
+                    "job": (
+                        "Define core concepts, establish problem motivation and scope boundaries, "
+                        "and frame the central analytical questions across the literature."
+                    ),
+                },
+            )
+    if eff_pool_len >= 25 and approach in {"review", "policy"}:
+        facets = extract_prompt_facets(prompt, queries=queries)
+        if len(facets) >= 2:
+            thematic_blob = " ".join(
+                f"{s.get('heading') or ''} {s.get('job') or ''}"
+                for s in sections
+                if str(s.get("heading") or "").casefold() not in {"abstract", "methods"}
+            ).casefold()
+            insert_idx = 0
+            for i, s in enumerate(sections):
+                h_low = str(s.get("heading") or "").casefold()
+                if h_low in {"abstract", "methods"} or "introduction" in h_low:
+                    insert_idx = i + 1
+            for facet in facets:
+                ftoks = _facet_tokens(facet)
+                if not ftoks or any(tok in thematic_blob for tok in ftoks):
+                    continue
+                head_label = display_heading_for(facet)
+                sections.insert(
+                    insert_idx,
+                    {
+                        "heading": head_label,
+                        "job": f"Synthesise and compare approaches, mechanisms, and findings on {facet.casefold()}.",
+                        "focus_query": f"{prompt_topic_core(prompt)} {facet}".strip(),
+                    },
+                )
+                insert_idx += 1
+                thematic_blob += " " + facet.casefold()
+    wants_policy_close = _wants_policy_section(prompt, approach) or bool(
+        re.search(
+            r"(?i)\b(?:regulat(?:ion|ory)|governance|legal\s+frameworks?)\b",
+            prompt or "",
+        )
+    )
+    if eff_pool_len >= 20 and wants_policy_close:
         lower_heads = [str(s.get("heading") or "").lower() for s in sections]
         if not any("policy" in h or "implication" in h for h in lower_heads):
             sections.append(
                 {
                     "heading": "Policy implications",
-                    "job": "Synthesise implications for policy and implementation.",
+                    "job": "Synthesise governance, regulatory, and policy implications alongside implementation trade-offs.",
+                }
+            )
+    elif (
+        eff_pool_len >= 25
+        and approach in {"review", "policy"}
+        and len(thematic_before) < 4
+    ):
+        lower_heads = [str(s.get("heading") or "").lower() for s in sections]
+        if not any(
+            any(
+                tok in h
+                for tok in (
+                    "synthesis",
+                    "discussion",
+                    "conclusion",
+                    "implication",
+                    "future",
+                    "gap",
+                    "priority",
+                    "outlook",
+                )
+            )
+            for h in lower_heads
+            if h not in {"abstract", "methods"}
+        ):
+            sections.append(
+                {
+                    "heading": "Synthesis, Research Gaps, and Future Directions",
+                    "job": "Integrate cross-cutting findings, methodological limitations, and priorities for future research.",
                 }
             )
     return sections
@@ -1205,7 +1398,7 @@ def select_subtopic_keys(
     (>65% prevalence) and rare flukes (<5%) are ignored so broad prompts on a
     broad collection stay untouched.
     """
-    if pool_len < 200 or len(keys) < 20 or not text_by_key:
+    if pool_len < 30 or len(keys) < 12 or not text_by_key:
         return list(keys), set()
     anchors = extract_prompt_anchors(prompt, core_query=core_query)
     if not anchors:
@@ -1220,7 +1413,8 @@ def select_subtopic_keys(
     if not selective_pats:
         return list(keys), set()
     matched = [k for k in keys if any(p.search(blobs[k]) for p in selective_pats)]
-    if len(matched) < 12:
+    min_matched = 12 if pool_len >= 100 else max(6, min(12, len(keys) // 3))
+    if len(matched) < min_matched:
         return list(keys), set()
     matched_set = set(matched)
     unmatched = [k for k in keys if k not in matched_set]
@@ -1240,6 +1434,7 @@ def bind_option_passages(
     cover_snippets: dict[str, list[dict[str, Any]]] | None = None,
     key_cards: dict[str, str] | None = None,
     core_query: str = "",
+    queries: list[str] | None = None,
 ) -> dict[str, Any]:
     """Deterministically bind retrieved keys and page locators onto a Phase A framing."""
     unread_set = set(unread or [])
@@ -1249,9 +1444,16 @@ def bind_option_passages(
     valid_listed = [k for k in listed_keys if k in valid_pool]
     if not valid_listed:
         valid_listed = sorted(valid_pool)
+    from .passage_class import prioritize_spine_keys
+
+    valid_listed = prioritize_spine_keys(
+        valid_listed,
+        cover_snippets=cover_snippets,
+        key_cards=key_cards,
+    )
     eff_pool_len = int(pool_len) if pool_len is not None else len(valid_pool)
     off_anchor_keys: set[str] = set()
-    if eff_pool_len >= 200 and (key_cards or cover_snippets):
+    if eff_pool_len >= 30 and (key_cards or cover_snippets):
         combined_text: dict[str, str] = {}
         for k in valid_listed:
             snip_txt = " ".join(
@@ -1286,6 +1488,7 @@ def bind_option_passages(
         genre=genre,
         eff_pool_len=eff_pool_len,
         prompt=prompt,
+        queries=queries,
     )
 
     provisional = review_key_floor(
@@ -1296,7 +1499,10 @@ def bind_option_passages(
         cfg=cfg,
     )
     on_anchor_count = len(valid_listed) - len(off_anchor_keys)
-    strict_subtopic = bool(off_anchor_keys) and on_anchor_count >= min(provisional, 20)
+    min_anchor_needed = (
+        min(provisional, 20) if eff_pool_len >= 100 else max(6, min(provisional, 12))
+    )
+    strict_subtopic = bool(off_anchor_keys) and on_anchor_count >= min_anchor_needed
     section_pool = (
         [k for k in valid_listed if k not in off_anchor_keys]
         if strict_subtopic
@@ -1311,14 +1517,32 @@ def bind_option_passages(
         cfg=cfg,
         bindable_len=bindable,
     )
-    thematic_n = sum(
-        1
-        for sec in raw_sections
-        if str(sec.get("heading") or "").casefold() not in {"abstract", "methods"}
-    ) or len(raw_sections) or 1
+    thematic_n = (
+        sum(
+            1
+            for sec in raw_sections
+            if str(sec.get("heading") or "").casefold() not in {"abstract", "methods"}
+        )
+        or len(raw_sections)
+        or 1
+    )
     per_section = min(8, max(3, (floor + thematic_n - 1) // thematic_n))
     recency = recency_year_for(prompt)
-    hub_cap_active = len(valid_listed) >= 40
+    if recency is not None and (key_cards or cover_snippets):
+
+        def _is_recent_key(k: str) -> int:
+            for s in (cover_snippets or {}).get(k) or []:
+                hy = _hit_year(s)
+                if hy is not None and hy >= recency:
+                    return 0
+            card_txt = (key_cards or {}).get(k) or ""
+            ym = re.search(r"\b((?:19|20)\d{2})\b", card_txt)
+            if ym and int(ym.group(1)) >= recency:
+                return 0
+            return 1
+
+        section_pool = sorted(section_pool, key=_is_recent_key)
+    hub_cap_active = len(valid_listed) >= 18
 
     bound_sections: list[dict[str, Any]] = []
     all_used: set[str] = set()
@@ -1461,6 +1685,17 @@ def bind_option_passages(
         }
         cards = key_cards or {}
         snips_map = cover_snippets or {}
+        if recency is not None:
+
+            def _leftover_recency_rank(k: str) -> int:
+                if any(
+                    (_hit_year(s) or 0) >= recency for s in (snips_map.get(k) or [])
+                ):
+                    return 0
+                ym = re.search(r"\b((?:19|20)\d{2})\b", cards.get(k, ""))
+                return 0 if (ym is not None and int(ym.group(1)) >= recency) else 1
+
+            leftovers = sorted(leftovers, key=_leftover_recency_rank)
         for extra_key in leftovers:
             if len(_thematic_placed()) >= floor:
                 break
@@ -1622,7 +1857,7 @@ def default_proposer(
             )
             key_cards_by_key[key] = card
             combined_for_anchor[key] = f"{card} {snippets_by_key.get(key, '')}".strip()
-        if len(pool) >= 200:
+        if len(pool) >= 30:
             listed_keys, _ = select_subtopic_keys(
                 listed_keys,
                 combined_for_anchor,
@@ -1640,6 +1875,7 @@ def default_proposer(
             )
         named = prompt_required_headings(prompt)
         named_displays = [display_heading_for(label) for label in named]
+        soft_facets = extract_prompt_facets(prompt, queries=queries)
         genre = prompt_genre(prompt)
         methods_passages = bool(corpus.get("methods_passages"))
         approaches_hint = (
@@ -1655,7 +1891,7 @@ def default_proposer(
                 "unless the operator asked for a journal article."
             )
             skeleton_line = ""
-        elif len(listed_keys) >= 100 or len(pool) >= 100:
+        elif len(listed_keys) >= 25 or len(pool) >= 25:
             shape_note = (
                 "Propose 2-3 distinct framings fitted to the prompt and domain "
                 "(e.g., thematic review, analytical argument, methodological critique, "
@@ -1665,9 +1901,15 @@ def default_proposer(
                 "(Paperful binds the remaining bibliography keys automatically)."
             )
             skeleton_line = (
-                " For review options, include Abstract and Methods sections "
-                "(and Policy implications only when the framing or prompt concerns policy)."
+                " For review options, include Abstract, Methods, an Introduction, "
+                "thematic body sections, and a closing Synthesis or Policy implications section."
             )
+            if prompt_wants_inventory(prompt):
+                skeleton_line += (
+                    " When the prompt asks for inventories or policy maps, include "
+                    "an Inventory of policy proposals section with theme-level "
+                    "headings or a table, not two undifferentiated body sections."
+                )
         else:
             shape_note = (
                 "Propose 2-4 distinct options across 3 or more descriptive sections, "
@@ -1679,6 +1921,12 @@ def default_proposer(
             named_line = (
                 " Use full, untruncated section headings covering each required theme: "
                 + "; ".join(named_displays)
+                + "."
+            )
+        elif len(soft_facets) >= 2:
+            named_line = (
+                " Ensure thematic sections address each distinct facet of the prompt: "
+                + "; ".join(display_heading_for(f) for f in soft_facets)
                 + "."
             )
         user_base = (
@@ -1724,6 +1972,7 @@ def default_proposer(
                     cover_snippets=cover_snippets_by_key,
                     key_cards=key_cards_by_key,
                     core_query=core_query,
+                    queries=queries,
                 )
                 bound_rows.append(bound)
                 reason = validate_option(

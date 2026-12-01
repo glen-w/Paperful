@@ -14,7 +14,7 @@ from ..fsio import atomic_write_text
 from .absence import drop_absence_findings
 from .lanes import resolve_factory_lanes
 from .schemas import BANNER, PLAIN_SIDECAR_NOTE, factory_dir
-from .write import MARKER_RE, split_draft_sentences
+from .write import MARKER_RE, normalize_citation_brackets, split_draft_sentences
 
 TELL_LOOP_PROMPT = (
     "Rewrite only sentences that contain stock AI-tell phrases or empty "
@@ -331,8 +331,137 @@ def _draft_blocks(text: str) -> tuple[str, list[tuple[str, str, str]], str]:
     return preamble, sections, tail
 
 
+_DEDUP_SENT_STOP = frozenset(
+    {
+        "about",
+        "above",
+        "across",
+        "after",
+        "against",
+        "although",
+        "among",
+        "analysis",
+        "article",
+        "author",
+        "authors",
+        "because",
+        "before",
+        "between",
+        "beyond",
+        "both",
+        "could",
+        "current",
+        "despite",
+        "different",
+        "during",
+        "example",
+        "existing",
+        "first",
+        "following",
+        "from",
+        "further",
+        "furthermore",
+        "general",
+        "given",
+        "have",
+        "however",
+        "important",
+        "including",
+        "into",
+        "more",
+        "moreover",
+        "most",
+        "noted",
+        "only",
+        "other",
+        "over",
+        "paper",
+        "provide",
+        "provides",
+        "recent",
+        "reported",
+        "research",
+        "results",
+        "section",
+        "several",
+        "should",
+        "show",
+        "shows",
+        "some",
+        "specific",
+        "state",
+        "states",
+        "study",
+        "studies",
+        "such",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "very",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "with",
+        "within",
+        "would",
+        "writing",
+    }
+)
+
+
+def _claim_signature(sent: str) -> tuple[set[str], set[str], tuple[str, ...]]:
+    keys = {
+        m.group("key").strip() for m in MARKER_RE.finditer(sent or "") if m.group("key")
+    }
+    bare = MARKER_RE.sub(" ", sent or "")
+    nums = tuple(sorted(set(re.findall(r"\b\d+(?:\.\d+)?\b", bare))))
+    toks = {
+        t for t in re.findall(r"[a-z]{4,}", bare.lower()) if t not in _DEDUP_SENT_STOP
+    }
+    return toks, keys, nums
+
+
+def _is_redundant_claim_sentence(
+    sent: str,
+    prior_sigs: list[tuple[set[str], set[str], tuple[str, ...]]],
+) -> bool:
+    toks, keys, nums = _claim_signature(sent)
+    if len(toks) < 6 or not keys:
+        return False
+    for p_toks, p_keys, p_nums in prior_sigs:
+        if not (keys <= p_keys):
+            continue
+        extra_nums = {
+            n
+            for n in nums
+            if n not in p_nums and not re.fullmatch(r"(?:19|20)\d{2}", n)
+        }
+        if extra_nums:
+            continue
+        inter = len(toks & p_toks)
+        union = len(toks | p_toks)
+        jacc = inter / max(1, union)
+        contain = inter / max(1, len(toks))
+        if jacc >= 0.68 or contain >= 0.78:
+            return True
+    return False
+
+
 def compress_manuscript(text: str) -> tuple[str, dict[str, int]]:
-    """Drop near-duplicate, factory-voice, and fragment paragraphs. Markers may shrink."""
+    """Drop near-duplicate, factory-voice, and fragment paragraphs/sentences. Markers may shrink."""
+    from .contract import CORPUS_METHODS_OPEN
     from .write import (
         _body_paragraphs,
         _is_factory_voice,
@@ -345,18 +474,33 @@ def compress_manuscript(text: str) -> tuple[str, dict[str, int]]:
 
     preamble, sections, tail = _draft_blocks(text)
     kept_paras: list[str] = []
+    prior_body_sigs: list[tuple[set[str], set[str], tuple[str, ...]]] = []
     dropped_paras = 0
     dropped_sents = 0
     out_sections: list[str] = []
     for heading_line, heading, body in sections:
+        is_front_sec = heading.strip().casefold() in {"abstract", "methods"}
         paras: list[str] = []
         for para in _body_paragraphs(body):
+            if CORPUS_METHODS_OPEN in para:
+                paras.append(para)
+                kept_paras.append(para)
+                continue
             kept_sents: list[str] = []
             for sent in split_draft_sentences(para):
                 if _is_fragment(sent) or _is_factory_voice(sent):
                     dropped_sents += 1
                     continue
+                if not is_front_sec and _is_redundant_claim_sentence(
+                    sent, prior_body_sigs
+                ):
+                    dropped_sents += 1
+                    continue
                 kept_sents.append(sent)
+                if not is_front_sec:
+                    sig = _claim_signature(sent)
+                    if len(sig[0]) >= 6 and sig[1]:
+                        prior_body_sigs.append(sig)
             if not kept_sents:
                 dropped_paras += 1
                 continue
@@ -673,6 +817,19 @@ _SUBMISSION_ONLY_VALE_SUFFIXES = (
     "_requiredcompetinginterests",
     "_requireddataavailability",
     "_requiredkeywords",
+    "_requiredabstract",
+    "_requiredhighlights",
+    "_requiredcredit",
+    "_requiredfunding",
+    "_graphicalabstract",
+    "_checklist_prisma",
+    "_checklistprisma",
+)
+_SUBMISSION_VALE_RE = re.compile(
+    r"prisma|competinginterest|requiredkeywords|numberedsections|"
+    r"requiredhighlights|graphicalabstract|dataavailability|"
+    r"requiredfunding|requiredcredit|requiredabstract|missing_section",
+    re.I,
 )
 _VALE_ACRONYM_TOKEN_RE = re.compile(r"'([A-Z]{2,8})'")
 
@@ -704,6 +861,8 @@ def _drop_pre_citeproc_noise(
         if code == "cite_not_in_bibliography" and "[@" in (draft_text or ""):
             continue
         if code.startswith("vale_") and code.endswith(_SUBMISSION_ONLY_VALE_SUFFIXES):
+            continue
+        if code.startswith("vale_") and _SUBMISSION_VALE_RE.search(code):
             continue
         if code.startswith("vale_") and code.endswith("_acronyms"):
             m_acr = _VALE_ACRONYM_TOKEN_RE.search(detail)
@@ -869,8 +1028,7 @@ def acronym_prompt_rule(text: str) -> str:
         for acr, exps in sorted(collisions.items())
     ]
     return (
-        " ".join(bits)
-        + " In each sentence use one of those expansions in words. "
+        " ".join(bits) + " In each sentence use one of those expansions in words. "
         "They are different things."
     )
 
@@ -1005,17 +1163,147 @@ def _narrative_author_prefix(
     return primary
 
 
+_UNIVERSAL_ACRONYM_FALLBACKS: dict[str, str] = {
+    "UNCLOS": "United Nations Convention on the Law of the Sea",
+    "IPCC": "Intergovernmental Panel on Climate Change",
+    "IPBES": "Intergovernmental Science-Policy Platform on Biodiversity and Ecosystem Services",
+    "UNFCCC": "United Nations Framework Convention on Climate Change",
+    "UNEP": "United Nations Environment Programme",
+    "IMO": "International Maritime Organization",
+    "BBNJ": "Biodiversity Beyond National Jurisdiction",
+    "EIA": "environmental impact assessment",
+    "MRV": "monitoring, reporting, and verification",
+    "CHM": "Clearing-House Mechanism",
+}
+_WRITING_IN_LEAD_RE = re.compile(
+    r"(?P<lead>(?:^|(?<=[.!?]\s)))Writing in (?P<yr>(?:19|20)\d{2}),\s+"
+    r"(?P<who>[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\s+et\s+al\.|\s+and\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+)?)\s+"
+    r"(?P<verb>noted|argued|reported|observed|identified|highlighted|emphasized|stressed|found|showed)\b"
+)
+
+
+def _mask_quotes_and_cites(line: str) -> tuple[str, list[str]]:
+    spans: list[str] = []
+
+    def _stash(m: re.Match[str]) -> str:
+        spans.append(m.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    masked = MARKER_RE.sub(_stash, line)
+    masked = re.sub(r'"[^"\n]{1,600}"|[“][^”\n]{1,600}[”]|<!--.*?-->', _stash, masked)
+    return masked, spans
+
+
+def _unmask_spans(line: str, spans: list[str]) -> str:
+    return re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], line)
+
+
+def expand_first_use_acronyms(
+    text: str,
+    *,
+    records: dict[str, Any] | None = None,
+) -> str:
+    """Deterministically expand first bare acronym uses in Abstract and body."""
+    if not text:
+        return text
+    collisions = acronym_collisions(text)
+    known: dict[str, str] = {}
+    for exp, acr in sorted(_extract_acronym_pairs(text)):
+        if acr not in collisions and _expansion_matches_acronym(exp, acr):
+            known.setdefault(acr, exp)
+    for rec in (records or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        t_str = str(rec.get("title") or "")
+        for exp, acr in _extract_acronym_pairs(t_str):
+            if (
+                acr not in collisions
+                and acr not in known
+                and _expansion_matches_acronym(exp, acr)
+            ):
+                known[acr] = exp
+    for acr, exp in _UNIVERSAL_ACRONYM_FALLBACKS.items():
+        if (
+            acr not in collisions
+            and acr not in known
+            and _expansion_matches_acronym(exp, acr)
+        ):
+            known[acr] = exp
+    if not known:
+        return text
+
+    lines = text.splitlines()
+    out: list[str] = []
+    zone = "preamble"
+    expanded_in_zone: dict[str, set[str]] = {"abstract": set(), "body": set()}
+    in_methods = False
+    for line in lines:
+        stripped = line.strip()
+        if "<!-- factory:corpus-methods -->" in stripped:
+            in_methods = True
+        if "<!-- /factory:corpus-methods -->" in stripped:
+            in_methods = False
+            out.append(line)
+            continue
+        h_match = re.match(r"^##+\s+(.+)$", stripped)
+        if h_match:
+            h_name = h_match.group(1).strip().casefold()
+            if h_name == "abstract":
+                zone = "abstract"
+            elif h_name in {"references", "not read"}:
+                zone = "refs"
+            elif h_name == "methods":
+                zone = "methods"
+            else:
+                zone = "body"
+            out.append(line)
+            continue
+        if (
+            zone not in {"abstract", "body"}
+            or in_methods
+            or not stripped
+            or stripped.startswith("<!--")
+        ):
+            out.append(line)
+            continue
+        masked, spans = _mask_quotes_and_cites(line)
+        seen_set = expanded_in_zone[zone]
+        for exp, acr in _extract_acronym_pairs(masked):
+            seen_set.add(acr)
+        for acr, exp in sorted(known.items(), key=lambda kv: -len(kv[0])):
+            if acr in seen_set:
+                continue
+            if exp.casefold() in masked.casefold():
+                seen_set.add(acr)
+                continue
+            pat = re.compile(rf"(?<!\()\b{re.escape(acr)}\b(?!\))")
+            m = pat.search(masked)
+            if m is None:
+                continue
+            replacement = f"{exp} ({acr})"
+            masked = masked[: m.start()] + replacement + masked[m.end() :]
+            seen_set.add(acr)
+        out.append(_unmask_spans(masked, spans))
+    candidate = "\n".join(out) + ("\n" if text.endswith("\n") else "")
+    if _markers(text) != _markers(candidate):
+        return text
+    if not acronym_expansions_consistent(text, candidate):
+        return text
+    return candidate
+
+
 def repair_prose_glitches(
     text: str,
     *,
     cfg: Config | None = None,
     records: dict[str, Any] | None = None,
 ) -> str:
-    """Deterministically repair doubled quote-commas and orphan ``(YYYY) <verb>`` leads."""
+    """Deterministically repair quote-commas, orphan ``(YYYY)`` leads, Vale tokens, and repetitive openers."""
     if not text:
         return text
     out_lines: list[str] = []
     in_refs = False
+    writing_in_seen = 0
     for line in text.splitlines():
         stripped = line.strip()
         if re.match(r"^##\s+(References|Not read)\b", stripped, flags=re.I):
@@ -1031,6 +1319,24 @@ def repair_prose_glitches(
             .replace('",,', '",')
             .replace("”,,", "”,")
         )
+        masked, spans = _mask_quotes_and_cites(fixed)
+        masked = re.sub(
+            r"\b(M|m)an-made\b",
+            lambda m: "Human-made" if m.group(1) == "M" else "human-made",
+            masked,
+        )
+
+        def _vary_writing_lead(m: re.Match[str]) -> str:
+            nonlocal writing_in_seen
+            writing_in_seen += 1
+            if writing_in_seen <= 2:
+                return m.group(0)
+            return (
+                f"{m.group('lead')}{m.group('who')} ({m.group('yr')}) {m.group('verb')}"
+            )
+
+        masked = _WRITING_IN_LEAD_RE.sub(_vary_writing_lead, masked)
+        fixed = _unmask_spans(masked, spans)
         if "[@" in fixed and "(" in fixed:
 
             def _fix_orphan(match: re.Match[str]) -> str:
@@ -1042,7 +1348,6 @@ def repair_prose_glitches(
                 ):
                     return match.group(0)
                 tail = fixed[match.end() :]
-                # Take citation key from the current sentence before the next period.
                 sent_tail = re.split(r"(?<=[.!?])\s+(?=[A-Z(])", tail, maxsplit=1)[0]
                 m_cite = MARKER_RE.search(sent_tail) or MARKER_RE.search(tail)
                 if m_cite is None:
@@ -1057,7 +1362,112 @@ def repair_prose_glitches(
             fixed = _ORPHAN_YEAR_VERB_RE.sub(_fix_orphan, fixed)
         out_lines.append(fixed)
     trail = "\n" if text.endswith("\n") else ""
-    return "\n".join(out_lines) + trail
+    repaired = "\n".join(out_lines) + trail
+    return expand_first_use_acronyms(repaired, records=records)
+
+
+def drop_unsupported_critique_sentences(
+    text: str,
+    findings: list[dict[str, Any]],
+    *,
+    dropped_path: Path | None = None,
+    evidence_by_key: dict[str, str] | None = None,
+) -> tuple[str, int]:
+    """Drop unquoted sentences flagged as ``claim_unsupported_in_text`` when evidence overlap < 0.20."""
+    from .contract import CORPUS_METHODS_OPEN
+    from .write import _body_paragraphs, split_draft_sentences
+
+    bad_targets: list[set[str]] = []
+    for row in findings or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("code") or "") != "claim_unsupported_in_text":
+            continue
+        raw = str(row.get("quote") or "").strip()
+        if not raw:
+            detail = str(row.get("detail") or "")
+            if ":" in detail:
+                raw = detail.split(":", 1)[1].strip()
+        toks = _quote_content_tokens(raw)
+        if len(toks) >= 4:
+            bad_targets.append(toks)
+    if not bad_targets:
+        return text, 0
+
+    preamble, sections, tail = _draft_blocks(text)
+    if not sections:
+        return text, 0
+    dropped_sents: list[str] = []
+    out_sections: list[str] = []
+    for heading_line, _heading, body in sections:
+        raw_paras = _body_paragraphs(body)
+        total_sec_sents = sum(len(split_draft_sentences(p)) for p in raw_paras)
+        sec_kept_sents = 0
+        paras: list[str] = []
+        for para in raw_paras:
+            if CORPUS_METHODS_OPEN in para:
+                paras.append(para)
+                continue
+            kept_here: list[str] = []
+            sents = split_draft_sentences(para)
+            for idx, sent in enumerate(sents):
+                remaining_after = (
+                    (total_sec_sents - idx - 1) + sec_kept_sents + len(kept_here)
+                )
+                stripped_sent = sent.lstrip()
+                is_direct_quote = stripped_sent.startswith(('"', "“"))
+                s_toks = _quote_content_tokens(sent)
+                matched_bad = (
+                    not is_direct_quote
+                    and remaining_after >= 1
+                    and len(s_toks) >= 4
+                    and any(
+                        (len(s_toks & bt) / max(1, min(len(s_toks), len(bt)))) >= 0.72
+                        for bt in bad_targets
+                    )
+                )
+                if matched_bad and evidence_by_key:
+                    cited_ks = [
+                        m.group("key").strip() for m in MARKER_RE.finditer(sent)
+                    ]
+                    ev_blob = " ".join(
+                        str(evidence_by_key.get(k) or "") for k in cited_ks
+                    )
+                    ev_toks = _quote_content_tokens(ev_blob)
+                    if (
+                        ev_toks
+                        and (len(s_toks & ev_toks) / max(1, len(s_toks))) >= 0.20
+                    ):
+                        matched_bad = False
+                if matched_bad:
+                    dropped_sents.append(sent)
+                    continue
+                kept_here.append(sent)
+            if kept_here:
+                sec_kept_sents += len(kept_here)
+                paras.append(" ".join(kept_here))
+        block = (
+            heading_line + "\n\n" + "\n\n".join(paras) + "\n"
+            if paras
+            else heading_line + "\n"
+        )
+        out_sections.append(block)
+    if not dropped_sents:
+        return text, 0
+    if dropped_path is not None:
+        prev = (
+            dropped_path.read_text(encoding="utf-8") if dropped_path.is_file() else ""
+        )
+        atomic_write_text(
+            dropped_path,
+            prev
+            + "\n".join(f"{s}\nreason: critique_unsupported\n" for s in dropped_sents)
+            + "\n",
+        )
+    rebuilt = preamble.rstrip() + "\n\n" + "\n\n".join(out_sections)
+    if tail:
+        rebuilt = rebuilt.rstrip() + "\n\n" + tail.lstrip()
+    return rebuilt.strip() + "\n", len(dropped_sents)
 
 
 def revise_keeps(original: str, edited: str, allowed: set[str] | None) -> bool:
@@ -1148,20 +1558,36 @@ _QUOTE_BROKEN_LIGATURE_RE = re.compile(
 _QUOTE_INTERNAL_XREF_RE = re.compile(
     r"(?i)\b(?:Section|Chapter|Appendix|Annex|Sub-?section)\s+\d+(?:\.\d+)*\b|"
     r"\b(?:explored|discussed|described|shown|listed|detailed)\s+"
-    r"(?:in\s+[^.]{0,35}\s+)?(?:above|below|infra|supra)\b"
+    r"(?:in\s+[^.]{0,35}\s+)?(?:above|below|infra|supra)\b|"
+    r"\bin\s+the\s+(?:next|following|preceding|previous)\s+section\b|"
+    r"\bthe\s+remainder\s+of\s+this\s+(?:paper|article|study|section)\b|"
+    r"\bthis\s+(?:paper|article|study|section)\s+(?:is\s+(?:organized|structured)\s+as\s+follows|maps|outlines|proceeds)\b"
+)
+_QUOTE_TRAILING_REFNUM_RE = re.compile(
+    r"\(\s*\d{1,3}(?:\s*[,–-]\s*\d{1,3})*\s*\)\s*[.?!][\"'”)]*$"
 )
 _QUOTE_TRAILING_CONJ_RE = re.compile(
     r"(?i)\b(?:and|or|to|of|in|for|with|by|from|that|which|as|into|between)\s*[.?!]?[\"”')]*$"
 )
+_STUFF_SKIP_HEADINGS = frozenset(
+    {"abstract", "methods", "references", "conclusion", "conclusions", "not read"}
+)
+_EXISTING_STUFF_QUOTE_RE = re.compile(
+    r'(?:^|\s)["“][^"”\n]{35,320}["”]\s*\[@[A-Za-z0-9]+'
+)
 
 
 def _usable_quote(quote: str) -> bool:
+    from .passage_class import is_boilerplate_passage
+
     text = (quote or "").strip()
     if len(text) < 40 or len(text) > 280:
         return False
     if text.endswith("…") or text.endswith("..."):
         return False
     if "|" in text and (text.count("|") >= 2 or "|---" in text):
+        return False
+    if is_boilerplate_passage(text):
         return False
     low = text.lower()
     if "conflicts of interest" in low or "compliance with ethical" in low:
@@ -1172,6 +1598,8 @@ def _usable_quote(quote: str) -> bool:
     if stripped and stripped[0].islower():
         return False
     if not re.search(r'[.?!]["\'”)]*$', text):
+        return False
+    if _QUOTE_TRAILING_REFNUM_RE.search(text):
         return False
     if _QUOTE_TRAILING_CONJ_RE.search(text):
         return False
@@ -1239,8 +1667,55 @@ def grounded_stuff_insert(
     return updated
 
 
+def _quote_content_tokens(text: str) -> set[str]:
+    raw = MARKER_RE.sub(" ", text or "").lower()
+    stop = {
+        "about",
+        "after",
+        "also",
+        "among",
+        "between",
+        "both",
+        "could",
+        "during",
+        "from",
+        "have",
+        "into",
+        "more",
+        "most",
+        "only",
+        "other",
+        "over",
+        "some",
+        "such",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "very",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "with",
+        "within",
+        "would",
+    }
+    return {t for t in re.findall(r"[a-z]{4,}", raw) if t not in stop}
+
+
 def _insert_quote_in_citing_section(text: str, extra: str, *, key: str) -> str | None:
-    """Insert a quote into a heading that already cites ``key``. Skip otherwise."""
+    """Insert a quote into a body heading that already cites ``key``. Skip front/back matter."""
     if extra in text:
         return None
     head, refs = text, ""
@@ -1254,27 +1729,58 @@ def _insert_quote_in_citing_section(text: str, extra: str, *, key: str) -> str |
         if cite and cite not in head:
             return None
         return head.rstrip() + "\n\n" + extra + "\n" + refs
+    q_toks = _quote_content_tokens(extra)
+    multi_section = len(matches) >= 2
     for i, match in enumerate(matches):
         start = match.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(head)
         body = head[start:end]
         heading = match.group(2).strip()
-        if heading.casefold() == "references":
+        if heading.casefold() in _STUFF_SKIP_HEADINGS:
+            continue
+        if _EXISTING_STUFF_QUOTE_RE.search(body):
             continue
         if cite and cite not in body and cite not in match.group(0):
             continue
-        # Weave directly onto the first paragraph citing ``key`` instead of a tail stump.
         if cite and cite in body:
             paras = re.split(r"(\n\s*\n)", body)
-            placed_in_para = False
+            best_idx: int | None = None
+            best_overlap = -1
             for p_idx, part in enumerate(paras):
                 if cite in part and not part.strip().startswith("#"):
-                    paras[p_idx] = part.rstrip() + " " + extra
-                    placed_in_para = True
-                    break
-            if placed_in_para:
+                    ov = len(q_toks & _quote_content_tokens(part))
+                    if ov > best_overlap:
+                        best_overlap = ov
+                        best_idx = p_idx
+            if best_idx is not None:
+                para_toks = _quote_content_tokens(paras[best_idx])
+                other_sec_cites = sum(
+                    1
+                    for j, m2 in enumerate(matches)
+                    if j != i
+                    and m2.group(2).strip().casefold() not in _STUFF_SKIP_HEADINGS
+                    and cite
+                    in head[
+                        m2.end() : (
+                            matches[j + 1].start()
+                            if j + 1 < len(matches)
+                            else len(head)
+                        )
+                    ]
+                )
+                if (
+                    multi_section
+                    and other_sec_cites > 0
+                    and q_toks
+                    and len(para_toks) >= 8
+                    and best_overlap == 0
+                ):
+                    continue
+                paras[best_idx] = paras[best_idx].rstrip() + " " + extra
                 rebuilt_body = "".join(paras)
                 return head[:start] + rebuilt_body + head[end:] + refs
+        if multi_section:
+            continue
         insert_at = start + len(body.rstrip())
         return head[:insert_at] + "\n\n" + extra + "\n" + head[insert_at:] + refs
     return None
@@ -1534,9 +2040,7 @@ def finish_draft(
     ctx = {
         "option": option,
         "selection": selection,
-        "approach": str(
-            selection.get("approach") or option.get("approach") or ""
-        )
+        "approach": str(selection.get("approach") or option.get("approach") or "")
         .strip()
         .lower(),
         "allowed_keys": allowed - unread,
@@ -1645,7 +2149,9 @@ def finish_draft(
             continue
         elapsed_step = round(time.monotonic() - step_t0, 3)
         if "text" in result:
-            candidate = _normalize_doc_headings(str(result["text"]))
+            candidate = normalize_citation_brackets(
+                _normalize_doc_headings(str(result["text"]))
+            )
             violations = (
                 body_sentence_problems(
                     candidate,
@@ -1928,9 +2434,7 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
         allowed_pool = {
             str(k).strip() for k in (ctx.get("allowed_keys") or []) if str(k).strip()
         }
-        keys = sorted(
-            (cited_in_text & allowed_pool) if allowed_pool else cited_in_text
-        )
+        keys = sorted((cited_in_text & allowed_pool) if allowed_pool else cited_in_text)
         if not keys:
             return {}
         try:
@@ -2148,6 +2652,17 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
                 skipped.append("peer_review_unavailable")
                 break
             ctx["peer_review_pack"] = pack
+            pruned_text, n_pruned = drop_unsupported_critique_sentences(
+                current,
+                list(pack.get("findings") or []),
+                dropped_path=ctx.get("dropped_path"),
+                evidence_by_key=ctx.get("evidence_by_key"),
+            )
+            if n_pruned > 0 and pruned_text != current:
+                current = pruned_text
+                applied_pass = True
+                atomic_write_text(working, current)
+                notes.append(f"critique_dropped_unsupported:{n_pruned}")
             vale_notes = []
             for row in pack.get("findings") or []:
                 if not isinstance(row, dict):
@@ -2284,6 +2799,11 @@ def default_finish_steps(cfg: Config) -> dict[str, StepFn]:
     def compose(  # pragma: no cover
         cfg: Config, working: Path, ctx: dict[str, Any]
     ) -> dict[str, Any]:
+        from .lanes import FACTORY_WORKING_LANES, resolve_factory_lanes
+
+        if tuple(resolve_factory_lanes(cfg)) == FACTORY_WORKING_LANES:
+            ctx["compose_skip"] = "compose_skipped:working_lanes"
+            return {"skipped": "compose_skipped:working_lanes"}
         text = working.read_text(encoding="utf-8")
         _preamble, sections, _tail = _draft_blocks(text)
         if sections:

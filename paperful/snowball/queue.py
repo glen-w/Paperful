@@ -86,3 +86,12 @@ def load_queue(state_dir: Path, run_id: str) -> tuple[Path, list[Candidate]]:
                 continue
             rows.append(Candidate.from_dict(json.loads(line)))
     return dest, rows
+
+
+def rewrite_candidates(dest: Path, rows: list[Candidate]) -> None:
+    from ..fsio import atomic_write_text
+
+    dest.mkdir(parents=True, exist_ok=True)
+    body = "".join(json.dumps(row.to_dict(), ensure_ascii=False) + "\n" for row in rows)
+    atomic_write_text(dest / "candidates.jsonl", body)
+

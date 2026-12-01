@@ -45,6 +45,7 @@ backup_includes:
   - paperful/***
   - extension/***
   - prompts/***
+  - styles/***
 verify_paths:
   - paperful
   - tests
@@ -64,3 +65,4 @@ doc_contracts: README.md and docs/docker.md (build-local Compose is the operator
 
 Skipped on instantiate (no surface): `streamlit.md`, `rebuild.md`.
 Docker surface exists — keep `dockerfile-efficiency.md` when instantiating from the hub.
+Instantiated extras: `cli-progress.md` (from `code_patterns/commands`; long CLI progress audit).

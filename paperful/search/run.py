@@ -160,6 +160,7 @@ def run_search(
     getter: Any = None,
     probe_getter: Any = None,
     lookup: Any = None,
+    phase: Any = None,
 ) -> dict[str, Any]:
     require_searxng(cfg)
     allow = parse_hosts(hosts)
@@ -182,9 +183,12 @@ def run_search(
     raw: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     engine_errors: list[dict[str, Any]] = []
-    for q in queries:
+    n_queries = len(queries)
+    for qi, q in enumerate(queries, 1):
         if len(raw) >= fetch_limit:
             break
+        if phase is not None:
+            phase.searx_update(qi, n_queries, q)
         page = search_query(
             cfg,
             q,
@@ -202,6 +206,8 @@ def run_search(
             raw.append(row)
             if len(raw) >= fetch_limit:
                 break
+    if phase is not None:
+        phase.searx_done(len(raw), total_queries=n_queries)
     playbooks = list(cfg.grey_playbooks or [])
     hits: list[dict[str, Any]] = []
     blocked = 0
@@ -258,10 +264,17 @@ def run_search(
     hits.sort(
         key=lambda row: (-int(row.get("score") or 0), str(row.get("title") or ""))
     )
+    if phase is not None:
+        phase.ranking(len(raw))
 
     candidates: list[dict[str, Any]] = []
     gap_hosts: set[str] = set()
-    for row in hits:
+    probe_rows = [row for row in hits if row.get("status") != "blocked"]
+    if phase is not None and phase.probe_track is not None and do_probe:
+        probe_iter: Any = phase.probe_track(probe_rows)
+    else:
+        probe_iter = probe_rows
+    for row in probe_iter:
         if row.get("status") == "blocked":
             continue
         probed = dict(row)

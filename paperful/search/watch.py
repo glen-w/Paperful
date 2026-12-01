@@ -282,6 +282,7 @@ def run_watch(
     getter: Any = None,
     probe_getter: Any = None,
     backend: Any = None,
+    json_out: bool = False,
 ) -> WatchResult:
     body = load_watch(cfg, name)
     interval = int(body.get("interval_days") or DEFAULT_INTERVAL)
@@ -306,18 +307,56 @@ def run_watch(
     if not terms:
         raise SearchError(f"Watch {name!r} has no query.")
     is_baseline = not body.get("baseline_at")
-    bundle = run_search(
-        cfg,
-        terms,
-        hosts=str(body.get("hosts") or ""),
-        filetype=str(body.get("filetype") or "pdf"),
-        max_hits=body.get("max"),
-        probe=body.get("probe"),
-        getter=getter,
-        probe_getter=probe_getter,
+    from .. import cli_runtime as cli_mod
+    from .phase import search_preamble, search_progress
+    from .rank import (
+        fanout_queries,
+        normalize_filetype,
+        parse_hosts,
+        playbook_hosts,
     )
+
+    allow = parse_hosts(str(body.get("hosts") or ""))
+    file_kind = normalize_filetype(str(body.get("filetype") or "pdf"))
+    cap = max(1, int(body.get("max") or cfg.search_max or 20))
+    probe_opt = body.get("probe")
+    do_probe = cfg.search_probe if probe_opt is None else bool(probe_opt)
+    queries = fanout_queries(
+        terms,
+        filetype=file_kind,
+        hosts=allow,
+        playbook_hosts=playbook_hosts(cfg),
+    )
+    if not json_out:
+        search_preamble(
+            console,
+            terms=terms,
+            filetype=file_kind,
+            max_hits=cap,
+            probe_on=do_probe,
+            hosts=allow,
+            query_count=len(queries) or 1,
+            apply=False,
+            collection="",
+        )
+        console.print(f"Watch: [bold]{name}[/]")
+    with search_progress(
+        console, json_out=json_out, query_count=len(queries) or 1
+    ) as phase:
+        bundle = run_search(
+            cfg,
+            terms,
+            hosts=str(body.get("hosts") or ""),
+            filetype=str(body.get("filetype") or "pdf"),
+            max_hits=body.get("max"),
+            probe=body.get("probe"),
+            getter=getter,
+            probe_getter=probe_getter,
+            phase=phase,
+        )
     candidates = list(bundle.get("candidates") or [])
-    mark_exists(cfg, candidates, backend=backend)
+    with cli_mod._spinner("Checking library…", json_out=json_out):
+        mark_exists(cfg, candidates, backend=backend)
     seen = load_seen(cfg, name)
     run_path = Path(str(bundle.get("path") or ""))
     if is_baseline:

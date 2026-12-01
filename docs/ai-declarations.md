@@ -87,9 +87,9 @@ not cite a chatbot as an author.
 
 | Function | Generative? | Descriptor (for the statement) | Notes |
 | --- | --- | --- | --- |
-| [`factory`](factory.md) (write / compose / finish prose) | Yes | draft passage-grounded working-paper prose | Rough draft from held passages; human revision still required |
-| [`factory`](factory.md) options (framings / outlines) | Yes | propose passage-grounded outlines for a working draft | You pick an option before write |
-| [`factory`](factory.md) query distill | Depends | distill search queries with a language model | Collect aid; cautious auto-declare when it ran |
+| `factory` (write / compose / finish prose) | Yes | draft passage-grounded working-paper prose | Rough draft from held passages; human revision still required |
+| `factory` options (framings / outlines) | Yes | propose passage-grounded outlines for a working draft | You pick an option before write |
+| `factory` query distill | Depends | distill search queries with a language model | Collect aid; cautious auto-declare when it ran |
 | [`rewrite`](rewrite.md) (LLM areas: cites, structure, comments, or non-hygiene style) | Yes | propose locatable edits from a peer-review pack | Substantive sentence/organization changes — disclose |
 | [`rewrite`](rewrite.md) style with glossary / Vale / overlap comments only | No | — | Grammar / house-style / reference hygiene; often exempt |
 | [`peer-review`](peer-review.md) `--lane` / `--llm` / `--advanced` | Yes | generate suggested peer-review comments | Suggested only; not a referee mark |
@@ -127,7 +127,7 @@ it in the file.
 
 `--simple` and `--complete` are mutually exclusive; `--generative` and
 `--all` are mutually exclusive. Config: `[factory] declaration_detail`,
-`declaration_scope`. See [Factory](factory.md).
+`declaration_scope` (contributor/branch notes: `docs/factory.md`).
 
 ## See also
 
@@ -135,7 +135,6 @@ it in the file.
 | --- | --- |
 | [AI](ai.md) | Honesty, feasibility, hosted vs local |
 | [LLM setup](llm.md) | Install and verb behaviour |
-| [Factory](factory.md) | Passage-grounded working draft |
 | [Peer review](peer-review.md) | Deterministic pack + optional model lanes |
 | [Rewrite](rewrite.md) | Apply a pack as locatable edits |
 | [Terms](TERMS.md) | Product terms |

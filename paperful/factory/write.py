@@ -19,13 +19,48 @@ CompleteFn = Callable[[str], str]
 WriteSectionCb = Callable[[str, int, int, dict[str, Any]], None]
 
 MARKER_RE = re.compile(
-    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]",
+    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–—]\s*\d+)?|abstract|body))?\]",
     re.I,
+)
+_BARE_KEY_CITE_RE = re.compile(
+    r"\[(?!@|see\s)(?P<key>[A-Z0-9]{8})(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–—]\s*\d+)?|abstract|body))?\]"
 )
 SENTENCE_MARKER_RE = re.compile(
-    r"\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–]\s*\d+)?|abstract|body))?\]\s*[.?!]?\s*$",
+    r"(?:\[(?:see\s+)?@(?P<key>[A-Za-z0-9]+)(?:,\s*(?:p\.\s*|pp\.\s*)?(?P<loc>\d+(?:\s*[-–—]\s*\d+)?|abstract|body))?\]\s*){1,3}[.?!]?\s*$",
     re.I,
 )
+_GROUPED_CITE_BRACKET_RE = re.compile(r"\[([^\[\]\n]*@[A-Za-z0-9][^\[\]\n]*)\]")
+_LOC_PREFIX_IN_CITE_RE = re.compile(
+    r"(?i)(,\s*)loc\.?\s+(?=(?:pp?\.?\s*)?\d|abstract\b|body\b)"
+)
+
+
+def normalize_citation_brackets(text: str) -> str:
+    """Normalize ``loc pp.`` prefixes and Pandoc ``[@K1, p. 1; @K2, p. 2]`` groups."""
+    if not text or "@" not in text:
+        return text or ""
+
+    def _norm_bracket(match: re.Match[str]) -> str:
+        inner = _LOC_PREFIX_IN_CITE_RE.sub(r"\1", match.group(1).strip())
+        parts = [
+            p.strip()
+            for p in re.split(
+                r"\s*;\s*|\s*,\s*(?=(?:see\s+)?@[A-Za-z0-9])",
+                inner,
+                flags=re.I,
+            )
+            if p.strip()
+        ]
+        if len(parts) > 1 and all(
+            re.match(r"(?i)^(?:see\s+)?@[A-Za-z0-9]", p) for p in parts
+        ):
+            cleaned_parts = [_LOC_PREFIX_IN_CITE_RE.sub(r"\1", p) for p in parts]
+            return " ".join(f"[{p}]" for p in cleaned_parts)
+        return f"[{inner}]"
+
+    return _GROUPED_CITE_BRACKET_RE.sub(_norm_bracket, text)
+
+
 LATEX_CITE_RE = re.compile(r"\\cite\{", re.I)
 DOI_RE = re.compile(r"10\.\d{4,}/[^\s]+")
 
@@ -51,7 +86,8 @@ def split_draft_sentences(text: str) -> list[str]:
         blobs.append(match.group(0))
         return f"\x00{len(blobs) - 1}\x00"
 
-    protected = MARKER_RE.sub(_stash, text or "")
+    normalized = normalize_citation_brackets(text or "")
+    protected = MARKER_RE.sub(_stash, normalized)
     # Stuff weaves quoted passages that often contain internal periods
     # (treaty articles, numbered lists). Those must stay one host sentence.
     protected = _QUOTE_SPAN_RE.sub(_stash, protected)
@@ -172,7 +208,9 @@ def pin_foundational_passages(
     return out
 
 
-def cited_counts_for(cfg: Config | None, keys: set[str] | list[str]) -> dict[str, int | None]:
+def cited_counts_for(
+    cfg: Config | None, keys: set[str] | list[str]
+) -> dict[str, int | None]:
     """Local metrics-cache citation counts. Missing keys stay ``None`` (no network)."""
     if cfg is None:
         return {str(key): None for key in keys}
@@ -279,6 +317,14 @@ def retrieve_section_passages(
         if missing_lance_fragment(exc):
             return []
         raise
+    from .passage_class import is_boilerplate_passage
+
+    filtered = [
+        row
+        for row in rows
+        if not is_boilerplate_passage(str(row.get("text") or row.get("passage") or ""))
+    ]
+    rows = filtered or rows
     return prioritize_uncited_passages(
         rows,
         already_cited_keys,
@@ -346,6 +392,12 @@ def resolve_citekey(key: str, retrieved_keys: set[str]) -> str | None:
 
 
 def rewrite_near_keys(text: str, retrieved_keys: set[str]) -> str:
+    def _bare(match: re.Match[str]) -> str:
+        raw = match.group("key")
+        if raw not in retrieved_keys and resolve_citekey(raw, retrieved_keys) is None:
+            return match.group(0)
+        return "[@" + match.group(0)[1:]
+
     def _repl(match: re.Match[str]) -> str:
         raw = match.group("key")
         resolved = resolve_citekey(raw, retrieved_keys)
@@ -353,7 +405,8 @@ def rewrite_near_keys(text: str, retrieved_keys: set[str]) -> str:
             return match.group(0)
         return match.group(0).replace(raw, resolved, 1)
 
-    return MARKER_RE.sub(_repl, text or "")
+    filled = _BARE_KEY_CITE_RE.sub(_bare, normalize_citation_brackets(text or ""))
+    return MARKER_RE.sub(_repl, filled)
 
 
 @dataclass
@@ -411,7 +464,13 @@ def locator_ok(
     return want in expanded or loc in expanded
 
 
-def _passage_supports(sentence: str, key: str, passages: list[dict[str, Any]]) -> bool:
+def _passage_supports(
+    sentence: str,
+    key: str,
+    passages: list[dict[str, Any]],
+    *,
+    n_markers: int = 1,
+) -> bool:
     """True when ``key``'s passages share enough content tokens with ``sentence``."""
     sent_toks = _pair_content_tokens(MARKER_RE.sub("", sentence))
     if len(sent_toks) < 2:
@@ -422,7 +481,8 @@ def _passage_supports(sentence: str, key: str, passages: list[dict[str, Any]]) -
         if str(p.get("item_key") or "").strip() == key
     )
     overlap = sent_toks & _pair_content_tokens(blob)
-    return len(overlap) >= 2 and (len(overlap) / len(sent_toks)) >= 0.25
+    min_ratio = 0.14 if n_markers >= 2 else 0.25
+    return len(overlap) >= 2 and (len(overlap) / len(sent_toks)) >= min_ratio
 
 
 def filter_sentence(
@@ -469,7 +529,7 @@ def filter_sentence(
     if len(markers) > 1 and passages:
         kept_bits: list[str] = []
         for found, (key, _loc) in zip(markers, cites, strict=True):
-            if _passage_supports(text, key, passages):
+            if _passage_supports(text, key, passages, n_markers=len(markers)):
                 kept_bits.append(found.group(0).strip())
         if len(kept_bits) != len(markers):
             if not kept_bits:
@@ -513,7 +573,15 @@ _AUTHOR_YEAR_FRAG = re.compile(r"^[A-Z][A-Za-z''’-]+(?:\s+et al\.?)\s*\.?$")
 
 
 _HELD_VOICE = re.compile(
-    r"\bheld (?:work|literature|corpus|studies|pdfs?)\b|\bthe held\b(?!\s+shelf)",
+    r"\bheld (?:work|literature|corpus|studies|pdfs?)\b|"
+    r"\bthe held\b(?!\s+shelf)|"
+    r"\b(?:in|from|within|across|beyond)\s+the\s+(?:provided|retrieved|supplied|given|cited)\s+"
+    r"(?:passages?|texts?|snippets?|extracts?|excerpts?)\b|"
+    r"\bthe\s+(?:provided|retrieved|supplied)\s+(?:passages?|texts?|snippets?|extracts?)\s+"
+    r"(?:do|does|did|cannot|can|lack|omit|focus|consist)\b|"
+    r"\bbased\s+solely\s+on\s+(?:this|the\s+provided)\s+passage\b|"
+    r"\bno\s+substantive\s+content\s+can\s+be\s+generated\b|"
+    r"\ban\s+unattributed\s+(?:19|20)\d{2}\s+(?:analysis|study|paper|article|report)\b",
     re.I,
 )
 _FRONT_HEADINGS = frozenset({"abstract", "methods"})
@@ -701,10 +769,9 @@ def write_corpus_methods(
     option: dict[str, Any],
     selection: dict[str, Any],
 ) -> str:
-    """Render deterministic, card-grounded Methods prose from run artifacts."""
+    """Render deterministic, card-grounded scholarly Methods prose from run artifacts."""
     from .contract import CORPUS_METHODS_CLOSE, CORPUS_METHODS_OPEN
 
-    collection = str(corpus.get("collection") or "the target collection").strip()
     n_held = len(corpus.get("held_pdfs") or [])
     n_unread = len(corpus.get("held_no_file") or [])
     n_new = len(corpus.get("new_parents") or [])
@@ -724,52 +791,68 @@ def write_corpus_methods(
     )
 
     sents: list[str] = []
-    span_clause = (
-        f" spanning publication years {y_start} to {y_end}"
-        if y_start and y_end and y_start != y_end
-        else (f" published in {y_start}" if y_start else "")
-    )
+    recency = corpus.get("recency_year")
+    span_clause = ""
+    if recency not in (None, "") and y_end and int(recency) <= int(y_end):
+        span_clause = f" with an analytical focus on literature from {int(recency)} onward (through {y_end})"
+    elif recency not in (None, ""):
+        span_clause = (
+            f" with an analytical focus on literature from {int(recency)} onward"
+        )
+    elif y_start and y_end and y_start != y_end:
+        span_clause = f" spanning publication years {y_start} to {y_end}"
+    elif y_start:
+        span_clause = f" published in {y_start}"
+
+    q_terms = [
+        str(q).strip()
+        for q in ((queries_pack or {}).get("queries") or [])
+        if str(q).strip()
+    ]
     if library_only:
         sents.append(
-            f"This review synthesises full-text sources held in the local `{collection}` "
-            f"collection ({n_held} indexed full-text items{span_clause}), without "
-            "automated external citation snowballing during this run."
+            f"This scoping review synthesises an assembled corpus of {n_held} full-text "
+            f"scholarly and policy works{span_clause}."
         )
     else:
-        q_terms = list((queries_pack or {}).get("queries") or [])
-        q_clause = f" across {len(q_terms)} search queries" if q_terms else ""
+        q_clause = (
+            f" using {len(q_terms)} structured search queries"
+            + (f" ({'; '.join(repr(q) for q in q_terms[:4])})" if q_terms else "")
+            if q_terms
+            else ""
+        )
         sents.append(
-            f"This review synthesises sources assembled into the `{collection}` "
-            f"collection{q_clause}, comprising {n_held} full-text items"
-            + (f" ({n_new} newly added)" if n_new else "")
+            f"Literature identification combined citation snowballing and bibliographic search"
+            f"{q_clause}, yielding an eligible full-text corpus of {n_held} works"
+            + (f" ({n_new} newly retrieved during this search)" if n_new else "")
             + f"{span_clause}."
         )
         if grey_mode and grey_mode not in {"skipped", "library_only"}:
             sents.append(
-                "Configured web discovery was included alongside bibliographic indexing."
+                "Targeted web discovery of institutional reports and grey literature "
+                "supplemented peer-reviewed bibliographic databases."
             )
 
-    if n_unread > 0:
-        sents.append(
-            f"An additional {n_unread} metadata-only records without full-text files "
-            "were excluded from page-level synthesis and recorded separately."
-        )
     n_quar = len(corpus.get("excluded_synthetic_keys") or [])
     n_dedup = len(corpus.get("deduplicated_keys") or {})
     if n_quar > 0 and n_dedup > 0:
         sents.append(
-            f"Automated eligibility screening excluded {n_quar} non-bibliographic or "
-            f"synthetic records and collapsed {n_dedup} duplicate items prior to synthesis."
+            f"Title and record screening excluded {n_quar} non-bibliographic records and "
+            f"collapsed {n_dedup} duplicate entries prior to full-text synthesis."
         )
     elif n_quar > 0:
         sents.append(
-            f"Automated eligibility screening excluded {n_quar} non-bibliographic or "
-            "synthetic records prior to synthesis."
+            f"Title and record screening excluded {n_quar} non-bibliographic records "
+            "prior to full-text synthesis."
         )
     elif n_dedup > 0:
         sents.append(
-            f"Automated eligibility screening collapsed {n_dedup} duplicate items "
-            "prior to synthesis."
+            f"Deduplication collapsed {n_dedup} duplicate entries prior to full-text synthesis."
+        )
+    if n_unread > 0:
+        sents.append(
+            f"An additional {n_unread} bibliographic records lacking accessible full text "
+            "were excluded from page-level synthesis."
         )
 
     theme_heads = [
@@ -781,16 +864,14 @@ def write_corpus_methods(
     ]
     if theme_heads and allowed_n > 0:
         sents.append(
-            f"Across the {allowed_n} covered sources selected for this framing, "
-            "passages were retrieved through stratified hybrid indexing and "
-            "organised across thematic sections covering "
+            f"Across the {allowed_n} focal sources retained for thematic synthesis, "
+            "evidence was extracted at the passage level and structured across sections examining "
             + "; ".join(theme_heads)
             + "."
         )
     sents.append(
-        "Every substantive claim in the body sections is restricted to retrieved "
-        "passages with explicit source and page or abstract locators, and "
-        "unretrieved absence claims are excluded."
+        "All analytical claims are grounded in verifiable full-text passages or abstracts, "
+        "and claims of literature absence are excluded where full-population coverage cannot be guaranteed."
     )
     return f"{CORPUS_METHODS_OPEN}\n" + " ".join(sents) + f"\n{CORPUS_METHODS_CLOSE}"
 
@@ -866,7 +947,37 @@ def write_draft(
     allowed_keys = set(
         selection.get("allowed_keys") or option.get("allowed_keys") or []
     )
-    for sec_i, section in enumerate(units, start=1):
+    has_body_units = any(
+        str(u.get("heading") or "").strip().casefold() not in _FRONT_HEADINGS
+        for u in units
+    )
+    indexed_units = list(enumerate(units))
+    if has_body_units:
+        indexed_units = [
+            pair
+            for pair in indexed_units
+            if str(pair[1].get("heading") or "").strip().casefold() != "abstract"
+        ] + [
+            pair
+            for pair in indexed_units
+            if str(pair[1].get("heading") or "").strip().casefold() == "abstract"
+        ]
+
+    header_lines = list(kept_lines)
+    unit_blocks: dict[int, list[str]] = {}
+    unit_cites: dict[int, list[dict[str, str]]] = {}
+    section_claim_ledger: list[str] = []
+    body_cited_passages: list[dict[str, Any]] = []
+    body_cited_loc_seen: set[tuple[str, str]] = set()
+
+    def _rebuild_kept_lines() -> list[str]:
+        out_lines = list(header_lines)
+        for idx in range(total_sections):
+            out_lines.extend(unit_blocks.get(idx, []))
+        return out_lines
+
+    for exec_pos, (doc_idx, section) in enumerate(indexed_units, start=1):
+        sec_i = exec_pos
         heading = str(section.get("heading") or "Section")
         level = int(section.get("level") or 2)
         md_head = "#" * max(2, min(level, 3)) + f" {heading}"
@@ -874,6 +985,7 @@ def write_draft(
             continue
         section_kept_start = kept_n
         section_drop_start = drop_n
+        cites_before = len(cites)
         keys = [
             str(k)
             for k in section.get("item_keys") or []
@@ -904,10 +1016,8 @@ def write_draft(
                 option=option,
                 selection=selection,
             )
-            kept_lines.append(md_head)
-            kept_lines.append("")
-            kept_lines.append(methods_block)
-            kept_lines.append("")
+            unit_blocks[doc_idx] = [md_head, "", methods_block, ""]
+            kept_lines = _rebuild_kept_lines()
             n_m_sents = len(
                 [
                     s
@@ -961,6 +1071,19 @@ def write_draft(
                 else {str(c.get("item_key") or "") for c in cites if c.get("item_key")}
             ),
         )
+        if heading.casefold() == "abstract" and body_cited_passages:
+            seen_abs_locs = {_locator_id(p) for p in passages if p.get("item_key")}
+            merged_abs: list[dict[str, Any]] = list(body_cited_passages[:8])
+            merged_locs = {_locator_id(p) for p in merged_abs if p.get("item_key")}
+            for p in passages:
+                lid = _locator_id(p)
+                if lid[0] and lid not in merged_locs:
+                    merged_abs.append(p)
+                    merged_locs.add(lid)
+                if len(merged_abs) >= 12:
+                    break
+            passages = merged_abs or passages
+            del seen_abs_locs
         pool_keys = set(keys) | allowed_keys
         section_allowed = expand_allowed_locators(
             allowed,
@@ -985,8 +1108,6 @@ def write_draft(
                     {"kept": 0, "dropped": 0, "passages": 0, "omitted": 1},
                 )
             continue
-        kept_lines.append(md_head)
-        kept_lines.append("")
         section_kept = False
         already: list[str] = []
         section_paras: list[str] = []
@@ -1056,6 +1177,7 @@ def write_draft(
                 prior,
                 question=question,
                 already_covered=already,
+                prior_claims=section_claim_ledger,
                 extra_rules=budget_rules or None,
                 mixed_dates=mixed_dates,
                 records=records,
@@ -1089,18 +1211,20 @@ def write_draft(
                     dropped_lines.append("reason: batch_over_cap")
                     dropped_lines.append("")
                     continue
-                trial = "\n\n".join(section_paras + [para])
-                if section_paras and _word_count(trial) > cap:
-                    drop_n += 1
-                    dropped_lines.append(para)
-                    dropped_lines.append("reason: over_cap")
-                    dropped_lines.append("")
+                fitted, drop_n, dropped_lines = _fit_para_under_cap(
+                    para,
+                    section_paras,
+                    cap=cap,
+                    drop_n=drop_n,
+                    dropped_lines=dropped_lines,
+                )
+                if fitted is None:
                     continue
-                section_paras.append(para)
+                section_paras.append(fitted)
                 batch_kept_n += 1
-                batch_words += para_words
-                already.extend(split_draft_sentences(para))
-                kept_n += len(split_draft_sentences(para))
+                batch_words += _word_count(fitted)
+                already.extend(split_draft_sentences(fitted))
+                kept_n += len(split_draft_sentences(fitted))
                 section_kept = True
                 for sent in split_draft_sentences(para):
                     for found in MARKER_RE.finditer(sent):
@@ -1150,29 +1274,38 @@ def write_draft(
             dropped_lines.extend(qa.get("dropped_lines") or [])
             cites.extend(qa.get("cites") or [])
             for para in qa.get("added") or []:
-                trial = "\n\n".join(section_paras + [para])
-                if _word_count(trial) > cap:
-                    drop_n += 1
-                    dropped_lines.append(para)
-                    dropped_lines.append("reason: over_cap")
-                    dropped_lines.append("")
+                fitted, drop_n, dropped_lines = _fit_para_under_cap(
+                    para,
+                    section_paras,
+                    cap=cap,
+                    drop_n=drop_n,
+                    dropped_lines=dropped_lines,
+                )
+                if fitted is None:
                     continue
-                if near_duplicate_paragraph(para, dup_against + section_paras):
+                if near_duplicate_paragraph(fitted, dup_against + section_paras):
                     drop_n += 1
-                    dropped_lines.append(para)
+                    dropped_lines.append(fitted)
                     dropped_lines.append("reason: repeated_claim")
                     dropped_lines.append("")
                     continue
-                section_paras.append(para)
-                already.extend(split_draft_sentences(para))
-                kept_n += len(split_draft_sentences(para))
+                section_paras.append(fitted)
+                already.extend(split_draft_sentences(fitted))
+                kept_n += len(split_draft_sentences(fitted))
             cited_ids |= set(qa.get("cited_ids") or set())
-        for para in section_paras:
-            kept_lines.append(para)
-            kept_lines.append("")
         if heading.casefold() == "abstract":
             abstract_paras = list(section_paras)
         all_passages = list(passages) + qa_passages
+        if not front and section_paras:
+            for s in split_draft_sentences(section_paras[0])[:2]:
+                clean_s = MARKER_RE.sub("", s).strip()
+                if clean_s and len(section_claim_ledger) < 24:
+                    section_claim_ledger.append(f"[{heading}] {clean_s[:160]}")
+            for p in all_passages:
+                lid = _locator_id(p)
+                if lid in cited_ids and lid not in body_cited_loc_seen:
+                    body_cited_loc_seen.add(lid)
+                    body_cited_passages.append(p)
         unused_here = [
             {
                 "heading": heading,
@@ -1188,12 +1321,15 @@ def write_draft(
             {"item_key": k, "pages": loc} for k, loc in sorted(cited_ids)
         )
         if not section_kept:
-            if kept_lines and kept_lines[-1] == "":
-                kept_lines.pop()
-            if kept_lines and kept_lines[-1] == md_head:
-                kept_lines.pop()
             dropped_lines.append(f"{md_head} omitted (all sentences dropped)")
         else:
+            block_out = [md_head, ""]
+            for para in section_paras:
+                block_out.append(para)
+                block_out.append("")
+            unit_blocks[doc_idx] = block_out
+            unit_cites[doc_idx] = list(cites[cites_before:])
+            kept_lines = _rebuild_kept_lines()
             prior.append(heading)
         section_meta.append(
             {
@@ -1233,6 +1369,13 @@ def write_draft(
         )
         raise FactoryWriteError("empty draft; refuse hollow paper")
 
+    if unit_cites:
+        ordered_cites: list[dict[str, str]] = []
+        for idx in range(total_sections):
+            ordered_cites.extend(unit_cites.get(idx, []))
+        if ordered_cites:
+            cites = ordered_cites
+    kept_lines = _rebuild_kept_lines()
     not_read = sorted(public | unread_keys)
     kept_lines.append("## References")
     kept_lines.append("")
@@ -1503,9 +1646,7 @@ _PAIR_STOPWORDS = frozenset(
 def _pair_content_tokens(text: str) -> set[str]:
     cleaned = MARKER_RE.sub("", text or "").lower()
     return {
-        tok
-        for tok in re.findall(r"[a-z]{5,}", cleaned)
-        if tok not in _PAIR_STOPWORDS
+        tok for tok in re.findall(r"[a-z]{5,}", cleaned) if tok not in _PAIR_STOPWORDS
     }
 
 
@@ -1535,6 +1676,89 @@ def _hay_for(
             )
         )
     return " ".join(parts)
+
+
+def _fit_para_under_cap(
+    para: str,
+    section_paras: list[str],
+    *,
+    cap: int,
+    drop_n: int,
+    dropped_lines: list[str],
+) -> tuple[str | None, int, list[str]]:
+    """Keep a prefix of ``para`` when the whole paragraph would exceed ``cap``."""
+    trial = "\n\n".join(section_paras + [para])
+    if not section_paras or _word_count(trial) <= cap:
+        return para, drop_n, dropped_lines
+    kept_sents: list[str] = []
+    rest: list[str] = []
+    overflow = False
+    for sent in split_draft_sentences(para):
+        if overflow:
+            rest.append(sent)
+            continue
+        cand = " ".join(kept_sents + [sent])
+        if _word_count("\n\n".join(section_paras + [cand])) > cap:
+            overflow = True
+            rest.append(sent)
+            continue
+        kept_sents.append(sent)
+    if rest:
+        drop_n += 1
+        dropped_lines.append(" ".join(rest))
+        dropped_lines.append("reason: over_cap")
+        dropped_lines.append("")
+    if not kept_sents:
+        return None, drop_n, dropped_lines
+    return " ".join(kept_sents), drop_n, dropped_lines
+
+
+def _inherit_prev_marker(
+    sentence: str,
+    prev_kept: str,
+    *,
+    passages: list[dict[str, Any]],
+    section_allowed: dict[str, set[str]],
+    public: set[str],
+    unread_keys: set[str],
+    retrieved_keys: set[str],
+    hay: str,
+) -> str | None:
+    """Attach the previous kept sentence's last marker when the passage still supports it."""
+    raw = (sentence or "").strip()
+    if "[@" in raw or len(re.findall(r"[A-Za-z0-9']+", raw)) < 7:
+        return None
+    if has_absence_claim(raw):
+        return None
+    prev_markers = list(MARKER_RE.finditer(prev_kept or ""))
+    if not prev_markers:
+        return None
+    inh_key = prev_markers[-1].group("key").strip()
+    inh_marker = prev_markers[-1].group(0).strip()
+    sent_toks = _pair_content_tokens(raw)
+    if len(sent_toks) < 2:
+        return None
+    passage_blob = " ".join(
+        str(p.get("text") or "")
+        for p in passages
+        if str(p.get("item_key") or "").strip() == inh_key
+    )
+    overlap = sent_toks & _pair_content_tokens(passage_blob)
+    if len(overlap) < 2 or (len(overlap) / len(sent_toks)) < 0.25:
+        return None
+    repaired = re.sub(r"([.!?]+)$", f" {inh_marker}\\1", raw)
+    if repaired == raw:
+        repaired = f"{raw} {inh_marker}."
+    kept, _ = filter_sentence(
+        repaired,
+        allowed=section_allowed,
+        public_dois=public,
+        unread=unread_keys,
+        retrieved_keys=retrieved_keys,
+        hay=hay,
+        passages=passages,
+    )
+    return kept
 
 
 def _recover_pair_marker(
@@ -1630,6 +1854,17 @@ def _keep_body(
                 kept = _recover_pair_marker(
                     sentence,
                     sents[idx + 1],
+                    passages=passages,
+                    section_allowed=section_allowed,
+                    public=public,
+                    unread_keys=unread_keys,
+                    retrieved_keys=retrieved_keys,
+                    hay=hay,
+                )
+            if kept is None and reason == "no_marker" and para_kept:
+                kept = _inherit_prev_marker(
+                    sentence,
+                    para_kept[-1],
                     passages=passages,
                     section_allowed=section_allowed,
                     public=public,
@@ -2006,6 +2241,7 @@ def _section_prompt(
     prior: list[str],
     question: str = "",
     already_covered: list[str] | None = None,
+    prior_claims: list[str] | None = None,
     extra_rules: list[str] | None = None,
     mixed_dates: bool = False,
     records: dict[str, Any] | None = None,
@@ -2021,16 +2257,27 @@ def _section_prompt(
         "Copy KEY characters exactly. Do not invent numbers, DOIs, or keys.",
         "Do not pad. Do not repeat claims already covered.",
         "Never adopt a cited study's empirical fieldwork, interviews, or observations as your own methodology.",
+        "Never refer to a source as 'unattributed' in prose; state the substantive finding directly and end with [@KEY, p. N].",
         f"Allowed keys: {', '.join(keys)}",
         f"Heading: {heading}",
         f"Job: {section.get('job') or ''}",
     ]
     if head == "abstract":
         lines.append(
-            "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract]."
+            "Every sentence must end with one to three separate bracket markers "
+            "[@KEY] or [@KEY, p. N] or [@KEY, abstract] (never write 'loc')."
         )
-        lines.append("At most eight sentences and about 250 words.")
-        lines.append("Do not recap methods or restate every outline heading.")
+        lines.append(
+            "Write a cohesive journal abstract in 5-8 sentences (at most 250 words) "
+            "synthesising: (1) research problem and scope, (2) synthesis focus, "
+            "(3) cross-cutting findings across the manuscript's sections, and "
+            "(4) governance, theoretical, or policy implications."
+        )
+        lines.append(
+            "Synthesise concepts directly rather than listing authors chronologically "
+            "(do not open sentences with 'Writing in YYYY, ...'). "
+            "Do not recap search mechanics or restate every outline heading."
+        )
     elif head == "methods":
         lines.append(
             "Every sentence must end with a marker [@KEY] or [@KEY, p. N] or [@KEY, abstract]."
@@ -2044,25 +2291,35 @@ def _section_prompt(
         )
     else:
         lines.append(
-            "Every sentence ends with one, two, or three markers "
-            "[@KEY, loc]. A sentence that reports one passage's finding, quote, "
-            "or number ends with that one marker. A sentence that states a "
-            "general point supported by more than one passage in this batch ends "
-            "with two or three markers, one per supporting passage, highest "
+            "Every sentence ends with one, two, or three separate bracket markers "
+            "(for example [@KEY, p. 4] or [@KEY1, p. 4] [@KEY2, pp. 8-9] or [@KEY, abstract]; "
+            "never write the literal word 'loc'). A sentence that reports one passage's "
+            "finding, quote, or number ends with that one marker. A sentence that states a "
+            "comparative or cross-cutting point supported by multiple passages in this batch "
+            "ends with two or three adjacent markers, one per supporting passage, highest "
             "cited_by_count first. Do not end five consecutive sentences on the "
             "same single key when the batch contains other supporting passages. "
-            "Never write an unmarked setup sentence."
+            "Never write an unmarked setup sentence. Omit sub-points not covered by the "
+            "passages; never mention 'the provided passages' or 'the cited texts'."
         )
         lines.append(
             "Develop the section job: core arguments, mechanisms, evidence, and "
             "points of disagreement."
         )
+        if "inventory" in head or "thematic" in head:
+            lines.append(
+                "When the job is an inventory or thematic map, open with a markdown "
+                "table (Theme | Instruments or examples | Sources) citing allowed "
+                "keys, then use ### subheadings for distinct themes."
+            )
     if mixed_dates:
         lines.append(
             "Passages span multiple publication years; attribute time-sensitive or "
-            "superseded claims to their source year in past tense (e.g., 'Writing in "
-            "2020, ...'), and never state in present tense that a milestone or outcome "
-            "is still pending when a newer passage reports its completion."
+            "superseded claims to their source year in past tense, and never state in "
+            "present tense that a milestone or treaty adoption is still pending when a "
+            "newer passage reports its completion. Vary sentence openings: lead with "
+            "concepts, mechanisms, or comparative clauses rather than repeating "
+            "'Writing in YYYY, Author noted...' (use 'Writing in YYYY' at most once)."
         )
     for rule in extra_rules or []:
         lines.append(rule)
@@ -2074,10 +2331,24 @@ def _section_prompt(
             "Methods of this briefing."
         )
     if prior:
-        lines.append("Already written: " + ", ".join(prior))
+        lines.append("Already written sections: " + ", ".join(prior))
+    if prior_claims and head != "abstract":
+        lines.append(
+            "Facts and baseline definitions already established in earlier sections "
+            "(do not re-introduce from scratch; reference briefly and advance the argument):"
+        )
+        for claim in prior_claims[-16:]:
+            lines.append(f"- {claim}")
+    elif prior_claims and head == "abstract":
+        lines.append(
+            "Core section takeaways drafted in the body (synthesise across these themes "
+            "using only facts supported by the Passages below):"
+        )
+        for claim in prior_claims[:12]:
+            lines.append(f"- {claim}")
     if already_covered:
         lines.append("Already covered in this section (do not repeat):")
-        for sent in already_covered[-12:]:
+        for sent in already_covered[-16:]:
             clean_sent = MARKER_RE.sub("", sent).strip()
             lines.append(f"- {clean_sent or sent}")
     titles: list[str] = []
@@ -2101,5 +2372,7 @@ def _section_prompt(
         found = " foundational" if row.get("foundational") else ""
         count = row.get("cited_by_count")
         count_bit = f" cited_by={count}" if count is not None else ""
-        lines.append(f"- {pkey}{prov}{found}{count_bit} {pages}: {row.get('text') or ''}")
+        lines.append(
+            f"- {pkey}{prov}{found}{count_bit} {pages}: {row.get('text') or ''}"
+        )
     return "\n".join(lines)

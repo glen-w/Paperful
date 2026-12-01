@@ -49,16 +49,20 @@ def run_search_cmd(
 ) -> None:
     from .. import cli_runtime as cli_mod
     from .apply import mark_exists
-    from .run import run_search
+    from .phase import search_preamble, search_progress
+    from .rank import fanout_queries, normalize_filetype, parse_hosts, playbook_hosts
+    from .run import require_searxng, run_search
 
     cfg = cli_mod._cfg(config)
+    json_out, _ = cli_mod._agent_wins(fmt, False)
     if list_runs_flag:
         run_search_list(console, config=config, fmt=fmt)
         return
     cleaned = [t for t in (terms or []) if str(t).strip()]
     if run_id and not cleaned:
         bundle = _call(lambda: load_run(cfg, run_id, dest=out_dir))
-        mark_exists(cfg, bundle.get("candidates") or [], backend=backend)
+        with cli_mod._spinner("Checking library…", json_out=json_out):
+            mark_exists(cfg, bundle.get("candidates") or [], backend=backend)
         _recount(bundle)
         _maybe_apply(
             console,
@@ -71,21 +75,51 @@ def run_search_cmd(
         )
         _emit(console, bundle, fmt=fmt, command="search")
         return
-    bundle = _call(
-        lambda: run_search(
-            cfg,
-            cleaned,
-            hosts=hosts,
-            filetype=filetype,
-            max_hits=max_hits,
-            probe=probe,
-            run_id=run_id,
-            dest=out_dir,
-            getter=getter,
-            probe_getter=probe_getter,
-        )
+    allow = parse_hosts(hosts)
+    file_kind = normalize_filetype(filetype)
+    cap = max(1, int(max_hits if max_hits is not None else (cfg.search_max or 20)))
+    do_probe = cfg.search_probe if probe is None else bool(probe)
+    queries = fanout_queries(
+        cleaned,
+        filetype=file_kind,
+        hosts=allow,
+        playbook_hosts=playbook_hosts(cfg),
     )
-    mark_exists(cfg, bundle.get("candidates") or [], backend=backend)
+    if not json_out and cleaned:
+        search_preamble(
+            console,
+            terms=cleaned,
+            filetype=file_kind,
+            max_hits=cap,
+            probe_on=do_probe,
+            hosts=allow,
+            query_count=len(queries) or 1,
+            apply=apply,
+            collection=collection,
+        )
+
+    def _run() -> dict[str, Any]:
+        require_searxng(cfg)
+        with search_progress(
+            console, json_out=json_out, query_count=len(queries) or 1
+        ) as phase:
+            return run_search(
+                cfg,
+                cleaned,
+                hosts=hosts,
+                filetype=filetype,
+                max_hits=max_hits,
+                probe=probe,
+                run_id=run_id,
+                dest=out_dir,
+                getter=getter,
+                probe_getter=probe_getter,
+                phase=phase,
+            )
+
+    bundle = _call(_run)
+    with cli_mod._spinner("Checking library…", json_out=json_out):
+        mark_exists(cfg, bundle.get("candidates") or [], backend=backend)
     _recount(bundle)
     _maybe_apply(
         console,
@@ -151,13 +185,32 @@ def _maybe_apply(
     if not (collection or "").strip():
         console.print("[red]--apply needs -C / --collection.[/]")
         raise typer.Exit(1)
+    from .. import cli_runtime as cli_mod
+
+    json_out = fmt == "json"
+    rows = [
+        row
+        for row in bundle.get("candidates") or []
+        if row.get("status") == "new"
+    ]
     try:
-        result = apply_candidates(
-            cfg,
-            bundle.get("candidates") or [],
-            collection,
-            backend=backend,
-        )
+        if json_out or not rows:
+            result = apply_candidates(
+                cfg,
+                bundle.get("candidates") or [],
+                collection,
+                backend=backend,
+            )
+        else:
+            with cli_mod._item_progress(json_out=json_out) as progress:
+                track = cli_mod._track(progress, "Creating parents")
+                result = apply_candidates(
+                    cfg,
+                    bundle.get("candidates") or [],
+                    collection,
+                    backend=backend,
+                    track=track,
+                )
     except LibraryError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(1) from exc
@@ -231,6 +284,7 @@ def run_search_watch_run(
     from .watch import run_watch
 
     cfg = cli_mod._cfg(config)
+    json_out, _ = cli_mod._agent_wins(fmt, False)
     started = time.time()
     result = _call(
         lambda: run_watch(
@@ -241,6 +295,7 @@ def run_search_watch_run(
             getter=getter,
             probe_getter=probe_getter,
             backend=backend,
+            json_out=json_out,
         )
     )
     summary = dict(getattr(result, "summary", None) or {})

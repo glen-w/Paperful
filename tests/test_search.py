@@ -405,6 +405,62 @@ def test_apply_dry_run_vs_write(tmp_path: Path):
         assert "write" in str(exc).lower() or "Zotero" in str(exc)
 
 
+def test_cli_search_tty_progress_preamble(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _path=None: cfg)
+    monkeypatch.setattr(
+        "paperful.snowball.searxng.search_query",
+        lambda _c, _q, **_k: FakeSearXNG()(_q)["results"],
+    )
+    res = runner.invoke(
+        cli.app,
+        ["search", "Gjerde", "--no-probe", "--run-id", "tty-web"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "Query:" in res.output
+    assert "SearXNG" in res.output or "Web search" in res.output
+
+
+def test_cli_json_stdout_has_no_progress_preamble(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _path=None: cfg)
+    monkeypatch.setattr(
+        "paperful.snowball.searxng.search_query",
+        lambda _c, _q, **_k: FakeSearXNG()(_q)["results"],
+    )
+    res = runner.invoke(
+        cli.app,
+        [
+            "search",
+            "Gjerde",
+            "--no-probe",
+            "--run-id",
+            "json-quiet",
+            "--format",
+            "json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "Query:" not in res.stdout
+    body = json.loads(res.stdout)
+    assert body["command"] == "search"
+
+
+def test_run_search_phase_none_unchanged(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    bundle = run_search(
+        cfg,
+        ["Gjerde"],
+        getter=FakeSearXNG(),
+        probe_getter=_probe,
+        probe=False,
+        run_id="phase-none",
+        phase=None,
+    )
+    assert bundle["run_id"] == "phase-none"
+    assert bundle.get("candidates")
+
+
 def test_cli_json_and_exit_2(tmp_path: Path, monkeypatch):
     cfg = _cfg(tmp_path)
     monkeypatch.setattr("paperful.cli_runtime._cfg", lambda _path=None: cfg)

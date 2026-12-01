@@ -130,7 +130,7 @@ never leave a half-written `record.json` or run report.
 | `out/_sync.json` | The library version the mirror was last refreshed to, when, and whether every manager PDF has been copied (`paperful.sync.v1`) |
 | `out/_trash/` | Folders of items that left the library, when `[mirror].gone = "trash"`. Default is to keep the folder in place and mark the record |
 | `out/_index.jsonl` | Lookup rollup: item key, dirs, has_pdf, md5, child keys, and `state` for an item that left. Later lines win; a refresh rewrites it compact |
-| `out/_collections.json` | Collection tree (`paperful.collections.v1`) |
+| `out/_collections.json` | Collection tree (`paperful.collections.v1`). A rename relocates item folders on the next refresh even though Zotero does not bump item versions |
 | `out/_history.json` | Pointers at `state/` ledgers. Not a copy of sessions or keys |
 | `state/manifest.jsonl` | Append-only resume ledger. Latest line per item key wins. Fields include `doi` (used this attempt), `library_doi`, `doi_verified`, `pdf_doi` |
 | `state/metadata-patches.jsonl` | Proposed patches (`doi`, `title`, `date`, `publicationTitle`) |

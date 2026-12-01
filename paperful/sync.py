@@ -21,10 +21,14 @@ from .config import Config
 from .library import ChangeSet, LibraryError, LibraryReadError
 from .mirror import (
     GONE_STATES,
+    forget_index,
     item_from_record,
+    iter_item_dirs,
     library_state,
     load_record,
     mirror_index,
+    place_item_dirs,
+    record_collection_keys,
     record_pdf,
     retire,
 )
@@ -36,8 +40,16 @@ from .snapshot import (
     write_history,
     write_item,
 )
-from .store import item_filename, load_json, record_path, write_json
-from .zot import SKIP_TYPES, Item, is_pdf_attachment, item_from_rows
+from .store import item_filename, item_key_from_dirname, load_json, record_path, write_json
+from .zot import (
+    SKIP_TYPES,
+    UNCOLLECTED,
+    Collection,
+    Item,
+    build_collection_tree,
+    is_pdf_attachment,
+    item_from_rows,
+)
 
 SYNC_SCHEMA = "paperful.sync.v1"
 _STATE_FILE = "_sync.json"
@@ -53,6 +65,7 @@ class SyncStats:
     version: int | None = None  # library version read
     written: int = 0  # items whose folders were rewritten
     gone: int = 0  # items marked as having left the library
+    relocated: int = 0  # folders moved because a collection was renamed
     unread: int = 0  # items the manager could not give; version not advanced
     unwritten: list[str] = field(
         default_factory=list
@@ -65,7 +78,7 @@ class SyncStats:
 
     @property
     def changed(self) -> bool:
-        return bool(self.written or self.gone or self.pdf_exports)
+        return bool(self.written or self.gone or self.pdf_exports or self.relocated)
 
 
 def sync_state(out_dir: Path) -> dict[str, Any] | None:
@@ -418,6 +431,108 @@ def _non_pdf_missing(record: dict[str, Any], folder: Path) -> bool:
     return False
 
 
+def _tree_from_disk(out_dir: Path) -> dict[str, Collection]:
+    body = load_json(out_dir / "_collections.json") or {}
+    rows = [
+        {
+            "data": {
+                "key": row.get("key"),
+                "name": row.get("name") or "",
+                "parentCollection": row.get("parent") or False,
+            }
+        }
+        for row in body.get("collections") or []
+        if isinstance(row, dict) and row.get("key")
+    ]
+    return build_collection_tree(rows) if rows else {}
+
+
+def _renamed_collection_paths(
+    previous: dict[str, Collection], current: dict[str, Collection]
+) -> dict[str, str]:
+    """Collection key → previous filesystem path when that path changed."""
+    moved: dict[str, str] = {}
+    for key, col in current.items():
+        old = previous.get(key)
+        if old is None or old.path == col.path:
+            continue
+        moved[key] = old.path
+    return moved
+
+
+def _relocate_renamed_collections(
+    cfg: Config,
+    previous: dict[str, Collection],
+    current: dict[str, Collection],
+    stats: SyncStats,
+    index: dict[str, dict[str, Any]],
+) -> None:
+    """Move item folders and rewrite paths when a collection was renamed.
+
+    Zotero does not bump item versions on a collection rename, so the change
+    feed is empty. The tree on disk is already the new names; folders and
+    ``record.json`` paths still sit at the old ones until this pass.
+    """
+    moved = _renamed_collection_paths(previous, current)
+    if not moved:
+        return
+    old_paths = set(moved.values())
+    seen: set[str] = set()
+    folders = list(iter_item_dirs(cfg.out_dir))
+    for folder in folders:
+        record = load_json(record_path(folder))
+        if record is None or library_state(record) in GONE_STATES:
+            continue
+        keys = record_collection_keys(record)
+        parent = folder.parent.relative_to(cfg.out_dir).as_posix()
+        parent = "" if parent == "." else parent
+        under_old = parent in old_paths or any(
+            parent == p or parent.startswith(p + "/") for p in old_paths
+        )
+        if not (keys & moved.keys()) and not under_old:
+            continue
+        item_key = str(record.get("item_key") or item_key_from_dirname(folder.name) or "")
+        if not item_key or item_key in seen:
+            continue
+        seen.add(item_key)
+        item = item_from_record(record, folder, cfg.out_dir)
+        if item is None:
+            continue
+        new_rows: list[dict[str, Any]] = []
+        new_paths: list[str] = []
+        for ck in keys:
+            col = current.get(ck)
+            if col is None:
+                continue
+            new_rows.append({"key": ck, "path": col.path})
+            new_paths.append(col.path)
+        if not new_paths:
+            new_paths = [UNCOLLECTED]
+        item.collection_paths = new_paths
+        dirs = place_item_dirs(cfg.out_dir, item, exact=True)
+        record["collections"] = new_rows
+        record["collection_paths"] = new_paths
+        for dest in dirs:
+            write_json(record_path(dest), record)
+        row = dict(index.get(item_key) or {"item_key": item_key})
+        row["dirs"] = [str(d.relative_to(cfg.out_dir)) for d in dirs]
+        stats.index.append(row)
+        stats.relocated += 1
+    if stats.relocated:
+        forget_index(cfg.out_dir)
+        for old_path in old_paths:
+            _rmdir_empty_up(cfg.out_dir / old_path, cfg.out_dir)
+
+
+def _rmdir_empty_up(path: Path, stop: Path) -> None:
+    while path != stop and path.is_dir():
+        try:
+            path.rmdir()
+        except OSError:
+            return
+        path = path.parent
+
+
 def run_sync(
     cfg: Config,
     backend: Any,
@@ -472,10 +587,14 @@ def run_sync(
         cfg, changes, index, SyncStats(), dry_run=True, accept_gone=accept_gone
     )
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    previous_tree = _tree_from_disk(cfg.out_dir)
     write_collections(cfg.out_dir, changes.collections)
     if plan.parents:
         say(f"Writing {len(plan.parents)} item(s)…")
     written = _write_planned(cfg, backend, plan, changes, stats, track=track)
+    _relocate_renamed_collections(
+        cfg, previous_tree, changes.collections, stats, index
+    )
     _retire_gone(cfg, changes, index, stats, dry_run=False, accept_gone=True)
     _write_standalones(cfg, backend, changes, stats, dry_run=False)
     if stats.index:

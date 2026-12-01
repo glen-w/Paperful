@@ -32,8 +32,9 @@ from .mirror import (
     load_record,
     mirror_index,
     pdf_for,
+    record_collection_keys,
 )
-from .store import is_item_dirname, load_json, record_path
+from .store import item_key_from_dirname, is_item_dirname, load_json, record_path
 from .zot import (
     Collection,
     Item,
@@ -108,7 +109,18 @@ class MirrorCatalogue:
         if collection_keys is None:
             return list(iter_item_dirs(self.out_dir))
         cols = self.collections()
+        wanted = set(collection_keys)
         found: list[Path] = []
+        seen: set[str] = set()
+        unreadable: set[str] = set()
+
+        def add(folder: Path) -> None:
+            key = item_key_from_dirname(folder.name) or ""
+            if not key or key in seen:
+                return
+            seen.add(key)
+            found.append(folder)
+
         for key in collection_keys:
             col = cols.get(key)
             folder = self.out_dir / col.path if col is not None else None
@@ -120,10 +132,38 @@ class MirrorCatalogue:
                 # Docker bind mounts can raise EINVAL (errno 22) on one folder.
                 # Doctor already skips those; a run must not abort the rest.
                 log.warning("skipping unreadable mirror folder %s: %s", folder, exc)
+                if col is not None:
+                    unreadable.add(col.path)
                 continue
-            found.extend(
-                sorted(d for d in children if d.is_dir() and is_item_dirname(d.name))
-            )
+            for child in sorted(children):
+                if child.is_dir() and is_item_dirname(child.name):
+                    add(child)
+
+        # A rename updates `_collections.json` before item folders move. Membership
+        # on the record still points at the same collection key.
+        by_path = {col.path: k for k, col in cols.items()}
+        for folder in iter_item_dirs(self.out_dir):
+            if (item_key_from_dirname(folder.name) or "") in seen:
+                continue
+            parent = folder.parent.relative_to(self.out_dir).as_posix()
+            parent = "" if parent == "." else parent
+            if parent in unreadable or any(
+                parent == p or parent.startswith(p + "/") for p in unreadable
+            ):
+                continue
+            record = load_json(record_path(folder))
+            if record is None or library_state(record) in GONE_STATES:
+                path_key = by_path.get(parent)
+                if path_key and path_key in wanted:
+                    add(folder)
+                continue
+            keys = record_collection_keys(record)
+            if not keys:
+                path_key = by_path.get(parent)
+                if path_key:
+                    keys = {path_key}
+            if keys & wanted:
+                add(folder)
         return found
 
     def items_in_scope(
@@ -174,15 +214,22 @@ class MirrorCatalogue:
         direct: dict[str, dict[str, bool]] = {key: {} for key in cols}
         by_path = {col.path: key for key, col in cols.items()}
         for folder in iter_item_dirs(self.out_dir):
-            key = by_path.get(folder.parent.relative_to(self.out_dir).as_posix())
-            if key is None:
-                continue
             record = load_json(record_path(folder))
             if record is None or library_state(record) in GONE_STATES:
                 continue
             item = item_from_record(record, folder, self.out_dir)
-            if item is not None:
-                direct[key][item.key] = item.has_pdf
+            if item is None:
+                continue
+            keys = record_collection_keys(record)
+            if not keys:
+                path_key = by_path.get(
+                    folder.parent.relative_to(self.out_dir).as_posix()
+                )
+                if path_key:
+                    keys = {path_key}
+            for ck in keys:
+                if ck in direct:
+                    direct[ck][item.key] = item.has_pdf
         counts: dict[str, tuple[int, int]] = {}
         for key, col in cols.items():
             seen: dict[str, bool] = {}

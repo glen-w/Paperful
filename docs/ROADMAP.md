@@ -2343,7 +2343,7 @@ Critical path).
 (deep-review-error-classes)=
 ### Deep Review error classes (gaps after deterministic plan)
 
-**Source:** [assessments/2026-11-30-deep-review-error-classes.md](../assessments/2026-11-30-deep-review-error-classes.md)
+**Source:** `assessments/2026-11-30-deep-review-error-classes.md`
 (BBNJ secretariat Deep Review vs factory `critique_revise` packs, Nov 2026).
 
 **In flight (not duplicated here):** placeholders, glyph/doubled-token/URL

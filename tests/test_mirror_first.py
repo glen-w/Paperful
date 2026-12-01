@@ -76,6 +76,56 @@ def test_catalogue_scopes_like_a_live_listing(cfg):
     assert [i.key for i in cat.items_lacking_pdf(["COLA"])] == ["ITEM0004"]
 
 
+def test_catalogue_finds_items_after_collection_rename(cfg):
+    """Zotero rename updates the tree path; item folders may still sit at the old name."""
+    out = cfg.out_dir
+    stale = (
+        out
+        / "ocean"
+        / "ocean energy _ ORE"
+        / "Ada - 2020 - Wave -- ABCD2345"
+    )
+    stale.mkdir(parents=True)
+    (stale / "record.json").write_text(
+        json.dumps(
+            {
+                "item_key": "ABCD2345",
+                "item_type": "journalArticle",
+                "title": "Wave",
+                "collections": [
+                    {"key": "7C5WKFLU", "path": "ocean"},
+                    {"key": "F7VTA3D7", "path": "ocean/ocean energy _ ORE"},
+                ],
+                "collection_paths": ["ocean", "ocean/ocean energy _ ORE"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (out / "_collections.json").write_text(
+        json.dumps(
+            {
+                "collections": [
+                    {"key": "7C5WKFLU", "name": "ocean"},
+                    {
+                        "key": "F7VTA3D7",
+                        "name": "ocean energy",
+                        "parent": "7C5WKFLU",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    cat = MirrorCatalogue(out)
+    col = cat.resolve_collection("ocean/ocean energy")
+    assert col.key == "F7VTA3D7"
+    assert col.path == "ocean/ocean energy"
+    scoped = cat.items_in_scope(cat.subtree_keys(col))
+    assert [i.key for i in scoped] == ["ABCD2345"]
+    assert cat.collection_counts()["F7VTA3D7"][0] == 1
+    assert cat.collection_counts()["7C5WKFLU"][0] == 1
+
+
 def test_catalogue_leaves_out_items_that_left_the_library(cfg):
     zot = _library()
     run_sync(cfg, zot)

@@ -124,7 +124,7 @@ probe stored bytes the mirror folder lacks, and for `--apply`.
 | `authors_cmd.py` | `authors` after flags | `authors_report` |
 | `acronyms_cmd.py` | `acronyms` after flags | `acronyms` |
 | `all_cmd.py` | `all` chain + step dispatch after flags | Typer wrappers via `cli`; helpers via `cli_runtime` |
-| `factory_cmd.py` / `factory/` | `factory` pipeline after flags (`cursor`, collect, options, write, finish, cite_render) | in-process `run_*`; `docs/developer-factory.md`; product copy `docs/factory.md` |
+| `factory_cmd.py` / `factory/` | `factory` pipeline after flags (`preflight`, `cursor`, `queries`, `collect`, `enrich`, `options`, `genre`, `passage_class`, `strengthen`, `write`, `finish`, `assess`, `cite_render`, `declaration`, `contract`) | in-process `run_*`; `docs/developer-factory.md`; product copy `docs/factory.md` |
 | `cli_runtime.py` | Connect, scope, progress, agent emit, source-list helpers. `_bind_scoped` / `_connect_scope` are the shared collection/year/type ladder used by command modules | `catalogue`, `library`, `scope`, `run_hooks` (not `cli`) |
 | `rag_cmd.py` | `rag ingest/status/compact/search/questions/answered` after flags | rag, `cli_runtime` |
 | `sections_cmd.py` | `extract-sections` after flags | `sections.command`, grobid, llm |
@@ -221,9 +221,13 @@ Tier policy (1.0 contract):
 | `paperful.precedent.pack.v1` | `state/precedent/<stamp>/pack.json` | `precedent` | T1 | `PRECEDENT_PACK_KEYS`; `tests/fixtures/precedent_pack_v1/` |
 | `paperful.stuff.pack.v1` | `state/stuff/<id>/<stamp>/pack.json` | `stuff` | T1 | `STUFF_PACK_KEYS`; `tests/fixtures/stuff_pack_v1/` |
 | `paperful.factory.cursor.v1` | `state/factory/<id>/cursor.json` | `factory` | T2 | `CURSOR_KEYS`; `tests/fixtures/factory_cursor_v1/` |
+| `paperful.factory.queries.v1` | `state/factory/<id>/queries.json` | `factory.queries` | T2 | Distilled query pack (`prompt`, `mode`, `core`, `queries`, `model`, `notes`) |
 | `paperful.factory.corpus.v1` | `state/factory/<id>/corpus.json` | `factory` | T2 | `CORPUS_KEYS`; `tests/fixtures/factory_corpus_v1/` |
-| `paperful.factory.option.v1` | `state/factory/<id>/options.json` rows | `factory` | T2 | `OPTION_KEYS`; `tests/fixtures/factory_option_v1/` |
+| `paperful.factory.option.v1` | `state/factory/<id>/options/<n>.json` | `factory` | T2 | `OPTION_KEYS`; `tests/fixtures/factory_option_v1/` |
 | `paperful.factory.selection.v1` | `state/factory/<id>/selection.json` | `factory` | T2 | `SELECTION_KEYS`; `tests/fixtures/factory_selection_v1/` |
+| `paperful.factory.assess.v1` | `state/factory/<id>/paper/assess.json` | `factory.assess` | T2 | Section word balance, `unused_snippets`, `multi_marker_sentences`, `acronym_collisions` |
+| `paperful.factory.telemetry.v1` | `state/factory/<id>/paper/telemetry.json` | `factory` | T2 | End-to-end `stage_timings`, `hygiene_steps`, `skipped`, `degraded` |
+| `paperful.factory.llm_ledger.v1` | `state/factory/<id>/paper/llm_ledger.json` | `factory.declaration` | T2 | Stages and models that ran; feeds `paper/declaration.md` |
 | `paperful.witness.v1` | optional `witness` on run reports | `witness` | T2 | additive; not in `RUN_REPORT_KEYS` |
 | `paperful.inbox.proposal.v1` | `state/inbox/proposals/*.json` | `inbox_match` | T1 | `INBOX_PROPOSAL_KEYS`; extra `route_*` keys allowed; `tests/fixtures/inbox_proposal_v1/` |
 | `paperful.sync.v1` | `out/_sync.json` | `sync` | T2 | — |

@@ -16,7 +16,7 @@ from ..library import LibraryError
 from .candidate import Candidate
 from .expand import DEFAULT_DIRECTION, apply_filters, truncate
 from .openalex import OpenAlexClient, keyless_limit_message
-from .queue import load_queue, write_queue, write_report
+from .queue import load_queue, rewrite_candidates, write_queue, write_report
 from .tally import paint
 from .titles import repair_reference_titles
 
@@ -624,6 +624,8 @@ def run_apply(
         allowlist=_title_allowlist(cfg),
         local_cites=_local_cites(cfg, lib, collection),
     )
+    if counts.get("created"):
+        rewrite_candidates(dest, rows)
     if counts.get("failed"):
         console.print(
             f"[yellow]{counts['failed']} create(s) failed; other rows continued[/]"

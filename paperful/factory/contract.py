@@ -170,6 +170,9 @@ def verify_factory_output(
         for path in sorted(opt_dir.glob("*.md")):
             text = path.read_text(encoding="utf-8")
             problems.extend(_absence(path.name, text))
+    hydrated_obj = _load_obj(root / "records_hydrated.json")
+    if hydrated_obj is not None:
+        corpus_hay_parts.append(json.dumps(hydrated_obj, ensure_ascii=False))
     corpus_hay = " ".join(corpus_hay_parts)
 
     draft_path = root / "paper" / "draft.md"

@@ -99,6 +99,7 @@ class CollectResult:
     questions: list[str] = field(default_factory=list)
     answered: list[dict[str, Any]] = field(default_factory=list)
     snowball_screened_out: int = 0
+    recency_year: int | None = None
     stage_timings: dict[str, float] = field(default_factory=dict)
 
     def as_card(self) -> dict[str, Any]:
@@ -139,6 +140,7 @@ class CollectResult:
             "metadata_warnings": list(self.metadata_warnings),
             "questions": list(self.questions),
             "answered": list(self.answered),
+            "recency_year": self.recency_year,
         }
 
 
@@ -174,6 +176,11 @@ def result_from_card(card: dict[str, Any]) -> CollectResult:
         answered=list(card.get("answered") or []),
         snowball_screened_out=int(
             (card.get("counts") or {}).get("snowball_screened_out") or 0
+        ),
+        recency_year=(
+            int(card["recency_year"])
+            if card.get("recency_year") not in (None, "")
+            else None
         ),
     )
 
@@ -245,7 +252,9 @@ def _scope_keys(backend: Any, collection: str) -> set[str]:
 
     try:
         scoped = load_scope(backend, collections=[collection])
-    except Exception:
+    except Exception as exc:
+        if "ambiguous" in str(exc).lower():
+            raise FactoryCollectError(str(exc), code=2) from exc
         return set()
     return {it.key for it in scoped.items if getattr(it, "key", None)}
 
@@ -342,7 +351,7 @@ def _merge_scope_into_held(
     held_no_file: list[str],
     years: list[int],
 ) -> tuple[list[str], list[str], list[int]]:
-    if held or held_no_file or backend is None:
+    if backend is None:
         return held, held_no_file, years
     from ..scope import load_scope
 
@@ -350,10 +359,12 @@ def _merge_scope_into_held(
         scoped = load_scope(backend, collections=[collection])
     except Exception:
         return held, held_no_file, years
+    seen = set(held) | set(held_no_file)
     for item in scoped.items:
         key = str(getattr(item, "key", "") or "")
-        if not key:
+        if not key or key in seen:
             continue
+        seen.add(key)
         y = getattr(item, "year", None)
         if y is not None:
             try:
@@ -450,6 +461,53 @@ def filter_relevant_candidates(
     return kept, screened_out
 
 
+def _apply_capped_snowball_queue(
+    cfg: Config,
+    run_dir: Path,
+    pack: QueryPack,
+    request: Any,
+    *,
+    cap: int,
+    min_relevance: float,
+    console: Any,
+) -> None:
+    """When ``gate=auto`` aborts on ``auto_apply_max``, apply the top ``cap`` relevant new rows."""
+    if cap <= 0:
+        return
+    from ..snowball.command import run_apply
+    from ..snowball.queue import load_queue, rewrite_candidates
+
+    try:
+        dest, q_rows = load_queue(cfg.state_dir, run_dir.name)
+    except Exception:
+        return
+    eligible: list[tuple[tuple[float, float, int, int], Any]] = []
+    for r in q_rows:
+        if r.status != "new" or r.keep is False:
+            continue
+        rel = candidate_relevance_score(r.to_dict(), pack)
+        if min_relevance > 0 and rel < min_relevance:
+            continue
+        bib = r.biblio if isinstance(r.biblio, dict) else {}
+        cites = int(bib.get("cited_by_count") or 0)
+        year = int(bib.get("year") or 0)
+        eligible.append(((rel, float(r.score or 0.0), cites, year), r))
+    if not eligible:
+        return
+    eligible.sort(key=lambda pair: pair[0], reverse=True)
+    chosen = {id(r) for _, r in eligible[:cap]}
+    for r in q_rows:
+        if id(r) in chosen:
+            r.keep = True
+        elif r.keep is True:
+            r.keep = False
+    rewrite_candidates(dest, q_rows)
+    try:
+        run_apply(cfg, run_dir.name, request, console=console)
+    except Exception as exc:
+        console.print(f"[yellow]snowball capped apply skipped ({exc})[/]")
+
+
 def _run_multi_snowball(
     cfg: Config, pack: QueryPack, collection: str
 ) -> dict[str, Any]:
@@ -464,6 +522,12 @@ def _run_multi_snowball(
 
     core = (pack.core or queries[0]).strip()
     window = factory_search_window(cfg)
+    n_queries = len(queries)
+    per_query_window = (
+        max(50, (window + n_queries - 1) // n_queries)
+        if window > 0 and n_queries > 1
+        else window
+    )
     cap = int(cfg.factory_cap)
     remaining = cap
     batches: list[list[dict[str, Any]]] = []
@@ -482,7 +546,7 @@ def _run_multi_snowball(
             collection=collection,
             fetch_pdfs=False,
             depth=int(cfg.factory_hop_depth),
-            max_candidates=window,
+            max_candidates=per_query_window,
             per_hop_limit=int(cfg.factory_per_hop_limit),
             per_hop_rank=str(cfg.factory_per_hop_rank),
             auto_apply_max=remaining if gate == "auto" else 0,
@@ -491,16 +555,33 @@ def _run_multi_snowball(
             author_site_preflight=want_author_preflight,
             keyword_min_score=min_rel if min_rel > 0 else None,
         )
+        aborted_cap = False
         try:
             result = run_search(cfg, query, request, console=console)
         except SnowballError as exc:
             console.print(f"[yellow]{exc}[/]")
+            aborted_cap = "auto_apply_max" in str(exc)
             result = None
         run_dir = getattr(result, "run_dir", None) if result is not None else None
         if not run_dir:
             run_dir = _newest_snowball_run_dir(cfg)
         if run_dir:
             run_dirs.append(str(run_dir))
+            if aborted_cap and gate == "auto" and remaining > 0:
+                per_query_cap = (
+                    min(remaining, max(1, (cap + n_queries - 1) // n_queries))
+                    if n_queries > 1
+                    else remaining
+                )
+                _apply_capped_snowball_queue(
+                    cfg,
+                    Path(run_dir),
+                    pack,
+                    request,
+                    cap=per_query_cap,
+                    min_relevance=min_rel,
+                    console=console,
+                )
         rows = _load_candidates(run_dir)
         batches.append(rows)
         if gate == "auto":
@@ -768,9 +849,7 @@ def _heartbeat_track(
                     or (now - last_t) >= every_seconds
                 )
             ):
-                log.print(
-                    f"[dim]{prefix} · {idx}/{total} items (+{now - t0:.1f}s)[/]"
-                )
+                log.print(f"[dim]{prefix} · {idx}/{total} items (+{now - t0:.1f}s)[/]")
                 last_t = now
 
     return _track
@@ -811,9 +890,7 @@ def _default_ingest(
         rows = getattr(batch, "rows", []) or []
         pdf_n = sum(1 for r in rows if getattr(r, "status", "") in {"pdf", "ocr"})
         web_n = sum(1 for r in rows if getattr(r, "status", "") == "web")
-        unchanged_n = sum(
-            1 for r in rows if getattr(r, "status", "") == "unchanged"
-        )
+        unchanged_n = sum(1 for r in rows if getattr(r, "status", "") == "unchanged")
         log.print(
             f"[dim]{prefix} · done ({pdf_n} pdf, {web_n} web, "
             f"{unchanged_n} unchanged · +{time.monotonic() - t_ing:.1f}s)[/]"
@@ -856,23 +933,37 @@ def _split_rows(
     *,
     cap: int,
     backend: Any = None,
+    before_keys: set[str] | None = None,
+    query_pack: QueryPack | None = None,
+    min_relevance: float = 0.0,
 ) -> tuple[list[str], list[str], list[str], list[int]]:
     held: list[str] = []
     held_no_file: list[str] = []
     new_parents: list[str] = []
     years: list[int] = []
     for row in rows:
-        year = _row_year(row)
-        if year is not None:
-            years.append(year)
         status = str(row.get("status") or row.get("kind") or "").lower()
         key = _row_exists_key(row)
         if status in {"exists", "held"} and key:
+            if (
+                before_keys is not None
+                and key not in before_keys
+                and query_pack is not None
+                and min_relevance > 0
+                and candidate_relevance_score(row, query_pack) < min_relevance
+            ):
+                continue
+            year = _row_year(row)
+            if year is not None:
+                years.append(year)
             if _item_has_pdf(cfg, backend, key, row):
                 held.append(key)
             else:
                 held_no_file.append(key)
             continue
+        year = _row_year(row)
+        if year is not None:
+            years.append(year)
         if status in {"new", ""}:
             if len(new_parents) >= cap:
                 continue
@@ -880,6 +971,54 @@ def _split_rows(
             if created:
                 new_parents.append(created)
     return held, held_no_file, new_parents, years
+
+
+def _prompt_recency_year(prompt: str) -> int | None:
+    from .options import recency_year_for
+
+    return recency_year_for(prompt)
+
+
+def _empty_library_message(backend: Any, collection: str) -> str:
+    key = ""
+    parent_n: int | None = None
+    siblings: list[str] = []
+    try:
+        col = backend.resolve_collection(collection) if backend is not None else None
+        key = str(getattr(col, "key", "") or "")
+        counts = backend.collection_counts() if backend is not None else {}
+        parent_path = str(collection).rsplit("/", 1)[0] if "/" in collection else ""
+        if parent_path and hasattr(backend, "resolve_collection"):
+            parent = backend.resolve_collection(parent_path)
+            pk = str(getattr(parent, "key", "") or "")
+            if pk and pk in counts:
+                parent_n = int(counts[pk][0])
+        tree = backend.collections() if backend is not None else {}
+        for item in (tree or {}).values():
+            path = str(getattr(item, "path", "") or getattr(item, "name", "") or "")
+            ik = str(getattr(item, "key", "") or "")
+            n = int((counts.get(ik) or (0, 0))[0]) if ik else 0
+            if n <= 0 or path == collection:
+                continue
+            if parent_path and not (
+                path.startswith(parent_path + "/") or path == parent_path
+            ):
+                continue
+            siblings.append(f"{path} ({n})")
+            if len(siblings) >= 3:
+                break
+    except Exception:  # noqa: S110 -- best-effort diagnostic hint only
+        pass
+    bits = [f"collection {collection!r} is empty; library-only collect refused"]
+    if key:
+        bits.append(f"key {key}")
+    if parent_n is not None:
+        bits.append(f"parent has {parent_n} items")
+    msg = " · ".join(bits)
+    if siblings:
+        msg += ". Non-empty nearby: " + "; ".join(siblings)
+    msg += f". Fill it (`uv run paperful run -C {collection}`) or drop --skip-collect."
+    return msg
 
 
 def _needs_library(hooks: CollectHooks, backend: Any) -> bool:
@@ -922,17 +1061,6 @@ def collect_library(
     collect_timings: dict[str, float] = {}
     dest = factory_dir(cfg, factory_id)
     dest.mkdir(parents=True, exist_ok=True)
-    queries_path = dest / "queries.json"
-    if not queries_path.is_file():
-        t_q = _time.monotonic()
-        query_pack = distill_queries(cfg, prompt)
-        collect_timings["queries_s"] = round(_time.monotonic() - t_q, 3)
-        atomic_write_json(queries_path, query_pack.as_dict())
-        log.print(
-            f"factory {factory_id}: queries · core={query_pack.core!r} · "
-            f"{len(query_pack.queries)} terms ({query_pack.mode})"
-        )
-
     from ..scope import load_scope
 
     held: list[str] = []
@@ -956,8 +1084,19 @@ def collect_library(
         f"{len(held_no_file)} metadata-only"
     )
     if not held and not held_no_file:
-        raise FactoryCollectError(
-            f"collection {collection!r} is empty; library-only collect refused"
+        from .preflight import empty_skip_collect_message
+
+        raise FactoryCollectError(empty_skip_collect_message(backend, collection))
+
+    queries_path = dest / "queries.json"
+    if not queries_path.is_file():
+        t_q = _time.monotonic()
+        query_pack = distill_queries(cfg, prompt)
+        collect_timings["queries_s"] = round(_time.monotonic() - t_q, 3)
+        atomic_write_json(queries_path, query_pack.as_dict())
+        log.print(
+            f"factory {factory_id}: queries · core={query_pack.core!r} · "
+            f"{len(query_pack.queries)} terms ({query_pack.mode})"
         )
 
     if hooks.gaps is not None:
@@ -992,6 +1131,7 @@ def collect_library(
         held_by_label=_held_by_label(cfg, keys),
         notes=notes,
         fingerprint=fingerprint,
+        recency_year=_prompt_recency_year(prompt),
         stage_timings=collect_timings,
     )
     from .enrich import enrich_corpus, live_collection_fingerprint
@@ -1035,10 +1175,22 @@ def collect(
             backend = mirrored(cfg, open_library(cfg))
 
     ensure = hooks.ensure_collection
+    col_key = ""
     if ensure and backend is not None:
         ensure(backend, collection)
     elif backend is not None and hasattr(backend, "ensure_collection_path"):
-        backend.ensure_collection_path(collection)
+        try:
+            col_key = str(backend.ensure_collection_path(collection) or "")
+        except Exception as exc:
+            raise FactoryCollectError(str(exc), code=2) from exc
+    if col_key and backend is not None and hasattr(backend, "collections"):
+        from contextlib import suppress
+
+        with suppress(Exception):
+            resolved_col: Any = (backend.collections() or {}).get(col_key)
+            col_path = str(getattr(resolved_col, "path", None) or "")
+            if col_path:
+                collection = col_path
 
     before_keys = _scope_keys(backend, collection)
 
@@ -1080,19 +1232,22 @@ def collect(
             pack = {"rows": [], "run_dir": ""}
         else:
             raise FactoryCollectError(str(exc), code=1) from exc
+    min_rel = float(getattr(cfg, "factory_collect_min_relevance", 0.25) or 0.0)
     rows, screened_out = filter_relevant_candidates(
         list(pack.get("rows") or []),
         query_pack,
-        min_relevance=float(getattr(cfg, "factory_collect_min_relevance", 0.25) or 0.0),
+        min_relevance=min_rel,
     )
     if screened_out:
         notes.append(f"snowball_screened_out:{screened_out}")
 
-    remaining = max(
-        0,
-        int(cfg.factory_cap)
-        - sum(1 for r in rows if str(r.get("status") or "").lower() == "new"),
+    created_snowball = max(
+        _count_new_parents(rows),
+        len(_scope_keys(backend, collection) - before_keys)
+        if backend is not None
+        else 0,
     )
+    remaining = max(0, int(cfg.factory_cap) - created_snowball)
     if hooks.grey is not None:
         grey_pack = hooks.grey(cfg, prompt, collection)
     else:
@@ -1128,7 +1283,13 @@ def collect(
         notes.append(grey_reason)
 
     held, held_no_file, new_parents, years = _split_rows(
-        cfg, rows, cap=int(cfg.factory_cap), backend=backend
+        cfg,
+        rows,
+        cap=int(cfg.factory_cap),
+        backend=backend,
+        before_keys=before_keys,
+        query_pack=query_pack,
+        min_relevance=min_rel,
     )
     if before_keys:
         held, held_no_file, years = _merge_scope_into_held(
