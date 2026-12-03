@@ -881,6 +881,85 @@ def test_plan_ocean_sync_refresh_skips_same_hash(cfg, monkeypatch):
     assert called == []
 
 
+def test_plan_ocean_sync_refresh_enriches_email_when_hash_unchanged(cfg, monkeypatch):
+    import json
+
+    from paperful.twenty import (
+        format_recent_activity,
+        plan_ocean_sync,
+        recent_activity_hash,
+    )
+    from paperful.zot import CreatorPerson
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+    person = CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+    item = make_item(
+        key="RAGEM02",
+        creator_people=[person],
+        year=2024,
+        title="Newest paper",
+        doi="10.1/new",
+        first_author="Lovelace",
+    )
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    (text_dir / "RAGEM02.json").write_text(
+        json.dumps(
+            {
+                "pages": [
+                    "CORRESPONDENCE Ada Lovelace\n"
+                    "[ada.lead@univ.edu](mailto:ada.lead@univ.edu)\n"
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    pubs = format_recent_activity([item])
+    hashed = recent_activity_hash(pubs)
+    progress = cfg.state_dir / "twenty-sync" / "ocean-bbnj.jsonl"
+    progress.parent.mkdir(parents=True)
+    progress.write_text(
+        json.dumps(
+            {
+                "fingerprint": "lovelace|a",
+                "action": "enrich",
+                "recent_activity_hash": hashed,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def sender(method, url, headers, params, body):
+        if method == "GET" and "people" in url:
+            return {
+                "data": {
+                    "people": [
+                        {
+                            "id": "p1",
+                            "name": {"firstName": "Ada", "lastName": "Lovelace"},
+                            "emails": {"primaryEmail": ""},
+                            "keywords": "",
+                        }
+                    ]
+                }
+            }
+        return {"data": {}}
+
+    rows = plan_ocean_sync(
+        cfg,
+        [item],
+        collection="ocean/BBNJ",
+        refresh=True,
+        sender=sender,
+        sleeper=lambda _s: None,
+    )
+    ada = next(row for row in rows if row.name == "Ada Lovelace")
+    assert ada.action == "enrich"
+
+
 def test_ocean_cursor_advances_and_rebuilds(cfg):
     from paperful.twenty import (
         advance_ocean_cursor,

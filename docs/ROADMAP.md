@@ -39,7 +39,7 @@ split novelty Q then A ([peer_review.md](peer-review.md)). **1.9.6** (2026-11-19
 ships cited-source locators on `--lane claims` and CLI `ask --claim-check`
 ([rag.md](rag.md#claim-check)). **1.9.7** (2026-11-20) ships hop-0
 `--prioritize` (`recency` / `popular` / `historical`) on keyword and hybrid
-search ([snowball](snowball.md)). **1.9.9** (2026-11-26) ships academic discourse hygiene, Suggest edits copy sanitizer, and [`metrics`](metrics.md). **1.9.9.2** comments unquoted library overlap on Suggest edits (no cite insert). **1.9.10** (2026-11-26) adds `--version` / `-V`, automatic Grab attach, and a skip for an unreadable mirror folder. The **live map** is [After 1.7](#after-17-live-map). The [1.1 area index](#after-110-buffet-by-area)
+search ([snowball](snowball.md)). **1.9.9** (2026-11-26) ships academic discourse hygiene, Suggest edits copy sanitizer, and [`metrics`](metrics.md). **1.9.9.2** comments unquoted library overlap on Suggest edits (no cite insert). **1.9.10** (2026-11-26) adds `--version` / `-V`, automatic Grab attach, and a skip for an unreadable mirror folder. **1.9.11** (2026-12-03) ships `factory`, Twenty `ocean-sync`, and Ask trace. The **live map** is [After 1.7](#after-17-live-map). The [1.1 area index](#after-110-buffet-by-area)
 still lists jobs by area; many of those rows have shipped. Do not re-pick
 them as the next thing to build.
 
@@ -145,6 +145,7 @@ are answered in tree. Recorded here so the next plan does not rebuild them.
 | Author lists, co-author preflight, Twenty lookup | Shipped, opt-in |
 | Note provenance and scoped delete | `paperful.note.v1`, `paperful notes delete` |
 | OpenAlex topic housekeeping | Run stamp, watch rebaseline, snapshot warning, frozen fixture. **Topic-native product** is still open — [below](#after-17-topics) |
+| OpenAlex CRediT + link types | **No breakage expected** on 7 Dec 2026 ([audit](#after-110-openalex-credit)). **Contributor-role display** and role-aware filters are open — [below](#after-17-credit) |
 | Install route argument | Settled above. PyPI “which route?” is not an open product question |
 
 The weekly **holdings diff** shipped in 1.9.3 as
@@ -469,6 +470,50 @@ the Wanted page render; a stale cache is labelled with the cache date
 **Acceptance.** Tests use `tests/fixtures/openalex_topics/`. CI does not
 call the live topic endpoint. A gap-map fixture with three held DOIs
 and one citing work in an unheld topic yields that topic under absent.
+
+(after-17-credit)=
+### OpenAlex contributor roles (CRediT) as a product
+
+**Status:** open. OpenAlex now ships per-author CRediT roles on roughly
+three million works ([announcement](https://blog.openalex.org/who-did-what-on-a-paper/),
+API field `authorships[].contributor_roles`). Paperful today reads names and
+ids from `authorships` only (`paperful/snowball/openalex.py`, enrich,
+metrics, authorwatch). Nothing surfaces roles in the library, queue, or
+notes. Coverage is partial (~7% of post-2022 articles; higher when full
+text carries a CRediT statement); missing roles are not “no contribution.”
+
+**Housekeeping:** [API audit](#after-110-openalex-credit) — no `host_venue`,
+`volume`, or `relationship` reads in tree; **7 Dec 2026** `link_type` /
+`subwork` rename does not touch current selects. When we add
+`parent_works`, read `link_type` with `relationship` fallback on snapshots.
+
+**Product bets** (join existing verbs; no hosted 175M index):
+
+1. **Library detail** — When enrich or metrics already hit OpenAlex, show
+   role chips beside each author (read-only). Optional `--apply` child note
+   “Contributions (OpenAlex CRediT)” with cache date; same honesty as
+   citation counts.
+2. **Discover / queue** — Extend hop-0 **author** and **ORCID** seeds with
+   optional role filter (e.g. methodology, writing – review & editing) via
+   OpenAlex OQL or `contributor_roles` filters once documented for batch
+   use. Dry-run only until gate trust is proven.
+3. **Authorwatch** — Optional “role lens” on a list: new works where the
+   watched person carries a chosen role, not every authorship. Distinct
+   from “all papers by this person.”
+4. **Evidence / Ask** — When roles exist on held items, label retrieved
+   passages with “Methods credit: …” in evidence-table or conflict briefs;
+   never infer roles from position on the byline.
+5. **Snapshot store** — After operators reload a post–Dec 2026 parquet dump,
+   optional `contributor_roles` column for offline author/role joins (parked
+   with [2C](#snowball); live API is enough for display experiments).
+
+**Non-goals:** replacing ORCID contribution statements; scoring people for
+tenure; claiming completeness of CRediT coverage; default-on role-based
+ranking of candidates.
+
+**Acceptance.** Fixture work with two authorships and distinct role lists
+flows through `work_to_candidate` into `biblio` without breaking ingest;
+Workbench shows roles when present and hides the block when absent.
 
 (after-17-embeddings-order)=
 ### Embeddings: one spike, then a baseline to beat
@@ -839,7 +884,7 @@ Paperful every week, not just once to fill gaps?
 ### Facts settled against 1.1.0
 
 - 1.1.0 is tagged and on PyPI; trusted publishing (`publish.yml`) exists.
-- Version: single source via `importlib.metadata` / `pyproject.toml` (1.9.10).
+- Version: single source via `importlib.metadata` / `pyproject.toml` (1.9.11).
 - Attach is **automatic by default** (`[ui].attach_mode = auto`); Grab writes
   Zotero when the library can (Zotero 10+). Settings → After Grab switches to
   manual.
@@ -848,7 +893,7 @@ Paperful every week, not just once to fill gaps?
 - **Ask** is on the default nav (third after Wanted and Discover); it does
   not need Advanced. Whether it *stays* there is an [open
   question](#after-110-open-questions).
-- Install docs are pinned to `v1.9.10` (README, `docs/docker.md`,
+- Install docs are pinned to `v1.9.11` (README, `docs/docker.md`,
   `website/index.html`). Recheck every paperful.app claim before launch.
 
 (after-110-1-1-1)=
@@ -1085,6 +1130,39 @@ as watches and a gap map in [After 1.7](#after-17-topics):
   OA status.
 - **Library gap map:** which topics your library covers thinly.
 - **Grouping** Wanted and digests by subfield.
+
+(after-110-openalex-credit)=
+### OpenAlex CRediT roles and link types (December 2026)
+
+Reference: [Who did what on a paper](https://blog.openalex.org/who-did-what-on-a-paper/),
+[API deprecations](https://help.openalex.org/api/deprecations/). Contributor
+roles are live on works (~3M records). Relationship vocabulary renames to
+**link types** (`link_type`) on **7 Dec 2026** (~13:00 UTC), with `volume` /
+`part` part-of values becoming `subwork` / `component`; new `review` link type.
+
+**Code audit (no change required for the rename).** Snowball and network
+`SELECT` already use `primary_location` (not removed `host_venue`). Grep finds
+no `parent_works`, `relationship`, `/relationships`, or `volume.id` filters
+in `paperful/` or `tests/`. Book-chapter ingest uses `type` and
+`primary_location.raw_source_name`, not the removed `volume` object. Enrich,
+metrics, screen, and authorwatch fetch full work JSON or the shared `SELECT`
+without deprecated fields. `/links` is unused.
+
+**Forward work (small).**
+
+- Add `contributor_roles` to the shared OpenAlex `SELECT` when we implement
+  [CRediT product](#after-17-credit); until then the API still returns roles on
+  unscoped `GET /works/...` but snowball batch reads omit them by design.
+- If we parse `parent_works` for book–chapter hierarchy, use
+  `p.get("link_type") or p.get("relationship")` and treat `subwork` as the
+  Dec 2026 name for chapter-in-book links (`volume` until 7 Dec).
+- Local snapshot users: the 7 Dec bulk `updated_date` refresh affects works
+  with parents; plan a larger incremental sync that day ([deprecations
+  timeline](https://help.openalex.org/api/deprecations/)). Default API search
+  may hide `component` / `data-series` pieces unless `include_parts=true`; our
+  DOI/id lookups are unaffected.
+
+**Product:** [Contributor roles as a product](#after-17-credit).
 
 (after-110-briefs-ask)=
 ### Summaries, briefs, and Ask
@@ -3161,6 +3239,10 @@ snapshot](https://help.openalex.org/access/snapshot/) and point
 OpenAlex **topic** classifier change (13 Jan 2027): nothing in Paperful
 breaks; housekeeping and topic-native watches are
 [OpenAlex topics](#after-110-openalex-topics).
+
+OpenAlex **CRediT** roles and **7 Dec 2026** `link_type` rename: audit in
+[OpenAlex CRediT and link types](#after-110-openalex-credit); display bets in
+[Contributor roles](#after-17-credit).
 
 ## Maybe later, not core
 

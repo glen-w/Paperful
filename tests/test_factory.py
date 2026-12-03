@@ -43,6 +43,8 @@ from paperful.factory.schemas import (
     sources_for_admit,
 )
 from paperful.factory.strengthen import strengthen_outline
+from tests.textutil import plain_text
+
 from paperful.factory.write import (
     FactoryWriteError,
     filter_sentence,
@@ -287,8 +289,9 @@ def test_cli_factory_help_lists_admit():
     if res.exit_code != 0:
         res = runner.invoke(cli.app, ["factory", "--help"])
     assert res.exit_code == 0, res.stdout
-    assert "--admit" in (res.stdout or "")
-    assert "--skip-collect" in (res.stdout or "")
+    help_text = plain_text(res.stdout or "")
+    assert "--admit" in help_text
+    assert "--skip-collect" in help_text
 
 
 def test_collect_admit_all_records_fetch_sources(tmp_path: Path):
@@ -1758,8 +1761,8 @@ def test_cursor_roundtrip(tmp_path: Path):
 def test_factory_continue_help():
     res = runner.invoke(cli.app, ["factory", "continue", "--help"])
     assert res.exit_code == 0
-    assert "--option" in res.stdout
-    help_out = runner.invoke(cli.app, ["factory", "--help"]).stdout
+    assert "--option" in plain_text(res.stdout)
+    help_out = plain_text(runner.invoke(cli.app, ["factory", "--help"]).stdout)
     assert "submission" in help_out
     assert "revise" in help_out
 

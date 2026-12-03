@@ -18,6 +18,7 @@ from paperful.factory.declaration import (
 )
 from paperful.factory.schemas import factory_dir
 from tests.test_factory import _cfg, _enable
+from tests.textutil import plain_text
 
 
 def test_resolve_declaration_mode_defaults_and_combos():
@@ -245,7 +246,8 @@ def test_cli_mutual_exclusion_flags():
         ["factory", "run", "--simple", "--complete", "-C", "Demo", "prompt"],
     )
     assert res.exit_code != 0
-    assert "mutually exclusive" in (res.stdout + res.stderr).lower() or res.exit_code == 2
+    combined = plain_text(res.stdout + res.stderr).lower()
+    assert "mutually exclusive" in combined or res.exit_code == 2
 
 
 def test_cli_help_lists_declaration_flags():
@@ -253,7 +255,9 @@ def test_cli_help_lists_declaration_flags():
     from typer.testing import CliRunner
 
     runner = CliRunner()
-    help_out = runner.invoke(cli.app, ["factory", "run", "--help"]).stdout
+    help_out = plain_text(
+        runner.invoke(cli.app, ["factory", "run", "--help"]).stdout
+    )
     assert "--simple" in help_out
     assert "--complete" in help_out
     assert "--generative" in help_out

@@ -6,8 +6,15 @@ may still be added). See [releases](docs/releases.md).
 
 ## Unreleased
 
+## 1.9.11 — 2026-12-03
+
+- **`paperful factory`.** Prompt plus collection → collect (snowball, grey, admit PDFs), framing options, passage-grounded draft with resolving `[@key]` cites, finish hygiene, and optional `--gates` pauses. `continue`, `list`, and `status` subcommands; `[factory]` config table. See [factory](docs/factory.md).
 - **PDF correspondence emails (Twenty + reachout).** `owned_emails` and `reachout` read the first two pages of `state/rag/text/<key>.json` when ingest cached them (Frontiers-style `*CORRESPONDENCE` blocks). Zotero `extra`/`abstract`/`mailto:` still win. Reachout `email_source` may be `rag_text`.
-- **`paperful twenty ocean-sync`.** One Zotero collection (default: next descendant of `ocean/` via `state/nightshift-ocean-twenty-cursor.json`) → Twenty People. Unique match enriches; unique miss creates. Keywords include `zotero:<slug>`. `recentActivity` is the three newest items in that folder (Paperful-owned markdown; foreign text is left alone). Stamp `paperful-ocean-sync/YYYY-MM-DD` on `enrichmentModel` (REST does not write the SELECT `enrichmentStatus`). `--refresh` (default) skips People whose pubs hash already matches the ledger. Cursor advances only when apply has zero HTTP errors. Nightshift job: `~/Documents/nightshift/jobs/paperful-ocean-twenty/`. No mail.
+- **`paperful twenty ocean-sync`.** One Zotero collection (default: next descendant of `ocean/` via `state/nightshift-ocean-twenty-cursor.json`) → Twenty People. Unique match enriches; unique miss creates. Keywords include `zotero:<slug>`. `recentActivity` is the three newest items in that folder (Paperful-owned markdown; foreign text is left alone). Stamp `paperful-ocean-sync/YYYY-MM-DD` on `enrichmentModel` (REST does not write the SELECT `enrichmentStatus`). `--refresh` (default) skips People whose pubs hash already matches the ledger unless email or listing URL enrichment is still owed. Cursor advances only when apply has zero HTTP errors. Nightshift job: `~/Documents/nightshift/jobs/paperful-ocean-twenty/`. No mail.
+- **Ask trace.** CLI `ask` can persist retrieval/trace sidecars for context debugging (`--trace`).
+- **TLS on macOS / agents.** Shared `httpx` client drops missing `SSL_CERT_*` env paths and prefers the system trust store (`truststore`) so Twenty and OA fetches work under Cursor sandboxes.
+- **Factory declaration flags.** Mutually exclusive `--simple` / `--complete` / `--generative` / `--all` exit before a run starts.
+- **Docs.** Factory operator guide, cite-support TRACE packs, comparison refresh, landing What-it-does order, OpenAlex CRediT roadmap notes.
 
 ## 1.9.10 — 2026-11-26
 

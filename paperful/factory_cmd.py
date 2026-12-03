@@ -79,9 +79,20 @@ def run_factory(
     declaration_all: bool = False,
 ) -> None:
     from . import cli_runtime as cli_mod
+    from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
 
     text = " ".join(p for p in prompt if p and str(p).strip()).strip()
     coll = (collection[0] if collection else "").strip()
+    try:
+        resolve_declaration_mode(
+            simple=declaration_simple,
+            complete=declaration_complete,
+            generative=declaration_generative,
+            all_llm=declaration_all,
+        )
+    except DeclarationFlagError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
     cfg = cli_mod._cfg(config)
     flipped = [
         str(row.get("factory_id") or "")
@@ -94,7 +105,6 @@ def run_factory(
             f"cursor{'s' if len(flipped) != 1 else ''} to aborted"
         )
     json_out = cli_mod._agent_json(fmt)
-    from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
 
     try:
         decl_detail, decl_scope = resolve_declaration_mode(
@@ -513,6 +523,16 @@ def run_factory_continue(
     from . import cli_runtime as cli_mod
     from .factory.declaration import DeclarationFlagError, resolve_declaration_mode
 
+    try:
+        resolve_declaration_mode(
+            simple=declaration_simple,
+            complete=declaration_complete,
+            generative=declaration_generative,
+            all_llm=declaration_all,
+        )
+    except DeclarationFlagError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
     cfg = cli_mod._cfg(config)
     json_out = cli_mod._agent_json(fmt)
     try:

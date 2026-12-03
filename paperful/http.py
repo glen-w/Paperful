@@ -8,12 +8,43 @@ Twenty, Ollama) pass ``guard=False``.
 
 from __future__ import annotations
 
+import os
 import time
+from pathlib import Path
 from typing import Any, Literal, overload
 
 import httpx
 
 from .download import is_fetchable_url
+
+_TLS_READY = False
+
+
+def _prepare_tls() -> None:
+    """Drop stale CA env vars (Cursor sandbox) and use macOS trust store."""
+    global _TLS_READY
+    if _TLS_READY:
+        return
+    for var in (
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    ):
+        raw = os.environ.get(var)
+        if not raw:
+            continue
+        path = Path(raw)
+        missing = path.is_dir() if var.endswith("_DIR") else not path.is_file()
+        if missing:
+            os.environ.pop(var, None)
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+    except Exception:
+        pass
+    _TLS_READY = True
 
 _RETRY_STATUS = 429
 
@@ -115,6 +146,7 @@ def client(
     **kwargs: Any,
 ) -> httpx.Client | _RetryClient:
     """httpx client. ``guard`` rejects non-public URL literals before send."""
+    _prepare_tls()
     hooks = dict(kwargs.pop("event_hooks", {}) or {})
     if guard:
         existing = list(hooks.get("request") or [])

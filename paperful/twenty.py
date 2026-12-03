@@ -1350,7 +1350,12 @@ def plan_ocean_sync(
                 )
             )
             continue
-        if refresh and hashes.get(author.fingerprint) == hashed:
+        hash_unchanged = bool(refresh and hashes.get(author.fingerprint) == hashed)
+        emails = owned_emails(cfg, items, author)
+        prior = load_contact(cfg, author.fingerprint) or {}
+        cached_url = classify_listing_url(str(prior.get("website") or ""))
+        urls = [cached_url] if cached_url else []
+        if hash_unchanged and not emails and not urls:
             rows.append(
                 SyncAction(
                     name=author.name,
@@ -1363,10 +1368,6 @@ def plan_ocean_sync(
                 )
             )
             continue
-        emails = owned_emails(cfg, items, author)
-        prior = load_contact(cfg, author.fingerprint) or {}
-        cached_url = classify_listing_url(str(prior.get("website") or ""))
-        urls = [cached_url] if cached_url else []
         try:
             hit: PersonHit | None = None
             if prior.get("twenty_id"):
