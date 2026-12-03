@@ -260,3 +260,194 @@ def run_twenty_sync(
         exit_code=code,
     )
     cli_mod._emit_agent(payload, json_out=json_out, human=_human)
+
+
+def run_twenty_ocean_sync(
+    console: Console,
+    collection: Any,
+    parent: Any,
+    apply: Any,
+    limit: Any,
+    yes: Any,
+    refresh: Any,
+    advance: Any,
+    profile: Any,
+    run_config: Any,
+    config: Any,
+    fmt: Any,
+) -> None:
+    """Walk one ocean subcollection into Twenty. Uses the nightshift cursor unless -C."""
+    from . import cli_runtime as cli_mod
+
+    from .agent_json import EXIT_PARTIAL, envelope
+    from .twenty import (
+        _ocean_tokens,
+        advance_ocean_cursor,
+        apply_sync_actions,
+        current_ocean_path,
+        load_ocean_cursor,
+        ocean_descendant_paths,
+        ocean_sync_stamp,
+        plan_ocean_sync,
+        twenty_ready,
+    )
+
+    cfg = cli_mod._cfg(config)
+    json_out = cli_mod._agent_json(fmt)
+    if not cfg.twenty_enabled:
+        console.print(
+            "[red]Twenty is off.[/] Set [twenty].enabled = true and TWENTY_API_KEY."
+        )
+        raise typer.Exit(1)
+    if not twenty_ready(cfg):
+        console.print(
+            "[red]Twenty is not ready.[/] Set [twenty].base_url (or TWENTY_BASE_URL) "
+            "and env TWENTY_API_KEY."
+        )
+        raise typer.Exit(1)
+    parent_path = (parent or "ocean").strip() or "ocean"
+    cli_mod._require_manager(cfg)
+    backend = cli_mod._connect(cfg)
+    explicit = [p for p in (collection or []) if p]
+    cursor_body: dict | None = None
+    label = ""
+    if explicit:
+        label = explicit[0]
+    else:
+        try:
+            paths = ocean_descendant_paths(backend, parent_path)
+        except LookupError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from exc
+        if not paths:
+            console.print(f"[yellow]No subcollections under {parent_path}.[/]")
+            raise typer.Exit(1)
+        cursor_body = load_ocean_cursor(cfg, paths, parent=parent_path)
+        label = current_ocean_path(cursor_body)
+        if not label:
+            console.print(f"[yellow]Ocean cursor has no path under {parent_path}.[/]")
+            raise typer.Exit(1)
+    loaded = cli_mod._load_scope(
+        backend,
+        collection=[label],
+        library=False,
+        year_from=None,
+        year_to=None,
+        item_type=[],
+    )
+    if not loaded.items:
+        console.print(f"[yellow]No items in scope ({label}).[/]")
+        if apply and advance and cursor_body is not None:
+            advance_ocean_cursor(cfg, cursor_body)
+            console.print(f"Advanced ocean cursor past empty {label}.")
+        payload = envelope(
+            command="twenty ocean-sync",
+            summary={
+                "rows": 0,
+                "create": 0,
+                "enrich": 0,
+                "collection": label,
+                "items": 0,
+            },
+            items=[],
+            flags={"apply": apply, "collection": label, "empty": True},
+            exit_code=0,
+        )
+        cli_mod._emit_agent(
+            payload,
+            json_out=json_out,
+            human=lambda: None,
+        )
+        return
+    actions = plan_ocean_sync(
+        cfg, loaded.items, collection=label, limit=limit, refresh=refresh
+    )
+    creates = [row for row in actions if row.action == "create"]
+    if apply and len(creates) >= 50 and not yes:
+        import sys
+
+        if not sys.stdin.isatty():
+            console.print(
+                f"[red]{len(creates)} People would be created.[/] Pass --yes to confirm."
+            )
+            raise typer.Exit(1)
+        if not typer.confirm(f"Create {len(creates)} Twenty People?"):
+            raise typer.Exit(1)
+    stamp = ocean_sync_stamp()
+    tokens = _ocean_tokens(cfg, label)
+    if apply:
+        actions = apply_sync_actions(
+            cfg,
+            actions,
+            collection=label,
+            tokens=tokens,
+            stamp=stamp,
+            source="paperful-ocean-sync",
+        )
+    wrote = sum(1 for row in actions if row.note == "wrote")
+    failed = sum(1 for row in actions if row.action == "miss-http")
+    if apply and advance and cursor_body is not None and failed == 0:
+        advance_ocean_cursor(cfg, cursor_body)
+
+    def _human() -> None:
+        table = Table(title=f"Twenty ocean-sync ({'apply' if apply else 'dry-run'})")
+        table.add_column("Name")
+        table.add_column("Action")
+        table.add_column("Note")
+        for row in actions:
+            table.add_row(row.name, row.action, (row.note or "-")[:80])
+        console.print(table)
+        console.print(
+            f"{label} · {len(actions)} rows · "
+            f"{sum(1 for row in actions if row.action == 'create')} create · "
+            f"{sum(1 for row in actions if row.action == 'enrich')} enrich · "
+            f"{sum(1 for row in actions if row.action == 'unchanged')} unchanged · "
+            f"{sum(1 for row in actions if row.action == 'ambiguous')} ambiguous · "
+            f"{failed} http"
+        )
+        if apply:
+            console.print(
+                "Wrote People (subcollection keyword, recentActivity, enrichment stamp). "
+                "Paperful does not send mail."
+            )
+        else:
+            console.print("[dim]Dry-run. Pass --apply to create and enrich People.[/]")
+
+    code = 0
+    if failed and wrote:
+        code = EXIT_PARTIAL
+    elif failed and apply:
+        code = 1
+    payload = envelope(
+        command="twenty ocean-sync",
+        summary={
+            "rows": len(actions),
+            "create": sum(1 for row in actions if row.action == "create"),
+            "enrich": sum(1 for row in actions if row.action == "enrich"),
+            "unchanged": sum(1 for row in actions if row.action == "unchanged"),
+            "ambiguous": sum(1 for row in actions if row.action == "ambiguous"),
+            "skip_corporate": sum(
+                1 for row in actions if row.action == "skip-corporate"
+            ),
+            "http_errors": failed,
+            "items": len(loaded.items),
+            "collection": label,
+        },
+        items=[
+            {
+                "name": row.name,
+                "action": row.action,
+                "note": row.note,
+                "twenty_id": row.twenty_id,
+            }
+            for row in actions
+        ],
+        flags={
+            "apply": apply,
+            "collection": label,
+            "limit": limit,
+            "refresh": refresh,
+        },
+        exit_code=code,
+    )
+    cli_mod._emit_agent(payload, json_out=json_out, human=_human)

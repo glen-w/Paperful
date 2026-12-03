@@ -323,7 +323,8 @@ def remediation_text(
             f"Edit {cfg_hint} [twenty]: enabled = true, base_url = your workspace "
             "(or TWENTY_BASE_URL), and set env TWENTY_API_KEY. Then: "
             "paperful twenty lookup -C … (dry-run) / --apply caches contacts. "
-            "paperful twenty sync -C … --apply creates or enriches People. No mail."
+            "paperful twenty sync -C … --apply creates or enriches People. "
+            "paperful twenty ocean-sync --apply walks one ocean subcollection. No mail."
         )
     if check.name == "SearXNG":
         return (

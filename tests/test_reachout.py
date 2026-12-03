@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import csv
+import json
 
 from paperful.reachout import (
     build_reachout_rows,
     emails_from_item,
+    emails_from_item_with_source,
     extract_emails_from_text,
     write_reachout_export,
 )
@@ -37,6 +39,110 @@ def test_emails_from_item_extra_and_mailto():
         has_pdf=False,
     )
     assert emails_from_item(mail) == ["jane.doe@uni.ac.uk"]
+
+
+def test_emails_from_rag_lead_text(cfg):
+    item = make_item(key="FRONT01", extra="", abstract="", has_pdf=False)
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    page = (
+        "**\\*CORRESPONDENCE**\n\n"
+        "Suriya Narayanan Sundararajan\n\n"
+        "[w1015145@wmu.se](mailto:w1015145@wmu.se)\n"
+    )
+    (text_dir / "FRONT01.json").write_text(
+        json.dumps({"pages": [page]}), encoding="utf-8"
+    )
+    assert emails_from_item(item) == []
+    assert emails_from_item(item, cfg) == ["w1015145@wmu.se"]
+
+
+def test_metadata_beats_rag_text(cfg):
+    item = make_item(
+        key="FRONT02",
+        extra="Corresponding author: meta@univ.edu",
+        abstract="",
+        has_pdf=False,
+    )
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    page = "[pdf-only@frontiers.org](mailto:pdf-only@frontiers.org)\n"
+    (text_dir / "FRONT02.json").write_text(
+        json.dumps({"pages": [page]}), encoding="utf-8"
+    )
+    emails, source = emails_from_item_with_source(cfg, item)
+    assert emails == ["meta@univ.edu"]
+    assert source == "metadata"
+
+
+def test_reachout_row_rag_text_source(cfg):
+    cfg.twenty_enabled = False
+    item = make_item(
+        key="FRONT03",
+        extra="",
+        first_author="Sundararajan",
+        creator_surnames=["Sundararajan"],
+        has_pdf=False,
+    )
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    page = (
+        "CORRESPONDENCE Jianbin Fu\n"
+        "[1424428436@qq.com](mailto:1424428436@qq.com)\n"
+    )
+    (text_dir / "FRONT03.json").write_text(
+        json.dumps({"pages": [page]}), encoding="utf-8"
+    )
+    man = Manifest(cfg.manifest_path)
+    man.write(
+        Record(
+            itemKey="FRONT03",
+            status=STATUS_NOT_FOUND,
+            title=item.title,
+            doi=item.doi,
+            attempts=["unpaywall:not_found(no OA location)"],
+        )
+    )
+    rows = build_reachout_rows(cfg, [item], manifest=man)
+    assert rows[0].email == "1424428436@qq.com"
+    assert rows[0].email_source == "rag_text"
+
+
+def test_rag_text_skips_twenty_lookup(cfg, monkeypatch):
+    """CRM lookup must not run when cached PDF lead already has an email."""
+    import paperful.reachout as ro
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+
+    def fail_lookup(*_a, **_k):
+        raise AssertionError("Twenty lookup should be skipped")
+
+    monkeypatch.setattr(ro, "_lookup_missing", fail_lookup)
+    item = make_item(key="FRONT04", extra="", has_pdf=False)
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    (text_dir / "FRONT04.json").write_text(
+        json.dumps(
+            {"pages": ["CORRESPONDENCE x\nonly@univ.edu\n"]},
+        ),
+        encoding="utf-8",
+    )
+    man = Manifest(cfg.manifest_path)
+    man.write(
+        Record(
+            itemKey="FRONT04",
+            status=STATUS_NOT_FOUND,
+            title=item.title,
+            doi=item.doi,
+            attempts=["unpaywall:not_found(no OA location)"],
+        )
+    )
+
+    rows = build_reachout_rows(cfg, [item], lookup=True, manifest=man)
+    assert rows[0].email == "only@univ.edu"
+    assert rows[0].email_source == "rag_text"
 
 
 def test_metadata_beats_twenty_cache(cfg):

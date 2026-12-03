@@ -29,6 +29,7 @@ _CORRESPONDENCE = re.compile(
     r"correspond(?:ing|ence)|corresponding\s+author",
     re.I,
 )
+RAG_EMAIL_LEAD_PAGES = 2
 Getter = Callable[[str, dict[str, str], dict[str, str]], Any]
 
 
@@ -78,17 +79,73 @@ def extract_emails_from_text(text: str) -> list[str]:
     return _dedupe(preferred + rest)
 
 
-def emails_from_item(item: Item) -> list[str]:
-    """Corresponding / metadata emails on the library item (no web scrape)."""
+def item_metadata_chunks(item: Item) -> list[str]:
+    """Zotero extra, abstract, and mailto URL text."""
     chunks: list[str] = []
     url = (item.url or "").strip()
     if url.lower().startswith("mailto:"):
         chunks.append(unquote(url[7:].split("?", 1)[0]))
-    extra = item.extra or ""
-    abstract = item.abstract or ""
-    chunks.append(extra)
-    chunks.append(abstract)
-    return extract_emails_from_text("\n".join(chunks))
+    chunks.append(item.extra or "")
+    chunks.append(item.abstract or "")
+    return chunks
+
+
+def rag_lead_text(
+    cfg: Config, key: str, *, max_pages: int = RAG_EMAIL_LEAD_PAGES
+) -> str:
+    """First pages from ``state/rag/text/<key>.json`` when ingest cached them."""
+    from .store import load_json
+
+    path = cfg.rag_dir / "text" / f"{key}.json"
+    if not path.is_file():
+        return ""
+    stored = load_json(path)
+    if not isinstance(stored, dict):
+        return ""
+    pages = stored.get("pages")
+    if not isinstance(pages, list):
+        return ""
+    lead: list[str] = []
+    for raw in pages[: max(1, max_pages)]:
+        text = str(raw or "").strip()
+        if text:
+            lead.append(text)
+    return "\n\n".join(lead)
+
+
+def item_email_chunks(cfg: Config, item: Item) -> list[str]:
+    """Metadata plus cached PDF lead pages when available."""
+    chunks = list(item_metadata_chunks(item))
+    key = (item.key or "").strip()
+    if key:
+        lead = rag_lead_text(cfg, key)
+        if lead:
+            chunks.append(lead)
+    return chunks
+
+
+def emails_from_item(item: Item, cfg: Config | None = None) -> list[str]:
+    """Corresponding / metadata emails; optional ``cfg`` adds cached PDF lead pages."""
+    if cfg is None:
+        return extract_emails_from_text("\n".join(item_metadata_chunks(item)))
+    return extract_emails_from_text("\n".join(item_email_chunks(cfg, item)))
+
+
+def emails_from_item_with_source(
+    cfg: Config, item: Item
+) -> tuple[list[str], str]:
+    """``metadata`` beats ``rag_text``; empty list and source when neither has an address."""
+    meta = extract_emails_from_text("\n".join(item_metadata_chunks(item)))
+    if meta:
+        return meta, "metadata"
+    key = (item.key or "").strip()
+    if key:
+        lead = rag_lead_text(cfg, key)
+        if lead:
+            from_pdf = extract_emails_from_text(lead)
+            if from_pdf:
+                return from_pdf, "rag_text"
+    return [], ""
 
 
 def load_contact_emails(cfg: Config) -> dict[str, list[str]]:
@@ -214,7 +271,7 @@ def build_reachout_rows(
     re_request: bool = False,
     manifest: Any | None = None,
 ) -> list[ReachoutRow]:
-    """One row per missing-PDF item. Metadata email beats Twenty."""
+    """One row per missing-PDF item. Metadata beats rag text beats Twenty."""
     from .handoff import list_missing_pdfs
     from .store import Manifest
     from .twenty import twenty_ready
@@ -229,7 +286,7 @@ def build_reachout_rows(
         by_key[m.key]
         for m in missing
         if m.key in by_key
-        and not emails_from_item(by_key[m.key])
+        and not emails_from_item(by_key[m.key], cfg)
         and not _email_from_cache(by_key[m.key], cache)
     ]
     if lookup and twenty_ready(cfg) and need_lookup:
@@ -241,9 +298,8 @@ def build_reachout_rows(
         item = by_key.get(miss.key)
         if item is None:
             continue
-        meta = emails_from_item(item)
+        meta, source = emails_from_item_with_source(cfg, item)
         email = meta[0] if meta else ""
-        source = "metadata" if email else ""
         if not email:
             email = _email_from_cache(item, cache)
             if email:

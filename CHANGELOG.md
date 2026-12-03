@@ -4,6 +4,11 @@ All notable user-facing changes. **1.0.0** locks the trust contract: required
 `paperful.run_report.v1` and `paperful.item.v1` keys are frozen (extra keys
 may still be added). See [releases](docs/releases.md).
 
+## Unreleased
+
+- **PDF correspondence emails (Twenty + reachout).** `owned_emails` and `reachout` read the first two pages of `state/rag/text/<key>.json` when ingest cached them (Frontiers-style `*CORRESPONDENCE` blocks). Zotero `extra`/`abstract`/`mailto:` still win. Reachout `email_source` may be `rag_text`.
+- **`paperful twenty ocean-sync`.** One Zotero collection (default: next descendant of `ocean/` via `state/nightshift-ocean-twenty-cursor.json`) → Twenty People. Unique match enriches; unique miss creates. Keywords include `zotero:<slug>`. `recentActivity` is the three newest items in that folder (Paperful-owned markdown; foreign text is left alone). Stamp `paperful-ocean-sync/YYYY-MM-DD` on `enrichmentModel` (REST does not write the SELECT `enrichmentStatus`). `--refresh` (default) skips People whose pubs hash already matches the ledger. Cursor advances only when apply has zero HTTP errors. Nightshift job: `~/Documents/nightshift/jobs/paperful-ocean-twenty/`. No mail.
+
 ## 1.9.10 — 2026-11-26
 
 - **Unreadable mirror folders.** A collection directory the mount cannot list (`EINVAL`, the same case `doctor` already skips) is skipped. The rest of the scope still loads.

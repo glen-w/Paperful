@@ -302,6 +302,64 @@ def twenty_sync_cmd(
     )
 
 
+@twenty_app.command("ocean-sync")
+def twenty_ocean_sync_cmd(
+    collection: list[str] = typer.Option(
+        [],
+        "--collection",
+        "-C",
+        help="One collection path. Omit to take the next ocean subcollection from the nightshift cursor.",
+    ),
+    parent: str = typer.Option(
+        "ocean",
+        "--parent",
+        help="Root collection whose descendants rotate nightly (ignored when -C is set).",
+    ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Create and enrich Twenty People. Default is dry-run.",
+    ),
+    limit: int = typer.Option(
+        0, "--limit", "-n", help="Only the first N person authors (0 = all)."
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", help="Skip confirm when --apply would create many People."
+    ),
+    refresh: bool = typer.Option(
+        True,
+        "--refresh/--no-refresh",
+        help="Recompute recentActivity even if the author is already in the ledger.",
+    ),
+    advance: bool = typer.Option(
+        True,
+        "--advance/--no-advance",
+        help="Advance the ocean cursor after a successful --apply (cursor mode only).",
+    ),
+    profile: str | None = ProfileOpt,
+    run_config: Path | None = RunConfigFileOpt,
+    config: Path | None = ConfigOpt,
+    fmt: str = AgentFormatOpt,
+) -> None:
+    """Authors in one ocean subcollection → Twenty (keywords, top-3 pubs, enrich)."""
+    from paperful.twenty_cmd import run_twenty_ocean_sync
+
+    run_twenty_ocean_sync(
+        console,
+        collection=collection,
+        parent=parent,
+        apply=apply,
+        limit=limit,
+        yes=yes,
+        refresh=refresh,
+        advance=advance,
+        profile=profile,
+        run_config=run_config,
+        config=config,
+        fmt=fmt,
+    )
+
+
 @app.command("ingest-dois")
 def ingest_dois_cmd(
     collection: list[str] = typer.Option(

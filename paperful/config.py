@@ -157,6 +157,7 @@ class Config:
     twenty_lookup_on_preflight: bool = False
     twenty_retry_max: int = 8
     twenty_retry_base_seconds: float = 1.0
+    twenty_min_interval_seconds: float = 0.15
     twenty_sync_note_title: str = "Paperful"
     twenty_provenance_keyword: str = "paperful"
     twenty_fetch_listing_max: int = 20

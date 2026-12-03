@@ -226,7 +226,8 @@ twenty_app = typer.Typer(
     no_args_is_help=True,
     help=(
         "Twenty CRM author lookup and sync (opt-in). "
-        "lookup is read-only. sync --apply writes People. Never sends mail."
+        "lookup is read-only. sync --apply writes People. "
+        "ocean-sync walks one ocean subcollection (nightshift). Never sends mail."
     ),
 )
 app.add_typer(twenty_app, name="twenty")

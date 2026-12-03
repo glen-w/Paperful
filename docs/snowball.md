@@ -786,6 +786,13 @@ Paperful talks to **People** in a workspace you already run. It needs
   `ocean-bbnj`), and a note titled Paperful. `--limit` caps the batch.
   Fifty or more creates ask on a terminal unless you pass `--yes`. A resume
   ledger under `state/twenty-sync/` skips fingerprints already written.
+- `paperful twenty ocean-sync --apply` is the ocean-library night path: one
+  subcollection (cursor under `state/nightshift-ocean-twenty-cursor.json`
+  unless `-C`), keyword `zotero:<slug>`, `recentActivity` (three newest items
+  in that folder), fill-empty email/homepage (Zotero metadata plus lead pages
+  of `state/rag/text/<key>.json` when present), `enrichmentModel` stamp
+  `paperful-ocean-sync/YYYY-MM-DD`. `--refresh` skips an author when the pubs
+  hash already matches the ledger. Ambiguous names stay skipped.
 - On fetch, `author_site` runs late (after open access and campus, before
   Scholar). The listing comes from a promoted pack, then the contact cache,
   then a capped live People lookup (`[twenty].fetch_listing_max`, default 20)

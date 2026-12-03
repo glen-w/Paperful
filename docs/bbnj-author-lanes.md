@@ -122,6 +122,7 @@ backend `ensure_collection_path`) then re-run add.
 | Booster | When | Command |
 | --- | --- | --- |
 | Twenty lookup/sync | CRM listings for ocean people | `paperful twenty lookup -C ocean/BBNJ --apply` then `twenty sync -C ocean/BBNJ --apply` |
+| Twenty ocean-sync (nightly) | One ocean subcollection per night | `paperful twenty ocean-sync --apply --yes` (cursor) or `-C ocean/BBNJ --no-advance`. Nightshift `paperful-ocean-twenty`. |
 | Write-back | After a real `author_site` attach | `run --twenty-writeback` (opt-in) |
 | Snowball preflight | BBNJ snowball profile | `snowball … --author-site-preflight` (SearXNG caps) |
 

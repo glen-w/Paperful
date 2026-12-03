@@ -570,6 +570,11 @@ def apply_twenty(raw: dict[str, Any], cfg: "Config") -> None:
                 lambda v: max(0.0, float(v)),
             ),
             (
+                "min_interval_seconds",
+                "twenty_min_interval_seconds",
+                lambda v: max(0.0, float(v)),
+            ),
+            (
                 "sync_note_title",
                 "twenty_sync_note_title",
                 lambda v: str(v).strip() or "Paperful",

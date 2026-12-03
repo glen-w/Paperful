@@ -73,7 +73,10 @@ bigger bet a year. Grey-host watching shipped (`search` / `search watch`);
 the bet now on the table is [systematic review](#after-17-sr). Comparison routing:
 [comparison.md](comparison.md); stage matrix:
 {ref}`paper factory stages <paper-factory-stages>`;
-packs: [v2 factory](#after-110-paper-factory).
+packs: [v2 factory](#after-110-paper-factory). The local
+`paperful factory` verb’s next operator UX bet (claim cards after framing
+options, not outline merge) is
+[factory argument proposals](#factory-claim-gate).
 
 (after-17-live-map)=
 ## After 1.7 (live map)
@@ -804,6 +807,9 @@ Not a calendar. Each line can be the last line.
 - Is there a real systematic review this year, or does SR-2 sit until
   there is one?
 - When is the Python 3.10 drop announced?
+- After argument/methods factory dogfood on the same corpora as lit-review
+  watches, does a [claim gate after options](#factory-claim-gate) beat outline
+  merge for draft spine?
 
 Older questions, with the answers we have, stay under
 [Open questions](#after-110-open-questions) so the history is readable.
@@ -1485,6 +1491,8 @@ Do not start these until testers ask, or until the main lane is boring.
   [Rewrite deepen](#rewrite-deepen-paperorchestra-patterns).
   Contributor note: a local `paperful factory` verb exists behind
   `[factory].enabled` (see `docs/developer-factory.md`).
+  Roadmap for operator pacing after options:
+  [argument proposals (second gate)](#factory-claim-gate).
   It is not public-facing copy. Offline gold-corpus contract tests, opt-in
   live Ollama (`PAPERFUL_LIVE_LLM=1`), and opt-in E2E (`PAPERFUL_E2E=1`)
   live on `local/factory`. Default CI stays fixture / fake-LLM only.
@@ -2434,6 +2442,102 @@ not the sentence’s `[@key]`.
    silence `vale_marinepolicy_requiredcompetinginterests` even when the phrase
    is absent. Revisit which drops apply **after** deterministic readiness
    checkers own submission placeholders.
+
+(factory-claim-gate)=
+### Factory: argument proposals (second gate after framing options)
+
+**Status:** roadmap. **Not** on the [live order](#after-17-order). Do not ship
+until dogfood has finished argument- and methods-shaped drafts on the **same**
+corpus as today’s lit-review watches (see **Dogfood gate** below).
+
+**Source:** operator discussion while watching the ocean/mCDR factory run
+`20261201T084558Z-d1ba72bc` (2026-12-01). Log:
+`assessments/2026-12-01-ocean-mcdr-factory.log`. Watch notes:
+`assessments/2026-12-01-ocean-mcdr-factory-watch.md`. When all three survivors
+look strong, the tempting fix is to **merge** their outlines; the sharper
+failure mode is **no owned spine** — a thematic tour with no claim the write
+pass must defend.
+
+**What the mCDR run showed.** Proposer surfaced three validated **approaches**
+(not three slices of one incomplete paper):
+
+| # | Framing (abbrev.) | Approach | Keys |
+| --- | --- | --- | --- |
+| 1 | Thematic science + law review | `review` | 36 |
+| 2 | Need a unified legal regime | `argument` | 16 |
+| 3 | Scientific/legal readiness critique | `methods` | 15 |
+
+With `--gates none`, auto-pick chose [1] because a “literature review of …”
+prompt is classified as narrative review and **must** pick `review` / `policy`
+(`paperful/factory/options.py`). The resulting draft recycled urgency/
+fragmentation/BBNJ scaffolding without an article-level **contribution**. A
+useful human comparator (Burns & Webb on BBNJ mCDR) is closer to **[2] with a
+controlled slice of [1]**: one legal thesis, technique inventory only where
+it serves ABMT/EIA — not [1]+[2]+[3] concatenated.
+
+**What exists today.** `continue --option N` picks a **genre-shaped outline**
+(`review` / `argument` / `methods` / `policy`). Strengthen freezes question +
+approach. Option titles can *sound* like claims (“Necessity of a Unified Legal
+Regime”) but write is not required to **defend** them, and review mode never
+has to state a review **contribution**. `--gates` can pause at `option`,
+`outline`, or `claims`; the `claims` gate is finish-time claim hygiene on
+sentences already written — it is **not** “which thesis are we writing?” See
+[factory.md](factory.md) and [developer-factory.md](developer-factory.md).
+
+**Proposed second gate (preferred over auto-weave).** After survivors validate,
+before strengthen/write:
+
+1. Emit **2–4 claim cards** — one sentence each: the contribution or thesis the
+   draft will own, which survivor option(s) and key sets would carry it, and
+   whether the spine is `review` (contribution = typology/gap map),
+   `argument` (normative thesis), or `methods` (readiness/overclaim critique).
+2. **Operator pause** (new gate name TBD; not a rename of today’s `claims`
+   gate) — pick **one** card (or explicitly pick two only when the card text
+   says how they nest).
+3. **Single outline** whose section jobs are *evidence for that claim*, not a
+   shelf tour. Review prompts still get a review frame, but the card states the
+   review contribution (“literature clusters into X; BBNJ is the instrument
+   that …”).
+
+Fail closed: if no card is chosen, `needs_human` — same spirit as fewer than
+two option survivors.
+
+**Optional hybrid / weave (parked behind claim gate).** An optional mode that
+merges multiple outlines with an LLM “through-line” is **not** the default fix.
+Under `--gates none`, merge tends to invent vague umbrellas (“integrating
+science and law”) — the auto-picked title on the mCDR run. Unioning survivor
+key sets (36 + 16 + 15) is another leakage path unless bind/relevance is tight
+first. If weave ever ships, shape it as **operator composition**: “spine is
+option 2; borrow section X from option 1” after a frozen claim card — not
+heading union on hands-off runs.
+
+**Dependencies (build order).**
+
+1. **Leakage / honest Methods / publish residue** — merged outlines on a dirty
+   bind pool produce a longer wrong paper, not a more integrated one.
+2. **Counterfactual dogfood** — on `ocean/mCDR`, `continue` the argument survivor
+   (or `--gates option` and pick [2]) and compare to Burns/Webb and the
+   thematic draft before coding a second gate.
+3. **Prompt-family coverage** — almost every long factory watch in-repo is
+   `Literature review of …` plus `--gates none`, which never drafts argument/
+   methods survivors. Until a few **human-picked** argument and methods runs
+   complete on the same shelves, it is unknown whether quality is limited by
+   outline fusion or by always writing the tour.
+
+**Acceptance (when implemented).**
+
+- Fixture: three survivors with different approaches → claim cards cite survivor
+  ids and key counts; picking card 2 rebinds strengthen to argument spine
+  without silently unioning all listed keys.
+- Live: operator can complete “I like 1’s coverage and 2’s punch; write 2 using
+  1’s technique map” via explicit card + optional borrow list, not implicit
+  merge.
+- No new gate bypasses passage-tied write rules or invents scoping-review
+  Methods.
+
+**Non-goals:** auto manuscript in public copy; best-of-N subsection picks;
+hosted co-author UX; replacing the default pause at framing options with silent
+merge when “all three look good.”
 
 (rewrite-deepen-paperorchestra-patterns)=
 ### Rewrite deepen (PaperOrchestra patterns; later)

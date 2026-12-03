@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,10 @@ from .snowball.authors import (
 )
 from .zot import Item
 
+OCEAN_CURSOR_SCHEMA = "paperful.ocean_twenty_cursor.v1"
+OCEAN_SYNC_STAMP_PREFIX = "paperful-ocean-sync"
+RECENT_ACTIVITY_HEADER = "Paperful ocean-sync"
+
 CONTACT_SCHEMA = "paperful.author_contact.v1"
 _PERSONAL = (
     "gmail.com",
@@ -48,6 +53,17 @@ Getter = Callable[[str, dict[str, str], dict[str, str]], Any]
 # Fail fast when CRM host is down; avoid multi-minute retry loops on SYN_SENT/half-open TCP.
 _TWENTY_CONNECT_S = 5.0
 _TWENTY_READ_S = 25.0
+# Default gap between REST calls when [twenty].min_interval_seconds is unset.
+_TWENTY_DEFAULT_MIN_INTERVAL_S = 0.15
+_last_twenty_call = 0.0
+
+
+def _twenty_min_interval_s(cfg: Config) -> float:
+    raw = getattr(cfg, "twenty_min_interval_seconds", _TWENTY_DEFAULT_MIN_INTERVAL_S)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return _TWENTY_DEFAULT_MIN_INTERVAL_S
 
 
 def _twenty_http_timeout() -> httpx.Timeout:
@@ -330,6 +346,12 @@ def twenty_request(
     sleeper: Callable[[float], None] | None = None,
 ) -> Any:
     """GET/POST/PATCH Twenty REST. Retries 429 and 5xx using Retry-After."""
+    global _last_twenty_call
+    now = time.monotonic()
+    wait = _twenty_min_interval_s(cfg) - (now - _last_twenty_call)
+    if wait > 0:
+        (sleeper or time.sleep)(wait)
+    _last_twenty_call = time.monotonic()
     url = urljoin(twenty_base_url(cfg) + "/", path.lstrip("/"))
     headers = _headers()
     retries = max(0, int(getattr(cfg, "twenty_retry_max", 8) or 0))
@@ -345,6 +367,13 @@ def twenty_request(
             code = exc.response.status_code if exc.response is not None else 0
             if code != 429 and code < 500:
                 raise
+            if code >= 500:
+                try:
+                    body_text = (exc.response.text or "") if exc.response is not None else ""
+                except Exception:
+                    body_text = ""
+                if "Data validation error" in body_text:
+                    raise
             if attempt >= retries:
                 raise
             headers_map = exc.response.headers if exc.response is not None else {}
@@ -490,6 +519,222 @@ def authors_from_items(items: list[Item]) -> list[PackAuthor]:
             seen.add(fp)
             out.append(PackAuthor(name=display, fingerprint=fp))
     return out
+
+
+def _creator_fingerprint(item: Item) -> list[tuple[str, str]]:
+    """``(fingerprint, display)`` for person creators on one item."""
+    rows: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    people = list(getattr(item, "creator_people", None) or [])
+    if people:
+        for person in people:
+            display = (person.display or "").strip()
+            if not display:
+                display = " ".join(
+                    part for part in (person.first, person.last) if part
+                ).strip()
+            fp = name_fingerprint(display)
+            if not fp or fp in seen:
+                continue
+            seen.add(fp)
+            rows.append((fp, display))
+        return rows
+    surnames = [s for s in (item.creator_surnames or []) if s]
+    if not surnames and item.first_author:
+        surnames = [item.first_author.strip()]
+    for i, raw in enumerate(surnames):
+        display = raw.strip()
+        if not display:
+            continue
+        if (
+            i == 0
+            and item.first_author
+            and " " in item.first_author.strip()
+            and item.first_author.strip().casefold().endswith(display.casefold())
+        ):
+            display = item.first_author.strip()
+        fp = name_fingerprint(display)
+        if not fp or fp in seen:
+            continue
+        seen.add(fp)
+        rows.append((fp, display))
+    return rows
+
+
+def _item_recency_key(item: Item) -> tuple[int, str, str]:
+    year = int(item.year) if item.year is not None else -1
+    return (year, item.date or "", item.date_added or "")
+
+
+@dataclass
+class AuthorWorks:
+    author: PackAuthor
+    items: list[Item] = field(default_factory=list)
+
+
+def authors_with_works(items: list[Item]) -> dict[str, AuthorWorks]:
+    """Person creators mapped to items in scope, newest first."""
+    by_fp: dict[str, AuthorWorks] = {}
+    for item in items:
+        for fp, display in _creator_fingerprint(item):
+            bucket = by_fp.get(fp)
+            if bucket is None:
+                bucket = AuthorWorks(author=PackAuthor(name=display, fingerprint=fp))
+                by_fp[fp] = bucket
+            bucket.items.append(item)
+    for bucket in by_fp.values():
+        bucket.items.sort(key=_item_recency_key, reverse=True)
+    return by_fp
+
+
+def format_recent_activity(works: list[Item], *, limit: int = 3) -> str:
+    """Markdown for Person ``recentActivity`` (Paperful-owned)."""
+    lines = [RECENT_ACTIVITY_HEADER]
+    for item in works[: max(0, limit)]:
+        year = str(item.year) if item.year else "n.d."
+        first = (item.first_author or "Unknown").strip() or "Unknown"
+        title = " ".join((item.title or "").split())
+        if len(title) > 120:
+            title = title[:117] + "..."
+        rest = (item.doi or item.publication_title or "").strip()
+        if rest:
+            lines.append(f"- {first} et al. ({year}) {title} — {rest}")
+        else:
+            lines.append(f"- {first} et al. ({year}) {title}")
+    return "\n".join(lines)
+
+
+def recent_activity_hash(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def paperful_owned_recent_activity(text: str) -> bool:
+    body = (text or "").strip()
+    if not body:
+        return True
+    return body.startswith(RECENT_ACTIVITY_HEADER) or OCEAN_SYNC_STAMP_PREFIX in body
+
+
+def ocean_sync_stamp(when: datetime | None = None) -> str:
+    day = (when or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    return f"{OCEAN_SYNC_STAMP_PREFIX}/{day}"
+
+
+def merge_enrichment_model(existing: str, stamp: str) -> str:
+    stamp = (stamp or "").strip()
+    parts = [
+        part.strip()
+        for part in re.split(r"[;,]", existing or "")
+        if part.strip()
+    ]
+    if stamp and not any(part.casefold() == stamp.casefold() for part in parts):
+        parts.append(stamp)
+    return ";".join(parts)
+
+
+def _ocean_tokens(cfg: Config, collection: str) -> list[str]:
+    tokens = _provenance_tokens(cfg, collection)
+    slug = pack_slug(collection) if collection else ""
+    if slug:
+        tag = f"zotero:{slug}"
+        if tag.casefold() not in {t.casefold() for t in tokens}:
+            tokens.append(tag)
+    return tokens
+
+
+def _skip_ocean_path(path: str) -> bool:
+    return "my pubs" in (path or "").casefold()
+
+
+def ocean_descendant_paths(backend: Any, parent: str = "ocean") -> list[str]:
+    """All collection paths under ``parent`` (not the parent itself)."""
+    cols = backend.collections()
+    root = backend.resolve_collection(parent)
+    prefix = root.path.rstrip("/") + "/"
+    out: list[str] = []
+    for col in cols.values():
+        path = getattr(col, "path", "") or ""
+        if not path.startswith(prefix):
+            continue
+        if _skip_ocean_path(path):
+            continue
+        out.append(path)
+    return sorted(set(out))
+
+
+def _cursor_path(cfg: Config) -> Path:
+    return cfg.state_dir / "nightshift-ocean-twenty-cursor.json"
+
+
+def ocean_tree_hash(paths: list[str]) -> str:
+    return hashlib.sha256("\n".join(paths).encode("utf-8")).hexdigest()[:16]
+
+
+def load_ocean_cursor(cfg: Config, paths: list[str], *, parent: str = "ocean") -> dict[str, Any]:
+    """Worklist + index. Rebuilds when the collection tree hash changes."""
+    dest = _cursor_path(cfg)
+    hashed = ocean_tree_hash(paths)
+    body: dict[str, Any] = {
+        "schema": OCEAN_CURSOR_SCHEMA,
+        "parent": parent,
+        "paths": list(paths),
+        "index": 0,
+        "tree_hash": hashed,
+        "updated": _now(),
+    }
+    if dest.is_file():
+        try:
+            existing = json.loads(dest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+        if (
+            isinstance(existing, dict)
+            and existing.get("tree_hash") == hashed
+            and existing.get("paths") == paths
+        ):
+            idx = int(existing.get("index") or 0)
+            if paths:
+                idx = idx % len(paths)
+            existing["index"] = idx
+            return existing
+        current = None
+        old_paths = existing.get("paths") if isinstance(existing, dict) else None
+        old_idx = int(existing.get("index") or 0) if isinstance(existing, dict) else 0
+        if isinstance(old_paths, list) and old_paths and 0 <= old_idx < len(old_paths):
+            current = old_paths[old_idx]
+        if current in paths:
+            body["index"] = paths.index(current)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    return body
+
+
+def save_ocean_cursor(cfg: Config, body: dict[str, Any]) -> Path:
+    dest = _cursor_path(cfg)
+    body = dict(body)
+    body["updated"] = _now()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    return dest
+
+
+def advance_ocean_cursor(cfg: Config, body: dict[str, Any]) -> dict[str, Any]:
+    paths = list(body.get("paths") or [])
+    if not paths:
+        return save_ocean_cursor(cfg, body) and body
+    idx = int(body.get("index") or 0)
+    body = dict(body)
+    body["index"] = (idx + 1) % len(paths)
+    save_ocean_cursor(cfg, body)
+    return body
+
+
+def current_ocean_path(body: dict[str, Any]) -> str:
+    paths = list(body.get("paths") or [])
+    if not paths:
+        return ""
+    idx = int(body.get("index") or 0) % len(paths)
+    return str(paths[idx])
 
 
 def contact_path(cfg: Config, fingerprint: str) -> Path:
@@ -644,6 +889,8 @@ class SyncAction:
     urls: list[str] = field(default_factory=list)
     author: PackAuthor | None = None
     note_id: str = ""
+    recent_activity: str = ""
+    recent_activity_hash: str = ""
 
 
 def _provenance_tokens(cfg: Config, collection: str) -> list[str]:
@@ -743,7 +990,13 @@ def _email_patch(hit: PersonHit, emails: list[str]) -> dict[str, Any] | None:
 
 
 def merge_person_patch(
-    hit: PersonHit, *, emails: list[str], urls: list[str], keywords: list[str]
+    hit: PersonHit,
+    *,
+    emails: list[str],
+    urls: list[str],
+    keywords: list[str],
+    recent_activity: str = "",
+    enrichment_stamp: str = "",
 ) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     email_body = _email_patch(hit, emails)
@@ -770,21 +1023,29 @@ def merge_person_patch(
     merged = merge_keywords(hit.keywords or _text(hit.raw.get("keywords")), keywords)
     if merged and merged != (hit.keywords or _text(hit.raw.get("keywords"))):
         patch["keywords"] = merged
+    existing_activity = _text(hit.raw.get("recentActivity"))
+    incoming = (recent_activity or "").strip()
+    if incoming and paperful_owned_recent_activity(existing_activity):
+        if incoming != existing_activity:
+            patch["recentActivity"] = incoming
+    stamp = (enrichment_stamp or "").strip()
+    if stamp and patch:
+        model = merge_enrichment_model(
+            _text(hit.raw.get("enrichmentModel")), stamp
+        )
+        if model != _text(hit.raw.get("enrichmentModel")):
+            patch["enrichmentModel"] = model
     return patch
 
 
-def owned_emails(items: list[Item], author: PackAuthor) -> list[str]:
+def owned_emails(cfg: Config, items: list[Item], author: PackAuthor) -> list[str]:
     """Emails that belong to this creator. A paper's single address stays on the first author."""
-    from .reachout import extract_emails_from_text
+    from .reachout import extract_emails_from_text, item_email_chunks
 
     found: list[str] = []
     fp = author.fingerprint
     for item in items:
-        chunks = [item.extra or "", item.abstract or ""]
-        url = (item.url or "").strip()
-        if url.lower().startswith("mailto:"):
-            chunks.append(url[7:].split("?", 1)[0])
-        emails = extract_emails_from_text("\n".join(chunks))
+        emails = extract_emails_from_text("\n".join(item_email_chunks(cfg, item)))
         if not emails:
             continue
         people = list(getattr(item, "creator_people", None) or [])
@@ -838,6 +1099,22 @@ def _done_fingerprints(path: Path) -> set[str]:
     return done
 
 
+def _last_activity_hashes(path: Path) -> dict[str, str]:
+    last: dict[str, str] = {}
+    if not path.is_file():
+        return last
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            body = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        fp = str(body.get("fingerprint") or "")
+        hashed = str(body.get("recent_activity_hash") or "")
+        if fp and hashed:
+            last[fp] = hashed
+    return last
+
+
 def _append_progress(path: Path, action: SyncAction) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {
@@ -847,6 +1124,8 @@ def _append_progress(path: Path, action: SyncAction) -> None:
         "twenty_id": action.twenty_id,
         "at": _now(),
     }
+    if action.recent_activity_hash:
+        row["recent_activity_hash"] = action.recent_activity_hash
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
 
@@ -956,7 +1235,7 @@ def plan_sync(
                 )
             )
             continue
-        emails = owned_emails(items, author)
+        emails = owned_emails(cfg, items, author)
         prior = load_contact(cfg, author.fingerprint) or {}
         cached_url = classify_listing_url(str(prior.get("website") or ""))
         urls = [cached_url] if cached_url else []
@@ -1032,8 +1311,151 @@ def plan_sync(
     return rows
 
 
+def plan_ocean_sync(
+    cfg: Config,
+    items: list[Item],
+    *,
+    collection: str = "",
+    limit: int = 0,
+    refresh: bool = True,
+    sender: Sender | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    getter: Getter | None = None,
+) -> list[SyncAction]:
+    """Plan People writes from one ocean subcollection. Refresh recomputes pubs."""
+    works = authors_with_works(items)
+    authors = [bucket.author for bucket in works.values()]
+    if limit and limit > 0:
+        authors = authors[:limit]
+    progress = _progress_path(cfg, collection)
+    hashes = _last_activity_hashes(progress) if refresh else {}
+    done = set() if refresh else _done_fingerprints(progress)
+    tokens = _ocean_tokens(cfg, collection)
+    stamp = ocean_sync_stamp()
+    rows = corporate_skips(items)
+    for author in authors:
+        bucket = works.get(author.fingerprint)
+        pubs = format_recent_activity(bucket.items if bucket else [])
+        hashed = recent_activity_hash(pubs)
+        if not refresh and author.fingerprint in done:
+            rows.append(
+                SyncAction(
+                    name=author.name,
+                    fingerprint=author.fingerprint,
+                    action="unchanged",
+                    note="already synced",
+                    author=author,
+                    recent_activity=pubs,
+                    recent_activity_hash=hashed,
+                )
+            )
+            continue
+        if refresh and hashes.get(author.fingerprint) == hashed:
+            rows.append(
+                SyncAction(
+                    name=author.name,
+                    fingerprint=author.fingerprint,
+                    action="unchanged",
+                    note="pubs unchanged",
+                    author=author,
+                    recent_activity=pubs,
+                    recent_activity_hash=hashed,
+                )
+            )
+            continue
+        emails = owned_emails(cfg, items, author)
+        prior = load_contact(cfg, author.fingerprint) or {}
+        cached_url = classify_listing_url(str(prior.get("website") or ""))
+        urls = [cached_url] if cached_url else []
+        try:
+            hit: PersonHit | None = None
+            if prior.get("twenty_id"):
+                hit = get_person(
+                    cfg, str(prior["twenty_id"]), sender=sender, sleeper=sleeper
+                )
+            if hit is None:
+                hits = _search(
+                    cfg, author, sender=sender, sleeper=sleeper, getter=getter
+                )
+                last, first = split_display_name(author.name)
+                hit = unique_match(hits, last, first)
+                if hit is None and len(hits) > 1:
+                    rows.append(
+                        SyncAction(
+                            name=author.name,
+                            fingerprint=author.fingerprint,
+                            action="ambiguous",
+                            note=f"{len(hits)} people",
+                            author=author,
+                            emails=emails,
+                            recent_activity=pubs,
+                            recent_activity_hash=hashed,
+                        )
+                    )
+                    continue
+            if hit is None:
+                rows.append(
+                    SyncAction(
+                        name=author.name,
+                        fingerprint=author.fingerprint,
+                        action="create",
+                        author=author,
+                        emails=emails,
+                        urls=urls,
+                        recent_activity=pubs,
+                        recent_activity_hash=hashed,
+                    )
+                )
+                continue
+            patch = merge_person_patch(
+                hit,
+                emails=emails,
+                urls=urls,
+                keywords=tokens,
+                recent_activity=pubs,
+                enrichment_stamp=stamp,
+            )
+            note_id = str(prior.get("note_id") or "")
+            action_name = "enrich" if patch or not note_id else "unchanged"
+            rows.append(
+                SyncAction(
+                    name=author.name,
+                    fingerprint=author.fingerprint,
+                    action=action_name,
+                    twenty_id=hit.twenty_id,
+                    hit=hit,
+                    emails=emails,
+                    urls=urls,
+                    author=author,
+                    note_id=note_id,
+                    note="" if patch else "fields already set",
+                    recent_activity=pubs,
+                    recent_activity_hash=hashed,
+                )
+            )
+        except httpx.HTTPError as exc:
+            rows.append(
+                SyncAction(
+                    name=author.name,
+                    fingerprint=author.fingerprint,
+                    action="miss-http",
+                    note=f"http error: {exc}",
+                    author=author,
+                    recent_activity=pubs,
+                    recent_activity_hash=hashed,
+                )
+            )
+    return rows
+
+
 def _create_body(
-    author: PackAuthor, emails: list[str], urls: list[str], keywords: str
+    author: PackAuthor,
+    emails: list[str],
+    urls: list[str],
+    keywords: str,
+    *,
+    recent_activity: str = "",
+    enrichment_stamp: str = "",
 ) -> dict[str, Any]:
     last, first = split_display_name(author.name)
     body: dict[str, Any] = {
@@ -1049,6 +1471,12 @@ def _create_body(
             homepage = _link_patch(homepage, url) or homepage
         if homepage:
             body["homepage"] = homepage
+    if recent_activity:
+        body["recentActivity"] = recent_activity
+    if enrichment_stamp:
+        # Twenty REST rejects SELECT writes ("Invalid options for field
+        # enrichmentStatus"). Stamp the text field only.
+        body["enrichmentModel"] = enrichment_stamp
     return body
 
 
@@ -1124,9 +1552,12 @@ def apply_sync_actions(
     collection: str = "",
     sender: Sender | None = None,
     sleeper: Callable[[float], None] | None = None,
+    tokens: list[str] | None = None,
+    stamp: str = "",
+    source: str = "twenty-sync",
 ) -> list[SyncAction]:
     """Create or enrich planned rows. Ambiguous and HTTP misses are left alone."""
-    tokens = _provenance_tokens(cfg, collection)
+    tokens = tokens if tokens is not None else _provenance_tokens(cfg, collection)
     keyword_text = merge_keywords("", tokens)
     progress = _progress_path(cfg, collection)
     for action in actions:
@@ -1139,7 +1570,12 @@ def apply_sync_actions(
                     "POST",
                     "rest/people",
                     body=_create_body(
-                        action.author, action.emails, action.urls, keyword_text
+                        action.author,
+                        action.emails,
+                        action.urls,
+                        keyword_text,
+                        recent_activity=action.recent_activity,
+                        enrichment_stamp=stamp,
                     ),
                     sender=sender,
                     sleeper=sleeper,
@@ -1158,7 +1594,12 @@ def apply_sync_actions(
             else:
                 hit = action.hit or PersonHit(twenty_id=action.twenty_id)
                 patch = merge_person_patch(
-                    hit, emails=action.emails, urls=action.urls, keywords=tokens
+                    hit,
+                    emails=action.emails,
+                    urls=action.urls,
+                    keywords=tokens,
+                    recent_activity=action.recent_activity,
+                    enrichment_stamp=stamp,
                 )
                 if patch and hit.twenty_id:
                     twenty_request(
@@ -1172,16 +1613,17 @@ def apply_sync_actions(
                     if "keywords" in patch:
                         hit.keywords = str(patch["keywords"])
                 action.twenty_id = hit.twenty_id
-            action.note_id = upsert_paperful_note(
-                cfg,
-                person_id=action.twenty_id,
-                note_id=action.note_id,
-                collection=collection,
-                action=action.action,
-                source="twenty-sync",
-                sender=sender,
-                sleeper=sleeper,
-            )
+            if source != "paperful-ocean-sync":
+                action.note_id = upsert_paperful_note(
+                    cfg,
+                    person_id=action.twenty_id,
+                    note_id=action.note_id,
+                    collection=collection,
+                    action=action.action,
+                    source=source,
+                    sender=sender,
+                    sleeper=sleeper,
+                )
             write_contact(
                 cfg,
                 action.author,
@@ -1194,7 +1636,16 @@ def apply_sync_actions(
             _append_progress(progress, action)
         except httpx.HTTPError as exc:
             action.action = "miss-http"
-            action.note = f"http error: {exc}"
+            detail = str(exc)
+            resp = getattr(exc, "response", None)
+            if resp is not None:
+                try:
+                    extra = (resp.text or "")[:400]
+                    if extra:
+                        detail = f"{exc} · {extra}"
+                except Exception:
+                    pass
+            action.note = f"http error: {detail}"
     return actions
 
 

@@ -542,12 +542,13 @@ which public instances can answer, is
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `[twenty].enabled` | `false` | Talk to a Twenty workspace. Needs env `TWENTY_API_KEY` and `[twenty].base_url` (or `TWENTY_BASE_URL`). `twenty lookup` does not write the CRM (`--apply` caches contacts and a proposed pack). `twenty sync --apply` creates or enriches People. `reachout` can read the cache. No mail |
+| `[twenty].enabled` | `false` | Talk to a Twenty workspace. Needs env `TWENTY_API_KEY` and `[twenty].base_url` (or `TWENTY_BASE_URL`). `twenty lookup` does not write the CRM (`--apply` caches contacts and a proposed pack). `twenty sync --apply` creates or enriches People. `twenty ocean-sync` is the nightly ocean-subcollection walk (`recentActivity` + `zotero:` keywords). `reachout` can read the cache. No mail |
 | `[twenty].lookup_on_preflight` | `false` | When Twenty is ready, add CRM websites to a snowball `--author-site-preflight` proposed pack. Does not call `sync` |
 | `[twenty].fetch_listing_max` | `20` | Live People website lookups per run after the contact cache, for the late `author_site` lane |
 | `[twenty].writeback_listings` | `false` | With `--twenty-writeback` on `run` or snowball preflight, append a SearXNG or author-site personal page onto a unique Person. Does not create People |
 | `[twenty].retry_max` | `8` | Retries after HTTP 429 or 5xx (`Retry-After`, else backoff from `retry_base_seconds`) |
 | `[twenty].retry_base_seconds` | `1` | Backoff base when the response has no `Retry-After` |
+| `[twenty].min_interval_seconds` | `0.15` | Minimum gap between Twenty REST calls in `twenty_request`. Match your host (self-hosted **500**/min → `0.15`; Twenty Cloud **100**/min → `0.7`) |
 | `[twenty].sync_note_title` | `Paperful` | Title of the note stamped on create and enrich |
 | `[twenty].provenance_keyword` | `paperful` | Keyword added beside the collection slug |
 | `[searxng].base_url` | `""` | Instance root, or `SEARXNG_BASE_URL`. Paperful calls `GET /search?format=json`. A public host works only when that instance enables JSON; otherwise run your own ([install](https://docs.searxng.org/admin/installation.html)) |

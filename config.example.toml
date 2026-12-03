@@ -343,6 +343,7 @@ mirror_failures_before_skip = 3
 # lookup_on_preflight = false    # with snowball --author-site-preflight; still proposed packs
 # retry_max = 8
 # retry_base_seconds = 1.0
+# min_interval_seconds = 0.15    # self-hosted ~500/min; Twenty Cloud ~0.7
 # sync_note_title = "Paperful"
 # provenance_keyword = "paperful"
 # fetch_listing_max = 20         # live People website lookups per run, after the cache

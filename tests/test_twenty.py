@@ -191,7 +191,9 @@ def test_authors_from_items_uses_given_names():
     assert {a.name for a in authors} == {"Ada Lovelace", "Charles Babbage"}
 
 
-def test_owned_email_stays_off_coauthor():
+def test_owned_email_stays_off_coauthor(cfg):
+    import json
+
     from paperful.twenty import owned_emails
     from paperful.snowball.authors import PackAuthor
     from paperful.zot import CreatorPerson
@@ -205,8 +207,28 @@ def test_owned_email_stays_off_coauthor():
     )
     ada = PackAuthor(name="Ada Lovelace", fingerprint="lovelace|a")
     charles = PackAuthor(name="Charles Babbage", fingerprint="babbage|c")
-    assert owned_emails([item], ada) == ["ada@univ.edu"]
-    assert owned_emails([item], charles) == []
+    assert owned_emails(cfg, [item], ada) == ["ada@univ.edu"]
+    assert owned_emails(cfg, [item], charles) == []
+
+    item2 = make_item(
+        key="RAGEM01",
+        extra="",
+        creator_people=[
+            CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace"),
+            CreatorPerson(first="Charles", last="Babbage", display="Charles Babbage"),
+        ],
+    )
+    text_dir = cfg.rag_dir / "text"
+    text_dir.mkdir(parents=True, exist_ok=True)
+    page = (
+        "CORRESPONDENCE Ada Lovelace\n"
+        "[ada.lead@univ.edu](mailto:ada.lead@univ.edu)\n"
+    )
+    (text_dir / "RAGEM01.json").write_text(
+        json.dumps({"pages": [page]}), encoding="utf-8"
+    )
+    assert owned_emails(cfg, [item2], ada) == ["ada.lead@univ.edu"]
+    assert owned_emails(cfg, [item2], charles) == []
 
 
 def test_twenty_request_retries_429(cfg, monkeypatch):
@@ -704,3 +726,250 @@ def test_preflight_searx_writeback_when_flag_on(cfg, monkeypatch):
         searx_getter=searx,
     )
     assert seen == ["https://lovelace.github.io/papers/a.pdf"]
+
+
+def test_format_recent_activity_top_three():
+    from paperful.twenty import authors_with_works, format_recent_activity
+    from paperful.zot import CreatorPerson
+
+    person = CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+    items = [
+        make_item(
+            key="A",
+            year=2020,
+            date="2020-01",
+            title="Old paper",
+            doi="10.1/old",
+            first_author="Lovelace",
+            creator_people=[person],
+        ),
+        make_item(
+            key="B",
+            year=2024,
+            date="2024-06",
+            title="Newest paper",
+            doi="10.1/new",
+            first_author="Lovelace",
+            creator_people=[person],
+        ),
+        make_item(
+            key="C",
+            year=2023,
+            date="2023-03",
+            title="Middle paper",
+            doi="10.1/mid",
+            first_author="Lovelace",
+            creator_people=[person],
+        ),
+        make_item(
+            key="D",
+            year=2019,
+            date="2019-01",
+            title="Oldest paper",
+            doi="10.1/oldest",
+            first_author="Lovelace",
+            creator_people=[person],
+        ),
+    ]
+    works = authors_with_works(items)
+    ada = next(iter(works.values()))
+    text = format_recent_activity(ada.items, limit=3)
+    assert text.startswith("Paperful ocean-sync")
+    assert "Newest paper" in text
+    assert "Middle paper" in text
+    assert "Old paper" in text
+    assert "Oldest paper" not in text
+
+
+def test_ocean_tokens_include_zotero_slug(cfg):
+    from paperful.twenty import _ocean_tokens
+
+    tokens = _ocean_tokens(cfg, "ocean/BBNJ")
+    assert "paperful" in tokens
+    assert "ocean-bbnj" in tokens
+    assert "zotero:ocean-bbnj" in tokens
+
+
+def test_merge_person_patch_recent_activity_fill_empty():
+    from paperful.twenty import PersonHit, merge_person_patch
+
+    hit = PersonHit(twenty_id="abc", raw={"recentActivity": ""})
+    pubs = "Paperful ocean-sync\n- Lovelace et al. (2024) Newest — 10.1/new"
+    patch = merge_person_patch(
+        hit,
+        emails=[],
+        urls=[],
+        keywords=["paperful", "zotero:ocean-bbnj"],
+        recent_activity=pubs,
+        enrichment_stamp="paperful-ocean-sync/2026-12-02",
+    )
+    assert patch["recentActivity"].startswith("Paperful ocean-sync")
+    assert "zotero:ocean-bbnj" in patch["keywords"]
+    assert "paperful-ocean-sync/2026-12-02" in patch["enrichmentModel"]
+    assert "enrichmentStatus" not in patch
+
+
+def test_merge_person_patch_does_not_clobber_foreign_recent_activity():
+    from paperful.twenty import PersonHit, merge_person_patch
+
+    hit = PersonHit(
+        twenty_id="abc",
+        raw={"recentActivity": "Posted on LinkedIn yesterday"},
+    )
+    patch = merge_person_patch(
+        hit,
+        emails=[],
+        urls=[],
+        keywords=[],
+        recent_activity="Paperful ocean-sync\n- x",
+        enrichment_stamp="paperful-ocean-sync/2026-12-02",
+    )
+    assert "recentActivity" not in patch
+
+
+def test_plan_ocean_sync_refresh_skips_same_hash(cfg, monkeypatch):
+    from paperful.twenty import (
+        format_recent_activity,
+        plan_ocean_sync,
+        recent_activity_hash,
+    )
+    from paperful.zot import CreatorPerson
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+    person = CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+    item = make_item(
+        creator_people=[person],
+        year=2024,
+        title="Newest paper",
+        doi="10.1/new",
+        first_author="Lovelace",
+    )
+    pubs = format_recent_activity([item])
+    hashed = recent_activity_hash(pubs)
+    progress = cfg.state_dir / "twenty-sync" / "ocean-bbnj.jsonl"
+    progress.parent.mkdir(parents=True)
+    progress.write_text(
+        json.dumps(
+            {
+                "fingerprint": "lovelace|a",
+                "action": "enrich",
+                "recent_activity_hash": hashed,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    called = []
+
+    def sender(method, url, headers, params, body):
+        called.append(method)
+        return {"data": {"people": []}}
+
+    rows = plan_ocean_sync(
+        cfg,
+        [item],
+        collection="ocean/BBNJ",
+        refresh=True,
+        sender=sender,
+        sleeper=lambda _s: None,
+    )
+    ada = next(row for row in rows if row.name == "Ada Lovelace")
+    assert ada.action == "unchanged"
+    assert ada.note == "pubs unchanged"
+    assert called == []
+
+
+def test_ocean_cursor_advances_and_rebuilds(cfg):
+    from paperful.twenty import (
+        advance_ocean_cursor,
+        current_ocean_path,
+        load_ocean_cursor,
+        ocean_descendant_paths,
+    )
+    from paperful.zot import Collection
+
+    class Backend:
+        def collections(self):
+            return {
+                "a": Collection(key="a", name="ocean", parent=None, path="ocean"),
+                "b": Collection(key="b", name="BBNJ", parent="a", path="ocean/BBNJ"),
+                "c": Collection(
+                    key="c", name="fisheries", parent="a", path="ocean/fisheries"
+                ),
+                "d": Collection(
+                    key="d", name="my pubs", parent="a", path="ocean/my pubs"
+                ),
+            }
+
+        def resolve_collection(self, spec):
+            return self.collections()["a"]
+
+    paths = ocean_descendant_paths(Backend())
+    assert paths == ["ocean/BBNJ", "ocean/fisheries"]
+    body = load_ocean_cursor(cfg, paths)
+    assert current_ocean_path(body) == "ocean/BBNJ"
+    body = advance_ocean_cursor(cfg, body)
+    assert current_ocean_path(body) == "ocean/fisheries"
+    body = advance_ocean_cursor(cfg, body)
+    assert current_ocean_path(body) == "ocean/BBNJ"
+    rebuilt = load_ocean_cursor(cfg, ["ocean/BBNJ", "ocean/meso", "ocean/fisheries"])
+    assert current_ocean_path(rebuilt) == "ocean/BBNJ"
+
+
+def test_plan_ocean_sync_creates_with_recent_activity(cfg, monkeypatch):
+    from paperful.twenty import apply_sync_actions, ocean_sync_stamp, plan_ocean_sync
+    from paperful.zot import CreatorPerson
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+    bodies = []
+
+    def sender(method, url, headers, params, body):
+        if method == "GET":
+            return {"data": {"people": []}}
+        if method == "POST" and url.endswith("/people"):
+            bodies.append(body)
+            return {
+                "data": {
+                    "id": "new-1",
+                    "name": body["name"],
+                    "keywords": body["keywords"],
+                }
+            }
+        if method == "POST" and url.endswith("/notes"):
+            return {"data": {"id": "note-1"}}
+        return {"data": {"id": "x"}}
+
+    item = make_item(
+        creator_people=[
+            CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+        ],
+        year=2024,
+        title="Newest paper",
+        doi="10.1/new",
+        first_author="Lovelace",
+    )
+    planned = plan_ocean_sync(
+        cfg, [item], collection="ocean/BBNJ", sender=sender, sleeper=lambda _s: None
+    )
+    ada = next(row for row in planned if row.name == "Ada Lovelace")
+    assert ada.action == "create"
+    assert "Newest paper" in ada.recent_activity
+    stamp = ocean_sync_stamp()
+    apply_sync_actions(
+        cfg,
+        planned,
+        collection="ocean/BBNJ",
+        sender=sender,
+        sleeper=lambda _s: None,
+        tokens=["paperful", "ocean-bbnj", "zotero:ocean-bbnj"],
+        stamp=stamp,
+        source="paperful-ocean-sync",
+    )
+    assert bodies[0]["recentActivity"].startswith("Paperful ocean-sync")
+    assert "zotero:ocean-bbnj" in bodies[0]["keywords"]
+    assert "enrichmentStatus" not in bodies[0]
+    assert stamp in bodies[0]["enrichmentModel"]
