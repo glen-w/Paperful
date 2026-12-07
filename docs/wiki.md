@@ -9,7 +9,10 @@ Ask remains one-off Q&A. Briefs remain HTML summaries. The wiki is the
 **persistent map**.
 
 `wiki ingest` needs `[llm]` (empty PDF text skips: `needs ocr`). It does
-not need `[rag]`. `[wiki].auto_ingest` also needs `[llm]`; the Ask lane
+not need `[rag]` enabled. When `state/rag/text/<KEY>.json` already holds
+pages for that held PDF (same file hash), ingest uses that cache — including
+hybrid/OCR extracts — instead of re-running the light parser. It does not
+run OCR itself. `[wiki].auto_ingest` also needs `[llm]`; the Ask lane
 additionally needs `[rag]`. Those switches stay off until you turn them
 on.
 
@@ -32,7 +35,8 @@ under `.history/`.
 
 Every kept body sentence must carry a factory marker `[@KEY, p. N]` and
 quote text that occurs on a held page (`filter_sentence` + `quote_in_text`).
-Empty PDF text skips (`needs ocr`). Concept pages exist only when **two**
+Empty PDF text skips (`needs ocr`) unless the RAG page cache already has
+text for that file. Concept pages exist only when **two**
 source pages name the same concept.
 
 ## CLI
@@ -47,6 +51,10 @@ paperful wiki lock sources/KEY.md -C ocean/BBNJ
 paperful wiki unlock sources/KEY.md -C ocean/BBNJ
 paperful wiki health -C ocean/BBNJ [--format json]
 ```
+
+`wiki ingest` prints a collection preamble, a spinner while it reads the
+mirror, then an `n/N` bar per item (title truncated like other long verbs).
+`--dry-run` keeps the preamble and count; it does not draw the bar.
 
 `health` writes a list-only pack under `health/<stamp>/` (orphans, missing
 `[[wikilinks]]`, sources without concepts, `needs_ocr`, `stale_fingerprint`,

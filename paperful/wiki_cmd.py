@@ -30,19 +30,34 @@ def run_wiki_ingest(
     config: Path | None,
 ) -> None:
     from . import cli_runtime as cli_mod
-    from .wiki.ingest import ingest_collection
+    from .wiki.ingest import ingest_collection, wiki_items
 
     coll = _need_collection(console, collection)
     cfg = cli_mod._cfg(config)
-    result = ingest_collection(
-        cfg,
-        coll,
-        keys=list(item) or None,
-        limit=limit,
-        force=force,
-        dry_run=dry_run,
-        stale=stale,
+    console.print(
+        f"Wiki ingest [bold]{escape(coll)}[/] — compiling held PDFs into markdown"
     )
+    with cli_mod._spinner("Reading the mirror…"):
+        items = wiki_items(
+            cfg,
+            coll,
+            keys=list(item) or None,
+            limit=limit,
+            stale=stale,
+        )
+    if dry_run:
+        result = ingest_collection(
+            cfg, coll, items=items, dry_run=True, force=force
+        )
+    else:
+        with cli_mod._item_progress() as progress:
+            result = ingest_collection(
+                cfg,
+                coll,
+                items=items,
+                force=force,
+                track=cli_mod._track(progress, "Wiki ingest"),
+            )
     console.print(
         f"Wiki ingest {escape(coll)}: wrote {result.wrote}, "
         f"skipped {result.skipped}, failed {result.failed}"

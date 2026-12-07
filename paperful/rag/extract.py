@@ -466,6 +466,32 @@ def text_cache_path(cfg: Config, key: str) -> Path:
     return cfg.rag_dir / "text" / f"{key}.json"
 
 
+def load_cached_pages(cfg: Config, key: str, path: Path) -> list[str] | None:
+    """Pages already on disk for this file. ``None`` when missing or stale.
+
+    Matches ``sha256`` of ``path`` so a replaced PDF is not cited from an old
+    extract. Parser name is ignored: hybrid/OCR cache is usable by wiki and
+    other light-parser verbs.
+    """
+    stored = load_json(text_cache_path(cfg, key))
+    if (
+        stored is None
+        or stored.get("schema") != TEXT_SCHEMA
+        or not isinstance(stored.get("pages"), list)
+    ):
+        return None
+    try:
+        sha = file_sha256(path)
+    except OSError:
+        return None
+    if stored.get("sha256") != sha:
+        return None
+    pages = [str(page) for page in stored["pages"]]
+    if not any(page.strip() for page in pages):
+        return None
+    return pages
+
+
 def cached_pages(
     cfg: Config, key: str, path: Path, sha256: str, parser: Parser
 ) -> list[str]:

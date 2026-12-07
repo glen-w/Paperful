@@ -11,6 +11,7 @@ import pytest
 
 import paperful.rag.extract as extract
 from paperful.rag.extract import (
+    TEXT_SCHEMA,
     DoclingParser,
     HybridParser,
     LightParser,
@@ -20,6 +21,7 @@ from paperful.rag.extract import (
     cached_pages,
     file_sha256,
     get_parser,
+    load_cached_pages,
     needs_ocr,
     routed_page_numbers,
     text_cache_path,
@@ -28,7 +30,7 @@ from paperful.rag.extract import (
     _ocr_language,
     _page_number,
 )
-from paperful.store import load_json
+from paperful.store import load_json, write_json
 
 BODY = "word " * 40  # 160 non-space characters
 
@@ -172,6 +174,36 @@ class _CountingParser:
     def pages(self, path):
         self.calls += 1
         return ["page one", "page two"]
+
+
+def _write_text_cache(cfg, key: str, sha: str, pages: list[str], parser: str = "hybrid"):
+    write_json(
+        text_cache_path(cfg, key),
+        {
+            "schema": TEXT_SCHEMA,
+            "key": key,
+            "sha256": sha,
+            "parser": parser,
+            "parser_version": 1,
+            "pages": pages,
+        },
+    )
+
+
+def test_load_cached_pages_returns_hybrid_text_for_same_file(cfg, tmp_path):
+    pdf = _blank_pdf(tmp_path / "a.pdf")
+    sha = file_sha256(pdf)
+    _write_text_cache(cfg, "KEY1", sha, ["hybrid page from ocr"])
+    assert load_cached_pages(cfg, "KEY1", pdf) == ["hybrid page from ocr"]
+
+
+def test_load_cached_pages_misses_when_sha_or_pages_empty(cfg, tmp_path):
+    pdf = _blank_pdf(tmp_path / "a.pdf")
+    _write_text_cache(cfg, "KEY1", "not-this-file", ["stale hybrid"])
+    assert load_cached_pages(cfg, "KEY1", pdf) is None
+    _write_text_cache(cfg, "KEY1", file_sha256(pdf), ["", "  \n"])
+    assert load_cached_pages(cfg, "KEY1", pdf) is None
+    assert load_cached_pages(cfg, "MISSING", pdf) is None
 
 
 def test_cached_pages_parses_once_per_content(cfg, tmp_path):

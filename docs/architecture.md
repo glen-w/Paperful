@@ -195,7 +195,7 @@ below.
 
 ## LLM layer (optional, local-first)
 
-[`paperful/llm/`](https://github.com/glen-w/Paperful/tree/main/paperful/llm) is a thin transport: `OllamaClient` (httpx to a loopback daemon by default), `LiteLLMClient` (import-gated behind `paperful[llm]`, keys from env), `NullLLMClient` when `[llm].enabled = false`. Verbs import only `paperful.llm`; `validate.py` / `preflight.py` fail before any network call. [`paperful/grounding.py`](../paperful/grounding.py) supplies PDF text disk-first (`out/`, then `state/pdf-cache/` via `export_pdf`) and a head+headings+tail budget slice.
+[`paperful/llm/`](https://github.com/glen-w/Paperful/tree/main/paperful/llm) is a thin transport: `OllamaClient` (httpx to a loopback daemon by default), `LiteLLMClient` (import-gated behind `paperful[llm]`, keys from env), `NullLLMClient` when `[llm].enabled = false`. Verbs import only `paperful.llm`; `validate.py` / `preflight.py` fail before any network call. [`paperful/grounding.py`](../paperful/grounding.py) supplies PDF text disk-first (`out/`, then `state/pdf-cache/` via `export_pdf`; per-page locators reuse `state/rag/text/<key>.json` when the file hash matches) and a head+headings+tail budget slice.
 
 | Verb | Gate | Output | Library write |
 | --- | --- | --- | --- |

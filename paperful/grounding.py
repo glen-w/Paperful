@@ -34,10 +34,22 @@ def pdf_pages_for(
     manifest: Manifest | None,
     backend: LibraryBackend | None,
 ) -> list[str]:
-    """Per-page text for locators. Empty list when the PDF cannot be read."""
+    """Per-page text for locators. Empty list when the PDF cannot be read.
+
+    Prefers ``state/rag/text/<key>.json`` when that cache was built for this
+    file (same SHA-256). Otherwise extracts with the light parser.
+    """
     path = ensure_pdf(cfg, item, manifest, backend)
     if not path or not path.is_file():
         return []
+    try:
+        from .rag.extract import load_cached_pages
+
+        cached = load_cached_pages(cfg, item.key, path)
+        if cached:
+            return cached
+    except Exception:
+        pass
     try:
         from .rag.extract import LightParser
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from ..config import Config
 from ..grounding import budget_slice, metadata_block, pdf_pages_for
 from ..llm.client import CompletionRequest
+from ..progress import Track
 from ..store import Manifest, items_from_mirror
 from ..zot import Item
 from .concepts import refresh_concepts, refresh_overview
@@ -41,6 +42,25 @@ class IngestResult:
     reasons: list[str] = field(default_factory=list)
 
 
+def wiki_items(
+    cfg: Config,
+    collection: str,
+    *,
+    keys: list[str] | None = None,
+    limit: int | None = None,
+    stale: bool = False,
+) -> list[Item]:
+    items = items_from_mirror(cfg.out_dir, [collection] if collection else None)
+    if keys:
+        wanted = {k for k in keys if k}
+        items = [it for it in items if it.key in wanted]
+    if stale:
+        items = [it for it in items if source_is_stale(cfg, collection, it)]
+    if limit is not None:
+        items = items[: max(0, int(limit))]
+    return items
+
+
 def ingest_collection(
     cfg: Config,
     collection: str,
@@ -52,17 +72,15 @@ def ingest_collection(
     stale: bool = False,
     complete: CompleteFn | None = None,
     concepts: bool | None = None,
+    track: Track | None = None,
+    items: list[Item] | None = None,
 ) -> IngestResult:
     if concepts is None:
         concepts = bool(getattr(cfg, "wiki_concepts", True))
-    items = items_from_mirror(cfg.out_dir, [collection] if collection else None)
-    if keys:
-        wanted = {k for k in keys if k}
-        items = [it for it in items if it.key in wanted]
-    if stale:
-        items = [it for it in items if source_is_stale(cfg, collection, it)]
-    if limit is not None:
-        items = items[: max(0, int(limit))]
+    if items is None:
+        items = wiki_items(
+            cfg, collection, keys=keys, limit=limit, stale=stale
+        )
     result = IngestResult()
     if dry_run:
         result.reasons.append(f"would ingest {len(items)} items")
@@ -70,7 +88,8 @@ def ingest_collection(
         return result
     root = prepare_root(cfg, collection)
     manifest = Manifest(cfg.manifest_path)
-    for item in items:
+    rows = track(items) if track is not None else items
+    for item in rows:
         status, why = ingest_source(
             cfg,
             collection,

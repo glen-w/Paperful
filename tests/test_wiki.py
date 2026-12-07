@@ -143,6 +143,53 @@ def test_ingest_stub_complete_keeps_marked_sentence(tmp_path, monkeypatch):
     assert page.meta.get("prompt_sha")
 
 
+def test_ingest_uses_rag_text_cache_when_pdf_has_no_layer(tmp_path, monkeypatch):
+    from pypdf import PdfWriter
+    from tests.conftest import make_item
+    from paperful.rag.extract import TEXT_SCHEMA, file_sha256, text_cache_path
+    from paperful.store import write_json
+    from paperful.wiki.ingest import ingest_source
+    from paperful.wiki.paths import wiki_dir
+
+    cfg = Config(out_dir=tmp_path / "out", state_dir=tmp_path / "state")
+    cfg.llm_enabled = True
+    pdf = tmp_path / "out" / "AAAA1111.pdf"
+    pdf.parent.mkdir(parents=True)
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(pdf)
+    item = make_item(
+        key="AAAA1111",
+        collection_paths=["ocean"],
+        pdf_path=str(pdf),
+        has_pdf=True,
+    )
+    hay = "the marsh stores carbon in peat"
+    write_json(
+        text_cache_path(cfg, "AAAA1111"),
+        {
+            "schema": TEXT_SCHEMA,
+            "key": "AAAA1111",
+            "sha256": file_sha256(pdf),
+            "parser": "hybrid",
+            "parser_version": 1,
+            "pages": [hay],
+        },
+    )
+    status, why = ingest_source(
+        cfg,
+        "ocean",
+        item,
+        complete=lambda _p: (
+            "The marsh stores carbon in peat [@AAAA1111, p. 1].\nCONCEPTS: blue-carbon\n"
+        ),
+    )
+    assert status == "wrote", why
+    page = read_page(wiki_dir(cfg, "ocean"), "sources/AAAA1111.md")
+    assert page is not None
+    assert "[@AAAA1111, p. 1]" in page.body
+
+
 def test_ingest_receipts_only_skips_without_html(tmp_path, monkeypatch):
     from tests.conftest import make_item
     from paperful.wiki.ingest import ingest_source
@@ -284,6 +331,8 @@ def test_wiki_cli_needs_collection_and_status_lock_health(tmp_path):
         ["wiki", "ingest", "-C", "ocean", "--dry-run", "--config", str(cfg)],
     )
     assert dry.exit_code == 0
+    assert "Wiki ingest" in dry.output
+    assert "compiling held PDFs" in dry.output
     assert "wrote" in dry.output
 
     root = tmp_path / "state" / "wiki" / "ocean"
@@ -365,6 +414,36 @@ def test_health_pack_extra_kinds(tmp_path):
     assert "ungrounded_output" in kinds
     assert "tension" in kinds
     assert "dropped_heavy" in kinds
+
+
+def test_ingest_collection_track_none_unchanged(tmp_path, monkeypatch):
+    from tests.conftest import make_item
+    from paperful.wiki.ingest import ingest_collection
+
+    cfg = Config(out_dir=tmp_path / "out", state_dir=tmp_path / "state")
+    seen: list[str] = []
+
+    def track(rows):
+        for row in rows:
+            seen.append(row.key)
+            yield row
+
+    monkeypatch.setattr(
+        "paperful.wiki.ingest.items_from_mirror",
+        lambda *_a, **_k: [make_item(key="AAAA1111", collection_paths=["ocean"])],
+    )
+    monkeypatch.setattr(
+        "paperful.wiki.ingest.ingest_source",
+        lambda *_a, **_k: ("wrote", ""),
+    )
+    monkeypatch.setattr("paperful.wiki.ingest.refresh_concepts", lambda *_a, **_k: None)
+    monkeypatch.setattr("paperful.wiki.ingest.refresh_overview", lambda *_a, **_k: None)
+    result = ingest_collection(cfg, "ocean", track=track, concepts=False)
+    assert seen == ["AAAA1111"]
+    assert result.wrote == 1
+    silent = ingest_collection(cfg, "ocean", dry_run=True, track=None)
+    assert silent.wrote == 1
+    assert "would ingest 1" in silent.reasons[0]
 
 
 def test_ingest_stale_filters_items(tmp_path, monkeypatch):

@@ -6,6 +6,9 @@ may still be added). See [releases](docs/releases.md).
 
 ## Unreleased
 
+- **`wiki ingest` live progress.** Collection preamble, mirror-read spinner, then `n/N` per-item bar (same helpers as `rag ingest`). `--dry-run` stays count-only.
+- **Wiki ingest reuses RAG page cache.** `wiki ingest` (and other `pdf_pages_for` verbs) read `state/rag/text/<KEY>.json` when that extract matches the held PDF’s SHA-256, instead of re-parsing with the light extractor. Scans that index already OCR’d no longer skip as `needs ocr` solely because native PDF text is empty. Wiki still does not run OCR and still does not require `[rag].enabled`.
+
 ## 1.9.12 — 2026-12-07
 
 - **Collection wiki.** Markdown under `state/wiki/<slug>/` (Obsidian-readable). CLI `paperful wiki ingest|status|show|grep|history|lock|unlock|health`. Workbench **Wiki** tab after Library. Receipt bar fail-closed (empty hay, unmarked overview). Health pack is list-only (`needs_ocr`, stale, ungrounded, tensions). Opt-in `[wiki].auto_ingest` files Ask (`[@key]` or unique `(Author, p. N)` from RAG pages), receipt-backed summarize, digest, and factory drafts (copied as-is and locked) without failing the parent verb. Read-only MCP `wiki_list` / `wiki_get`. See [wiki.md](docs/wiki.md).
