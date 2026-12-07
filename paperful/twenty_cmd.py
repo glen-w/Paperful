@@ -276,19 +276,18 @@ def run_twenty_ocean_sync(
     config: Any,
     fmt: Any,
 ) -> None:
-    """Walk one ocean subcollection into Twenty. Uses the nightshift cursor unless -C."""
+    """Walk one ocean subcollection into Twenty. Uses the rotation cursor unless -C."""
     from . import cli_runtime as cli_mod
 
     from .agent_json import EXIT_PARTIAL, envelope
     from .twenty import (
         _ocean_tokens,
         advance_ocean_cursor,
-        apply_sync_actions,
         current_ocean_path,
         load_ocean_cursor,
         ocean_descendant_paths,
         ocean_sync_stamp,
-        plan_ocean_sync,
+        run_ocean_sync,
         twenty_ready,
     )
 
@@ -334,6 +333,7 @@ def run_twenty_ocean_sync(
         year_from=None,
         year_to=None,
         item_type=[],
+        json_out=json_out,
     )
     if not loaded.items:
         console.print(f"[yellow]No items in scope ({label}).[/]")
@@ -359,33 +359,57 @@ def run_twenty_ocean_sync(
             human=lambda: None,
         )
         return
-    actions = plan_ocean_sync(
-        cfg, loaded.items, collection=label, limit=limit, refresh=refresh
-    )
-    creates = [row for row in actions if row.action == "create"]
-    if apply and len(creates) >= 50 and not yes:
+    if apply and not yes:
         import sys
 
         if not sys.stdin.isatty():
-            console.print(
-                f"[red]{len(creates)} People would be created.[/] Pass --yes to confirm."
-            )
+            console.print("[red]Pass --yes to apply ocean-sync.[/]")
             raise typer.Exit(1)
-        if not typer.confirm(f"Create {len(creates)} Twenty People?"):
+        if not typer.confirm("Write Twenty People for this folder?"):
             raise typer.Exit(1)
     stamp = ocean_sync_stamp()
     tokens = _ocean_tokens(cfg, label)
-    if apply:
-        actions = apply_sync_actions(
+    # Heartbeats on stderr so --format json keeps stdout as the agent envelope.
+    log = Console(stderr=True, highlight=False)
+    log.print(
+        f"{label} · {len(loaded.items)} item(s) · "
+        f"{'apply' if apply else 'dry-run'}"
+    )
+    from .progress import tracker
+
+    last_beat = time.monotonic()
+
+    def on_row(action: Any, n: int, total: int) -> None:
+        nonlocal last_beat
+        noisy = action.action in {"create", "enrich", "error", "miss-http"}
+        now = time.monotonic()
+        if noisy or n == 1 or n == total or (now - last_beat) >= 30:
+            log.print(f"{n}/{total} {action.action} · {action.name}")
+            last_beat = now
+
+    with cli_mod._item_progress(json_out=json_out) as progress:
+        track = tracker(
+            progress,
+            "People",
+            label=lambda a: (getattr(a, "name", None) or "")[:48],
+        )
+        actions = run_ocean_sync(
             cfg,
-            actions,
+            loaded.items,
             collection=label,
+            limit=limit,
+            refresh=refresh,
+            apply=apply,
             tokens=tokens,
             stamp=stamp,
             source="paperful-ocean-sync",
+            track=track,
+            on_row=on_row,
         )
     wrote = sum(1 for row in actions if row.note == "wrote")
-    failed = sum(1 for row in actions if row.action == "miss-http")
+    failed = sum(
+        1 for row in actions if row.action in {"miss-http", "error"}
+    )
     if apply and advance and cursor_body is not None and failed == 0:
         advance_ocean_cursor(cfg, cursor_body)
 
@@ -430,6 +454,7 @@ def run_twenty_ocean_sync(
                 1 for row in actions if row.action == "skip-corporate"
             ),
             "http_errors": failed,
+            "errors": sum(1 for row in actions if row.action == "error"),
             "items": len(loaded.items),
             "collection": label,
         },

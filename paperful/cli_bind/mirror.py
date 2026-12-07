@@ -308,7 +308,7 @@ def twenty_ocean_sync_cmd(
         [],
         "--collection",
         "-C",
-        help="One collection path. Omit to take the next ocean subcollection from the nightshift cursor.",
+        help="One collection path. Omit to take the next ocean subcollection from the rotation cursor.",
     ),
     parent: str = typer.Option(
         "ocean",
@@ -700,7 +700,7 @@ def run_report_counts_cmd(
         help="paperful run report JSON from state/runs/",
     ),
 ) -> None:
-    """One-line counts summary for Nightshift index lines."""
+    """One-line counts summary for cron index lines."""
     from paperful.report_cmd import run_report_counts
 
     run_report_counts(

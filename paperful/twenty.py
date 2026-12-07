@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
@@ -662,8 +664,23 @@ def ocean_descendant_paths(backend: Any, parent: str = "ocean") -> list[str]:
     return sorted(set(out))
 
 
+_OCEAN_CURSOR_FILE = "ocean-twenty-cursor.json"
+_LEGACY_OCEAN_CURSOR_FILES = ("nightshift-ocean-twenty-cursor.json",)
+
+
 def _cursor_path(cfg: Config) -> Path:
-    return cfg.state_dir / "nightshift-ocean-twenty-cursor.json"
+    return cfg.state_dir / _OCEAN_CURSOR_FILE
+
+
+def _read_cursor_path(cfg: Config) -> Path:
+    primary = _cursor_path(cfg)
+    if primary.is_file():
+        return primary
+    for name in _LEGACY_OCEAN_CURSOR_FILES:
+        legacy = cfg.state_dir / name
+        if legacy.is_file():
+            return legacy
+    return primary
 
 
 def ocean_tree_hash(paths: list[str]) -> str:
@@ -672,7 +689,8 @@ def ocean_tree_hash(paths: list[str]) -> str:
 
 def load_ocean_cursor(cfg: Config, paths: list[str], *, parent: str = "ocean") -> dict[str, Any]:
     """Worklist + index. Rebuilds when the collection tree hash changes."""
-    dest = _cursor_path(cfg)
+    read_path = _read_cursor_path(cfg)
+    write_path = _cursor_path(cfg)
     hashed = ocean_tree_hash(paths)
     body: dict[str, Any] = {
         "schema": OCEAN_CURSOR_SCHEMA,
@@ -682,9 +700,9 @@ def load_ocean_cursor(cfg: Config, paths: list[str], *, parent: str = "ocean") -
         "tree_hash": hashed,
         "updated": _now(),
     }
-    if dest.is_file():
+    if read_path.is_file():
         try:
-            existing = json.loads(dest.read_text(encoding="utf-8"))
+            existing = json.loads(read_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             existing = {}
         if (
@@ -696,6 +714,15 @@ def load_ocean_cursor(cfg: Config, paths: list[str], *, parent: str = "ocean") -
             if paths:
                 idx = idx % len(paths)
             existing["index"] = idx
+            if read_path != write_path:
+                write_path.parent.mkdir(parents=True, exist_ok=True)
+                write_path.write_text(
+                    json.dumps(existing, indent=2) + "\n", encoding="utf-8"
+                )
+                try:
+                    read_path.unlink()
+                except OSError:
+                    pass
             return existing
         current = None
         old_paths = existing.get("paths") if isinstance(existing, dict) else None
@@ -704,8 +731,13 @@ def load_ocean_cursor(cfg: Config, paths: list[str], *, parent: str = "ocean") -
             current = old_paths[old_idx]
         if current in paths:
             body["index"] = paths.index(current)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    write_path.parent.mkdir(parents=True, exist_ok=True)
+    write_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    if read_path != write_path and read_path.is_file():
+        try:
+            read_path.unlink()
+        except OSError:
+            pass
     return body
 
 
@@ -881,7 +913,7 @@ def lookup_authors(
 class SyncAction:
     name: str
     fingerprint: str
-    action: str  # enrich | create | ambiguous | miss-http | skip-corporate | unchanged
+    action: str  # enrich | create | ambiguous | miss-http | skip-corporate | unchanged | error
     note: str = ""
     twenty_id: str = ""
     hit: PersonHit | None = None
@@ -1064,7 +1096,8 @@ def owned_emails(cfg: Config, items: list[Item], author: PackAuthor) -> list[str
             )
             if name_fingerprint(display) != fp:
                 continue
-            first = (person.first or "").split()[0].lower()
+            first_bits = (person.first or "").split()
+            first = first_bits[0].lower() if first_bits else ""
             last = (person.last or "").lower()
             matched: list[str] = []
             for email in emails:
@@ -1081,6 +1114,40 @@ def owned_emails(cfg: Config, items: list[Item], author: PackAuthor) -> list[str
 
 def _progress_path(cfg: Config, collection: str) -> Path:
     return cfg.state_dir / "twenty-sync" / f"{pack_slug(collection) or 'library'}.jsonl"
+
+
+def _progress_csv_path(cfg: Config, collection: str) -> Path:
+    return cfg.state_dir / "twenty-sync" / f"{pack_slug(collection) or 'library'}.csv"
+
+
+_CSV_FIELDS = (
+    "fingerprint",
+    "name",
+    "action",
+    "emails",
+    "twenty_id",
+    "note",
+)
+
+
+def _append_csv_row(path: Path, action: SyncAction) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not path.is_file() or path.stat().st_size == 0
+    with path.open("a", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=_CSV_FIELDS)
+        if new_file:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "fingerprint": action.fingerprint,
+                "name": action.name,
+                "action": action.action,
+                "emails": ";".join(action.emails),
+                "twenty_id": action.twenty_id,
+                "note": (action.note or "")[:500],
+            }
+        )
+        fh.flush()
 
 
 def _done_fingerprints(path: Path) -> set[str]:
@@ -1311,6 +1378,100 @@ def plan_sync(
     return rows
 
 
+def _plan_one_ocean_author(
+    cfg: Config,
+    items: list[Item],
+    author: PackAuthor,
+    *,
+    pubs: str,
+    hashed: str,
+    hash_unchanged: bool,
+    already_synced: bool,
+    tokens: list[str],
+    stamp: str,
+    sender: Sender | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    getter: Getter | None = None,
+) -> SyncAction:
+    if already_synced:
+        return SyncAction(
+            name=author.name,
+            fingerprint=author.fingerprint,
+            action="unchanged",
+            note="already synced",
+            author=author,
+            recent_activity=pubs,
+            recent_activity_hash=hashed,
+        )
+    emails = owned_emails(cfg, items, author)
+    prior = load_contact(cfg, author.fingerprint) or {}
+    cached_url = classify_listing_url(str(prior.get("website") or ""))
+    urls = [cached_url] if cached_url else []
+    if hash_unchanged and not emails and not urls:
+        return SyncAction(
+            name=author.name,
+            fingerprint=author.fingerprint,
+            action="unchanged",
+            note="pubs unchanged",
+            author=author,
+            recent_activity=pubs,
+            recent_activity_hash=hashed,
+        )
+    hit: PersonHit | None = None
+    if prior.get("twenty_id"):
+        hit = get_person(cfg, str(prior["twenty_id"]), sender=sender, sleeper=sleeper)
+    if hit is None:
+        hits = _search(cfg, author, sender=sender, sleeper=sleeper, getter=getter)
+        last, first = split_display_name(author.name)
+        hit = unique_match(hits, last, first)
+        if hit is None and len(hits) > 1:
+            return SyncAction(
+                name=author.name,
+                fingerprint=author.fingerprint,
+                action="ambiguous",
+                note=f"{len(hits)} people",
+                author=author,
+                emails=emails,
+                recent_activity=pubs,
+                recent_activity_hash=hashed,
+            )
+    if hit is None:
+        return SyncAction(
+            name=author.name,
+            fingerprint=author.fingerprint,
+            action="create",
+            author=author,
+            emails=emails,
+            urls=urls,
+            recent_activity=pubs,
+            recent_activity_hash=hashed,
+        )
+    patch = merge_person_patch(
+        hit,
+        emails=emails,
+        urls=urls,
+        keywords=tokens,
+        recent_activity=pubs,
+        enrichment_stamp=stamp,
+    )
+    note_id = str(prior.get("note_id") or "")
+    action_name = "enrich" if patch or not note_id else "unchanged"
+    return SyncAction(
+        name=author.name,
+        fingerprint=author.fingerprint,
+        action=action_name,
+        twenty_id=hit.twenty_id,
+        hit=hit,
+        emails=emails,
+        urls=urls,
+        author=author,
+        note_id=note_id,
+        note="" if patch else "fields already set",
+        recent_activity=pubs,
+        recent_activity_hash=hashed,
+    )
+
+
 def plan_ocean_sync(
     cfg: Config,
     items: list[Item],
@@ -1323,6 +1484,37 @@ def plan_ocean_sync(
     getter: Getter | None = None,
 ) -> list[SyncAction]:
     """Plan People writes from one ocean subcollection. Refresh recomputes pubs."""
+    return run_ocean_sync(
+        cfg,
+        items,
+        collection=collection,
+        limit=limit,
+        refresh=refresh,
+        apply=False,
+        sender=sender,
+        sleeper=sleeper,
+        getter=getter,
+    )
+
+
+def run_ocean_sync(
+    cfg: Config,
+    items: list[Item],
+    *,
+    collection: str = "",
+    limit: int = 0,
+    refresh: bool = True,
+    apply: bool = False,
+    sender: Sender | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    getter: Getter | None = None,
+    tokens: list[str] | None = None,
+    stamp: str = "",
+    source: str = "paperful-ocean-sync",
+    track: Callable[[Iterable[Any]], Iterator[Any]] | None = None,
+    on_row: Callable[[SyncAction, int, int], None] | None = None,
+) -> list[SyncAction]:
+    """Plan (and optionally apply) one author at a time. Errors skip to the next."""
     works = authors_with_works(items)
     authors = [bucket.author for bucket in works.values()]
     if limit and limit > 0:
@@ -1330,122 +1522,79 @@ def plan_ocean_sync(
     progress = _progress_path(cfg, collection)
     hashes = _last_activity_hashes(progress) if refresh else {}
     done = set() if refresh else _done_fingerprints(progress)
-    tokens = _ocean_tokens(cfg, collection)
-    stamp = ocean_sync_stamp()
-    rows = corporate_skips(items)
-    for author in authors:
+    tokens = tokens if tokens is not None else _ocean_tokens(cfg, collection)
+    stamp = stamp or ocean_sync_stamp()
+    rows: list[SyncAction] = []
+    csv_path = _progress_csv_path(cfg, collection)
+    for skip in corporate_skips(items):
+        rows.append(skip)
+        if apply:
+            _append_csv_row(csv_path, skip)
+    total = len(authors)
+    loop = track(authors) if track else authors
+    n = 0
+    for author in loop:
+        n += 1
         bucket = works.get(author.fingerprint)
         pubs = format_recent_activity(bucket.items if bucket else [])
         hashed = recent_activity_hash(pubs)
-        if not refresh and author.fingerprint in done:
-            rows.append(
-                SyncAction(
-                    name=author.name,
-                    fingerprint=author.fingerprint,
-                    action="unchanged",
-                    note="already synced",
-                    author=author,
-                    recent_activity=pubs,
-                    recent_activity_hash=hashed,
-                )
-            )
-            continue
+        already = (not refresh) and author.fingerprint in done
         hash_unchanged = bool(refresh and hashes.get(author.fingerprint) == hashed)
-        emails = owned_emails(cfg, items, author)
-        prior = load_contact(cfg, author.fingerprint) or {}
-        cached_url = classify_listing_url(str(prior.get("website") or ""))
-        urls = [cached_url] if cached_url else []
-        if hash_unchanged and not emails and not urls:
-            rows.append(
-                SyncAction(
-                    name=author.name,
-                    fingerprint=author.fingerprint,
-                    action="unchanged",
-                    note="pubs unchanged",
-                    author=author,
-                    recent_activity=pubs,
-                    recent_activity_hash=hashed,
-                )
-            )
-            continue
         try:
-            hit: PersonHit | None = None
-            if prior.get("twenty_id"):
-                hit = get_person(
-                    cfg, str(prior["twenty_id"]), sender=sender, sleeper=sleeper
-                )
-            if hit is None:
-                hits = _search(
-                    cfg, author, sender=sender, sleeper=sleeper, getter=getter
-                )
-                last, first = split_display_name(author.name)
-                hit = unique_match(hits, last, first)
-                if hit is None and len(hits) > 1:
-                    rows.append(
-                        SyncAction(
-                            name=author.name,
-                            fingerprint=author.fingerprint,
-                            action="ambiguous",
-                            note=f"{len(hits)} people",
-                            author=author,
-                            emails=emails,
-                            recent_activity=pubs,
-                            recent_activity_hash=hashed,
-                        )
-                    )
-                    continue
-            if hit is None:
-                rows.append(
-                    SyncAction(
-                        name=author.name,
-                        fingerprint=author.fingerprint,
-                        action="create",
-                        author=author,
-                        emails=emails,
-                        urls=urls,
-                        recent_activity=pubs,
-                        recent_activity_hash=hashed,
-                    )
-                )
-                continue
-            patch = merge_person_patch(
-                hit,
-                emails=emails,
-                urls=urls,
-                keywords=tokens,
-                recent_activity=pubs,
-                enrichment_stamp=stamp,
-            )
-            note_id = str(prior.get("note_id") or "")
-            action_name = "enrich" if patch or not note_id else "unchanged"
-            rows.append(
-                SyncAction(
-                    name=author.name,
-                    fingerprint=author.fingerprint,
-                    action=action_name,
-                    twenty_id=hit.twenty_id,
-                    hit=hit,
-                    emails=emails,
-                    urls=urls,
-                    author=author,
-                    note_id=note_id,
-                    note="" if patch else "fields already set",
-                    recent_activity=pubs,
-                    recent_activity_hash=hashed,
-                )
+            action = _plan_one_ocean_author(
+                cfg,
+                items,
+                author,
+                pubs=pubs,
+                hashed=hashed,
+                hash_unchanged=hash_unchanged,
+                already_synced=already,
+                tokens=tokens,
+                stamp=stamp,
+                sender=sender,
+                sleeper=sleeper,
+                getter=getter,
             )
         except httpx.HTTPError as exc:
-            rows.append(
-                SyncAction(
-                    name=author.name,
-                    fingerprint=author.fingerprint,
-                    action="miss-http",
-                    note=f"http error: {exc}",
-                    author=author,
-                    recent_activity=pubs,
-                    recent_activity_hash=hashed,
-                )
+            action = SyncAction(
+                name=author.name,
+                fingerprint=author.fingerprint,
+                action="miss-http",
+                note=f"http error: {exc}",
+                author=author,
+                recent_activity=pubs,
+                recent_activity_hash=hashed,
             )
+        except Exception as exc:
+            action = SyncAction(
+                name=author.name,
+                fingerprint=author.fingerprint,
+                action="error",
+                note=f"{type(exc).__name__}: {exc}",
+                author=author,
+                recent_activity=pubs,
+                recent_activity_hash=hashed,
+            )
+        if apply and action.action in {"create", "enrich"}:
+            try:
+                apply_sync_actions(
+                    cfg,
+                    [action],
+                    collection=collection,
+                    sender=sender,
+                    sleeper=sleeper,
+                    tokens=tokens,
+                    stamp=stamp,
+                    source=source,
+                )
+            except Exception as exc:
+                action.action = "error"
+                action.note = f"{type(exc).__name__}: {exc}"
+        if apply:
+            _append_csv_row(csv_path, action)
+        rows.append(action)
+        if on_row is not None:
+            on_row(action, n, total)
     return rows
 
 

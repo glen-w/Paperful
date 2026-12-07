@@ -195,7 +195,7 @@ def test_owned_email_stays_off_coauthor(cfg):
     import json
 
     from paperful.twenty import owned_emails
-    from paperful.snowball.authors import PackAuthor
+    from paperful.snowball.authors import PackAuthor, name_fingerprint
     from paperful.zot import CreatorPerson
 
     item = make_item(
@@ -229,6 +229,15 @@ def test_owned_email_stays_off_coauthor(cfg):
     )
     assert owned_emails(cfg, [item2], ada) == ["ada.lead@univ.edu"]
     assert owned_emails(cfg, [item2], charles) == []
+
+    item3 = make_item(
+        extra="contact@example.org",
+        creator_people=[
+            CreatorPerson(first="", last="Dijkstra", display="Dijkstra"),
+        ],
+    )
+    dijk = PackAuthor(name="Dijkstra", fingerprint=name_fingerprint("Dijkstra"))
+    assert owned_emails(cfg, [item3], dijk) == ["contact@example.org"]
 
 
 def test_twenty_request_retries_429(cfg, monkeypatch):
@@ -997,6 +1006,34 @@ def test_ocean_cursor_advances_and_rebuilds(cfg):
     assert current_ocean_path(rebuilt) == "ocean/BBNJ"
 
 
+def test_ocean_cursor_migrates_legacy_filename(cfg):
+    import json
+
+    from paperful.twenty import current_ocean_path, load_ocean_cursor
+
+    legacy = cfg.state_dir / "nightshift-ocean-twenty-cursor.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(
+        json.dumps(
+            {
+                "schema": "paperful.ocean_twenty_cursor.v1",
+                "parent": "ocean",
+                "paths": ["ocean/BBNJ", "ocean/fisheries"],
+                "index": 1,
+                "tree_hash": "abc",
+                "updated": "2026-01-01",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    paths = ["ocean/BBNJ", "ocean/fisheries"]
+    body = load_ocean_cursor(cfg, paths)
+    assert current_ocean_path(body) == "ocean/fisheries"
+    assert (cfg.state_dir / "ocean-twenty-cursor.json").is_file()
+    assert not legacy.is_file()
+
+
 def test_plan_ocean_sync_creates_with_recent_activity(cfg, monkeypatch):
     from paperful.twenty import apply_sync_actions, ocean_sync_stamp, plan_ocean_sync
     from paperful.zot import CreatorPerson
@@ -1052,3 +1089,129 @@ def test_plan_ocean_sync_creates_with_recent_activity(cfg, monkeypatch):
     assert "zotero:ocean-bbnj" in bodies[0]["keywords"]
     assert "enrichmentStatus" not in bodies[0]
     assert stamp in bodies[0]["enrichmentModel"]
+
+
+def test_run_ocean_sync_error_does_not_abort_next_author(cfg, monkeypatch):
+    import csv
+
+    from paperful import twenty as twenty_mod
+    from paperful.twenty import run_ocean_sync
+    from paperful.zot import CreatorPerson
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+    real_owned = twenty_mod.owned_emails
+
+    def boom(cfg_inner, items, author):
+        if author.name == "Broken Author":
+            raise RuntimeError("extract failed")
+        return real_owned(cfg_inner, items, author)
+
+    monkeypatch.setattr(twenty_mod, "owned_emails", boom)
+
+    def sender(method, url, headers, params, body):
+        if method == "GET":
+            return {"data": {"people": []}}
+        if method == "POST" and str(url).endswith("/people"):
+            return {
+                "data": {
+                    "id": "new-2",
+                    "name": (body or {}).get("name") or {},
+                    "keywords": (body or {}).get("keywords") or "",
+                }
+            }
+        return {"data": {"id": "x"}}
+
+    broken = make_item(
+        key="BROKEN1",
+        creator_people=[
+            CreatorPerson(first="Broken", last="Author", display="Broken Author")
+        ],
+        year=2024,
+        title="Bad paper",
+        doi="10.1/bad",
+        first_author="Author",
+    )
+    ada = make_item(
+        key="ADAOK1",
+        creator_people=[
+            CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+        ],
+        year=2024,
+        title="Newest paper",
+        doi="10.1/new",
+        first_author="Lovelace",
+    )
+    rows = run_ocean_sync(
+        cfg,
+        [broken, ada],
+        collection="ocean/BBNJ",
+        apply=True,
+        sender=sender,
+        sleeper=lambda _s: None,
+        source="paperful-ocean-sync",
+    )
+    by_name = {row.name: row for row in rows}
+    assert by_name["Broken Author"].action == "error"
+    assert "extract failed" in (by_name["Broken Author"].note or "")
+    assert by_name["Ada Lovelace"].action == "create"
+    assert by_name["Ada Lovelace"].note == "wrote"
+    csv_path = cfg.state_dir / "twenty-sync" / "ocean-bbnj.csv"
+    with csv_path.open(encoding="utf-8", newline="") as fh:
+        table = list(csv.DictReader(fh))
+    names = [row["name"] for row in table]
+    assert "Broken Author" in names
+    assert "Ada Lovelace" in names
+    ledger = (cfg.state_dir / "twenty-sync" / "ocean-bbnj.jsonl").read_text(
+        encoding="utf-8"
+    )
+    assert "lovelace" in ledger
+    assert "Broken Author" not in ledger
+
+
+def test_run_ocean_sync_calls_track_and_on_row(cfg, monkeypatch):
+    from paperful.twenty import run_ocean_sync
+    from paperful.zot import CreatorPerson
+
+    monkeypatch.setenv("TWENTY_API_KEY", "test-key")
+    cfg.twenty_enabled = True
+    cfg.twenty_base_url = "https://api.twenty.example"
+
+    def sender(method, url, headers, params, body):
+        if method == "GET":
+            return {"data": {"people": []}}
+        return {"data": {"id": "x"}}
+
+    seen: list[str] = []
+    ticks: list[tuple[str, int, int]] = []
+
+    def track(rows):
+        for row in rows:
+            seen.append(row.name)
+            yield row
+
+    def on_row(action, n, total):
+        ticks.append((action.name, n, total))
+
+    item = make_item(
+        creator_people=[
+            CreatorPerson(first="Ada", last="Lovelace", display="Ada Lovelace")
+        ],
+        year=2024,
+        title="Newest paper",
+        doi="10.1/new",
+        first_author="Lovelace",
+    )
+    run_ocean_sync(
+        cfg,
+        [item],
+        collection="ocean/BBNJ",
+        apply=False,
+        sender=sender,
+        sleeper=lambda _s: None,
+        track=track,
+        on_row=on_row,
+    )
+    assert seen == ["Ada Lovelace"]
+    assert ticks == [("Ada Lovelace", 1, 1)]

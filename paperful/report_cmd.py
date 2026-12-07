@@ -121,15 +121,15 @@ def run_report_counts(
     console: Console,
     report_file: Any,
 ) -> None:
-    """One-line counts summary for Nightshift index lines."""
+    """One-line counts summary for cron index lines."""
     from . import cli_runtime as cli_mod
 
     import json
 
-    from .runreport import nightshift_counts_line
+    from .runreport import run_report_counts_line
 
     payload = json.loads(report_file.read_text(encoding="utf-8"))
-    print(nightshift_counts_line(payload))
+    print(run_report_counts_line(payload))
 
 
 def run_report_new_count(
@@ -141,7 +141,7 @@ def run_report_new_count(
 
     import json
 
-    from .runreport import nightshift_report_new_count
+    from .runreport import run_report_new_summaries
 
     payload = json.loads(report_file.read_text(encoding="utf-8"))
-    print(nightshift_report_new_count(payload))
+    print(run_report_new_summaries(payload))

@@ -152,7 +152,8 @@ The weekly **holdings diff** shipped in 1.9.3 as
 [`paperful since`](since.md). Opening those packs on your own collections is
 operator habit, not a public tracker or a tag gate. Still genuinely
 open, and specified below: citation debt that ages, a read-only memory of decisions already on disk,
-Ask used as a **claim check**, the SR scaffold grown into a review you can
+Ask used as a **claim check**, a **collection wiki** and **paper podcast**
+over held PDFs, the SR scaffold grown into a review you can
 finish, topic gap map, playbook health, and the platform residuals 1.7
 wrote down and did not do.
 
@@ -355,6 +356,51 @@ claim-check exists. After it exists, the test is behavioural: if
 operators run claim-check from the CLI and never open `/ask`, move Ask
 under Advanced and leave a link on Index. Do not move it on a hunch
 before that.
+
+(after-17-wiki-podcast)=
+### Collection wiki and paper podcast (next)
+
+**Status:** not in tree. Cousin to copy from, not to vendor:
+[Literature Lab](https://github.com/DriesFaems/literature_lab) (Karpathy
+wiki + health check + Kokoro podcast; drop-in PDFs; no Zotero). Routing:
+[comparison](comparison.md). These are the next named Ask-adjacent jobs
+on the [live order](#after-17-order). They are not a second catalogue
+and not a new default-nav item.
+
+Join verbs that already exist (`summarize`, `synthesize`, `ask`,
+`evidence`, `extract-sections`). `[llm]` / `[rag]` stay off until the
+operator turns them on. Every kept sentence on a wiki page must quote a
+held page the way `summarize --receipts` and factory keep-or-drop do.
+Invented page numbers fail closed. CrossRef/OpenAlex fills are metadata,
+not body text.
+
+**Wiki (markdown on disk first).** One tree per `-C` under
+`state/wiki/<collection>/` (or the collection folder in `out/`),
+Obsidian-readable: `sources/<KEY>.md`, concept pages, `overview.md`,
+`index.md`, `log.md`. Paper pages are grounded briefs, not a rewrite of
+the PDF. Concept pages name tensions as paired quotes. Lock a page so a
+later ingest does not clobber an operator edit. History is copies on
+disk, same spirit as snapshot. A **health check** is a pack
+(contradictions, gaps, orphans, missing links), each finding a quote or
+a missing key — one-click apply waits until the pack is actually opened.
+
+Acceptance for a first wiki: ingest a small held collection; every
+source page cites a passage that occurs in the indexed chunk; a concept
+page without two papers is not a concept page. Stop if operators never
+open the tree. Do not add `/wiki` to the default nav until that tree has
+been used on a real collection for a month (working stance: at most one
+new workbench surface, hosted on Index or Briefs until then).
+
+**Podcast (after the wiki, allowed to stop).** A two-voice script from
+chosen keys, then local TTS (Kokoro-class, CPU, no cloud voice as
+default). The script is a writing-desk sidecar: claims carry `[@key]`
+and a page, same keep-or-drop as factory. MP3 + transcript land under
+`state/podcasts/<id>/`. Skip if the wiki is unused. Do not ship a
+hosted voice or a second product around audio.
+
+**Stay out:** replacing Zotero as the reader; uploading `out/` to a
+vendor for wiki or TTS; treating wiki prose as a journal manuscript;
+auto-playing or emailing episodes.
 
 (after-17-sr)=
 ### Systematic review (the one bigger bet)
@@ -677,7 +723,7 @@ hold **derived** projections only — same honesty as co-author runs under
 
 - **Mirror-first.** Canonical items stay `out/<key>/record.json` + PDFs. Relate
   reads exports; it does not become the write path for parents or attachments.
-- **No dual-schedule.** Do not replace a nightshift-style summarize ingest
+- **No dual-schedule.** Do not replace a nightly cron summarize ingest
   or add a second embedding pipeline without the
   [embeddings spike](#after-17-embeddings-order) bar.
 - **No Zotero sqlite.** Same rule as the rest of the tree.
@@ -842,6 +888,12 @@ Not a calendar. Each line can be the last line.
 8. **One ledger-finish item** from the desk that has the pain
    (quarantine, orphans, annotations, siblings, or the EmbeddingGemma
    spike). Not all of them.
+9. **Collection wiki** — markdown on disk from held PDFs (paper /
+   concept / overview, receipts, lock, health-check pack). Stop if the
+   tree is never opened. No new nav item until used. Detail:
+   [wiki and podcast](#after-17-wiki-podcast).
+10. **Paper podcast** — only if the wiki is used. Two-voice script with
+    `[@key]` keep-or-drop, then local TTS. Same section.
 
 (after-17-questions)=
 ### Open questions (live)
@@ -855,6 +907,8 @@ Not a calendar. Each line can be the last line.
 - After argument/methods factory dogfood on the same corpora as lit-review
   watches, does a [claim gate after options](#factory-claim-gate) beat outline
   merge for draft spine?
+- After one real collection has a wiki tree, is it a habit or a second
+  unread notes folder? If unread, drop the podcast and do not add `/wiki`.
 
 Older questions, with the answers we have, stay under
 [Open questions](#after-110-open-questions) so the history is readable.
@@ -1206,6 +1260,10 @@ Ask stays optional; whether it stays third on the default nav is open.
 - Existing RAG / Ask / Briefs surface: [Zotero-RAG
   integration](#zotero-rag-integration-later-question-centric-layer),
   [GUI](#gui). Question generation from summaries is still deferred there.
+- **Collection wiki** (paper / concept / overview markdown, health-check
+  pack) and **paper podcast** (local two-voice TTS): next on the
+  [live order](#after-17-wiki-podcast). Do not vendor Literature Lab;
+  copy the wiki shape, keep Paperful’s receipt bar.
 
 (after-110-embeddings)=
 ### Local embeddings
@@ -1417,7 +1475,8 @@ discovery loops; Elicit / Consensus / Undermind / SciSpace / Scite / Valency
 = public-corpus search; Covidence / Rayyan / ASReview = screening; Jenni /
 Paperpal / Overleaf = interactive draft; PaperOrchestra = idea+log →
 conference LaTeX (you run it); PaperQA2 / GPT Researcher / STORM = local or
-web reports. Detail: {ref}`comparison reference <paper-factory-stages>`.
+web reports; Literature Lab = local wiki / writing desk / podcast over
+dropped-in PDFs (no Zotero). Detail: {ref}`comparison reference <paper-factory-stages>`.
 
 **1.x stays Wanted.** v2 packs stay off until `[llm]` / `[rag]` / gates, and
 until Wanted is honest. Do not grow 1.x into a second product.

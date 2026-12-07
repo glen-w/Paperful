@@ -781,8 +781,8 @@ def _fmt_errors(errors: dict[str, int]) -> str:
     return f"{total}  ({parts})"
 
 
-def nightshift_counts_line(report: dict[str, Any]) -> str:
-    """One-line status for Nightshift index lines (matches jobs/paperful-summarize/run.sh)."""
+def run_report_counts_line(report: dict[str, Any]) -> str:
+    """One-line status for cron / scheduler index lines from a run report JSON."""
     import collections
 
     s, items = report["summary"], report["items"]
@@ -865,7 +865,7 @@ def nightshift_counts_line(report: dict[str, Any]) -> str:
     )
 
 
-def nightshift_report_new_count(report: dict[str, Any]) -> int:
+def run_report_new_summaries(report: dict[str, Any]) -> int:
     """New model summaries in a summarize run report (skips do not count)."""
     done = [i.get("reason", "") for i in report["items"] if i["status"] == "summarized"]
     return sum(1 for how in done if not how)

@@ -33,6 +33,7 @@ assessments/
 assessments/google-deep-review/
 docs/dogfood/
 docs/bbnj-author-lanes.md
+docs/ocean-sync.md
 # Internal factory write-up until local/factory merges and 2.0 ships.
 docs/_internal/
 # Local Vale house styles. JCP, JMLC, MarinePolicy, and PaperfulAi are shipped examples.

@@ -787,7 +787,7 @@ Paperful talks to **People** in a workspace you already run. It needs
   Fifty or more creates ask on a terminal unless you pass `--yes`. A resume
   ledger under `state/twenty-sync/` skips fingerprints already written.
 - `paperful twenty ocean-sync --apply` is the ocean-library night path: one
-  subcollection (cursor under `state/nightshift-ocean-twenty-cursor.json`
+  subcollection (cursor under `state/ocean-twenty-cursor.json`
   unless `-C`), keyword `zotero:<slug>`, `recentActivity` (three newest items
   in that folder), fill-empty email/homepage (Zotero metadata plus lead pages
   of `state/rag/text/<key>.json` when present), `enrichmentModel` stamp

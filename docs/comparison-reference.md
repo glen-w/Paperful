@@ -135,6 +135,7 @@ found Elicit Pro Review-mode sensitivity ~40% vs traditional searches
 | OpenResearch (orx) | Yes (alphaXiv / OpenAlex / bioRxiv / PubMed; no key for search) | No (reads reports / abstracts / full text for agents; no campus fetch into Zotero) | No | Partial (lit grounding for hypotheses; not a review product) | Partial (agent-driven; not Precedent) | Partial (LaTeX templates / `orx-paper` skill; experiment artifacts, not a Zotero MS) | No | **Yes** (local app + SQLite + git experiment tree; optional managed GPUs) | No |
 | PaperOrchestra | Yes (Google Search → Semantic Scholar; cites for the MS, not your library) | No (abstracts / metadata; no campus fetch) | No | Yes (Intro + Related Work from collected papers) | Partial (cutoff-date concurrent-work rule; not Precedent) | **Yes** (idea + experimental log → conference LaTeX + optional plots) | No | Partial (you run it; LLM + Semantic Scholar APIs) | No |
 | PaperQA2 (OSS) | No (you supply PDFs) | Partial | No | Yes (cited Q&A) | No | No | No | **Yes** | Partial (`paper-qa[zotero]`; last test is old) |
+| Literature Lab | No (you drop PDFs in) | No | No | Yes (wiki + Ask + writing desk; page refs) | No | Partial (lit-review draft; not a journal MS) | No | **Yes** | No |
 | Gemini Notebook / Humata | No | No | No | Yes (on uploads) | No | Partial | No | No | No |
 | SummarizePaper | Partial (OA / preprint search + collections) | Partial (license-gated full text from DOI / journal / preprint pages; FAQ forbids PDF upload; no campus fetch) | No | Yes (hosted summaries, chat, collection tables) | Partial (scoop / missed / citation alerts) | Partial (press kit, journal club; not a Zotero MS) | Yes (email digest / saved searches) | No (hosted Django + OpenAI) | Partial (web API sync; not a restore ledger) |
 
@@ -341,6 +342,24 @@ Sources and caveats: repo `reports/AI academic paper factories.md` (Oct 2026) an
 - **Fit:** Cited Q&A over **PDFs you supply**. This is the cloneable pattern (chunk → retrieve → refuse if missing). Hosted PaperQA3 / Edison Literature is a different product (licensed corpus + figures).
 - **With Paperful:** Paperful already owns get-PDF + mirror + Zotero write-back. Ask `--ask-mode advanced` is the score-then-answer path on the **local** index (not a vendored `paper-qa`, no 175M corpus). Do not wrap their Zotero extra (maintainers note it has been a while since they tested it).
 
+### Literature Lab (local OSS)
+
+- **Sites:** [DriesFaems/literature_lab](https://github.com/DriesFaems/literature_lab)
+- **Fit:** Local per-project manager for PDFs you drop in. Ollama reads each paper, CrossRef fills metadata (DOI or title only; can be switched off), and the app maintains a Karpathy-style linked markdown wiki (paper pages, concepts, overview, health check). Ask answers from page-level passages. A writing desk can emit a comparison table, literature-review draft, gaps, or a two-voice podcast (Kokoro on CPU). Own SQLite + `data/projects/`; no Zotero adapter. MIT. Public repo as of 6 Dec 2026; positioning from the README, not a paid audit. Generated wiki pages, reviews, and page numbers can be wrong — the README says so.
+- **With Paperful:** Literature Lab when the job is a private wiki or podcast over a folder you already have. Paperful when the job is fill, grey playbooks, keepup, and a restore ledger into Zotero. Ask over **held** PDFs overlaps; do not flatten the two. Wiki and podcast on Paperful’s side stay {ref}`next on the live map <after-17-wiki-podcast>` (markdown on disk first; `[llm]` off by default; no new nav item until used).
+- **Not a substitute for:** missing-PDF fetch, EZProxy / grey playbooks, `snapshot` / `restore`, factory’s passage-tied `[@key]` keep-or-drop, or CSL citeproc.
+
+| Capability | Paperful | Literature Lab |
+| --- | --- | --- |
+| Drop-in PDF project + CrossRef metadata | Partial (`inbox` / snapshot from Zotero) | Yes |
+| Linked project wiki (paper / concept / overview) | No (roadmap) | Yes |
+| Wiki health check (gaps, contradictions, orphans) | No (roadmap) | Yes |
+| Ask with page-level passage refs | Yes (`ask` / RAG) | Yes |
+| Lit-review / comparison / gaps draft | Partial (`synthesize` / `evidence` / `factory`) | Yes (writing desk) |
+| Two-voice podcast from chosen papers | No (roadmap) | Yes (Kokoro) |
+| Bulk missing-PDF fetch / EZProxy / grey | Yes | No |
+| Disk mirror + restore ledger / Zotero write-back | Yes | No |
+
 ### ZotFile (legacy)
 
 - **Sites:** [zotfile.com](https://zotfile.com/)
@@ -431,6 +450,9 @@ Need idea notes + an experimental log turned into CVPR/ICLR LaTeX?
 
 Need local cited Q&A on a folder, no Zotero?
   → PaperQA2. Paperful when the folder should also restore into a manager
+
+Need a local wiki, writing desk, or two-voice podcast from dropped-in PDFs?
+  → Literature Lab. Paperful when those files should also restore into a manager
 
 Already have a reading list on disk and want gaps vs what your PDFs cite?
   → paperful refs gap (CLI or MCP refs_gap)

@@ -169,7 +169,7 @@ never leave a half-written `record.json` or run report.
 | `state/author-packs/` | Proposed / promoted field author packs (`paperful.author_pack.v1`). From `authors --apply`, snowball preflight, or `twenty lookup --apply` |
 | `state/author-contacts/` | Twenty People cache (`paperful.author_contact.v1`). From `twenty lookup --apply`, `twenty sync --apply`, or `reachout --lookup`. No mail. What Twenty is: [Twenty and SearXNG](snowball.md#twenty-and-searxng) |
 | `state/twenty-sync/<slug>.jsonl` | Resume ledger for `twenty sync --apply` and `twenty ocean-sync --apply` (fingerprint, action, Twenty id, optional `recent_activity_hash`). Under `state/` (backup-excluded) |
-| `state/nightshift-ocean-twenty-cursor.json` | Worklist + index for `twenty ocean-sync` (descendant paths of `ocean/`). Advances on `--apply` |
+| `state/ocean-twenty-cursor.json` | Worklist + index for `twenty ocean-sync` (descendant paths of `ocean/`). Advances on `--apply` |
 | `state/author-requests.jsonl` | ResearchGate handoff ledger (you click Request). `gaps` / `run --handoff` / `reachout --handoff` |
 | `state/sessions/` | Chromium profile + `meta.json` (login timestamps, no secrets). Netscape dumps for httpx |
 | `state/fetch-wins.jsonl` | One line per vault or browser-agent PDF (host and path; query string dropped). Agent rows may include a `steps` trace and promotable `click:` / `rewrite` wins. Input to `paperful playbooks propose` |

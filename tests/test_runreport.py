@@ -20,7 +20,7 @@ from paperful.runreport import (
     classify_enrichment,
     error_type_for,
     low_download_advice,
-    nightshift_counts_line,
+    run_report_counts_line,
     outcome_banner,
     print_run_summary,
     recover_item_keys_from_report,
@@ -571,8 +571,8 @@ def test_recover_item_keys_from_report_modes():
     ]
 
 
-def test_nightshift_counts_line_fix_metadata_chunk():
-    line = nightshift_counts_line(
+def test_run_report_counts_line_fix_metadata_chunk():
+    line = run_report_counts_line(
         {
             "command": "fix-metadata",
             "summary": {
