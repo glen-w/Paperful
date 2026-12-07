@@ -6,6 +6,9 @@ may still be added). See [releases](docs/releases.md).
 
 ## Unreleased
 
+## 1.9.12 — 2026-12-07
+
+- **Collection wiki.** Markdown under `state/wiki/<slug>/` (Obsidian-readable). CLI `paperful wiki ingest|status|show|grep|history|lock|unlock|health`. Workbench **Wiki** tab after Library. Receipt bar fail-closed (empty hay, unmarked overview). Health pack is list-only (`needs_ocr`, stale, ungrounded, tensions). Opt-in `[wiki].auto_ingest` files Ask (`[@key]` or unique `(Author, p. N)` from RAG pages), receipt-backed summarize, digest, and factory drafts (copied as-is and locked) without failing the parent verb. Read-only MCP `wiki_list` / `wiki_get`. See [wiki.md](docs/wiki.md).
 - **`twenty ocean-sync` per-author checkpoint.** One author is planned, then written, then appended to `state/twenty-sync/<slug>.csv` and the jsonl ledger. A bad extractor or HTTP miss no longer aborts the rest of the folder. `--apply` without `--yes` confirms once (scripts must pass `--yes`). Library load uses the usual spinner; the People loop uses `_item_progress` (current name). Create/enrich/error lines and a 30s heartbeat go to **stderr** so `--format json` keeps stdout as the agent envelope.
 - **`twenty ocean-sync` cursor file.** Worklist is `state/ocean-twenty-cursor.json` (migrates from the legacy `nightshift-ocean-twenty-cursor.json` name). Operator cron notes belong in local `docs/ocean-sync.md` (gitignored).
 

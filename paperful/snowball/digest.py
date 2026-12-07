@@ -51,7 +51,7 @@ def write_run_digest(cfg: Config, run_id: str) -> Digest:
         queue=dest,
         deferred=deferred,
     )
-    return _render(
+    digest = _render(
         dest / "digest.md",
         title=f"Frontier digest {run_id}",
         intro=intro,
@@ -60,6 +60,16 @@ def write_run_digest(cfg: Config, run_id: str) -> Digest:
         actions=actions,
         deferred_flag=deferred,
     )
+    if collection:
+        from ..wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=collection,
+            payload={"markdown": digest.markdown, "stamp": run_id},
+        )
+    return digest
 
 
 def write_watch_digest(cfg: Config, name: str) -> Digest:
@@ -121,6 +131,15 @@ def write_watch_digest(cfg: Config, name: str) -> Digest:
         deferred_flag=deferred,
         inbox_pending=pending,
     )
+    if collection:
+        from ..wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=collection,
+            payload={"markdown": digest.markdown, "stamp": name},
+        )
     return digest
 
 

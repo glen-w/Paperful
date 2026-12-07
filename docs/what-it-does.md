@@ -11,7 +11,7 @@ Optional notes and answers use a model only when you turn one on, and they
 point back at the PDFs you already hold. Honesty for those lanes:
 [AI](ai.md#honesty).
 
-The default nav is Wanted, Discover, Ask, Library, Activity, and System.
+The default nav is Wanted, Discover, Ask, Library, Wiki, Activity, and System.
 Ask answers need optional AI turned on. ⚙️ marks Advanced; 🤖 marks optional
 AI (off until you enable it — local [Ollama](https://ollama.com) when the
 machine can run it, or hosted APIs via
@@ -36,6 +36,7 @@ New here: [first 10 minutes](first-10-minutes.md). Click-through jobs:
 | Tool | What it does | Guide |
 | --- | --- | --- |
 | [Ask](rag.md) 🤖 | Questions over PDFs already on disk, answered with a link to the passage; simple or advanced | [guide](rag.md) |
+| [Wiki](wiki.md) 🤖 | Compiled markdown pages for the collection (`state/wiki/<slug>/`). Same files Obsidian opens. Ingest needs `[llm]`. Opt-in `[wiki].auto_ingest` files Ask / summarize / digest / factory outputs without failing those verbs | [guide](wiki.md) |
 | [Briefs](ai.md) ⚙️🤖 | Per-item summary and a collection review from the mirror. CLI `summarize --receipts` drops sentences that cannot quote the PDF | [guide](llm.md) |
 | [Index](rag.md) ⚙️ | Ingest the mirror, search passages, extract questions, see what is already answered, pull IMRaD-style sections | [guide](rag.md) |
 | [Claim check](rag.md#claim-check) | Per-sentence support vs the index (CLI `ask --claim-check`; no chat model) | [guide](rag.md#claim-check) |

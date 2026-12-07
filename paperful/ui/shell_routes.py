@@ -209,6 +209,7 @@ _VERB_PAGES: tuple[tuple[str, str], ...] = (
     ("repair", "/repair"),
     ("mirror", "/mirror"),
     ("ask", "/ask"),
+    ("wiki", "/wiki"),
     ("rag", "/index"),
     ("extract_sections", "/index"),
     ("summarize", "/index"),

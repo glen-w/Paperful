@@ -393,6 +393,9 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[ocr].auto_ignore_failures` | `true` | After `ocr --apply`, add failed or missing items to `state/ocr-ignore.jsonl` (`--no-auto-ignore-failures` skips for one run; `ocr-ignore` edits the list) |
 | `[rag].enabled` | `false` | Master switch for `paperful rag` and `paperful ask`. Needs `paperful[rag]` (host `uv sync --extra rag` or **heavy** image). See [rag.md](rag.md) |
 | `[rag].auto_ingest` | `false` | Index new PDFs after `run`, `attach`, `inbox`, `snapshot`, `ocr --apply` and `snowball` |
+| `[wiki].auto_ingest` | `false` | After Ask / summarize / digest / factory succeed, file a page under `state/wiki/<slug>/`. Never fails the parent verb. Distinct from `[rag].auto_ingest`. Needs `[llm]` (and `[rag]` for the Ask lane). See [wiki.md](wiki.md) |
+| `[wiki].from` | `ask`, `summarize`, `digest`, `factory` | Which finished artifacts may file. Unknown names are a config error |
+| `[wiki].concepts` | `true` | After `wiki ingest` writes source pages, also refresh concept pages (need two sources) and `overview.md` |
 | `[rag].ocr` | `auto` | `auto` runs OCRmyPDF on scans during ingest and rewrites them under `out_dir`; `off` leaves them alone. PDFs with a text layer are never OCR'd |
 | `[rag].parser` | `light` | `light` (`pdftotext` / `pypdf`), `docling` (needs `paperful[rag-docling]`), `grobid` (needs `[grobid].enabled`; see [GROBID](grobid.md)), `liteparse`, or `hybrid` (both need `paperful[rag-liteparse]`; see [rag.md](rag.md#parser)) |
 | `[rag].liteparse_route` | `all` | When `parser = "hybrid"`: `all`, `tables` (`table-likely` / `multi-column`), or `ocr`. Ignored otherwise |

@@ -2287,6 +2287,18 @@ def finish_draft(
         atomic_write_text(
             notes_path, extra + "\n".join(f"skipped: {s}" for s in skipped) + "\n"
         )
+    if collection and source.is_file() and not paused:
+        from ..wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="factory",
+            collection=collection,
+            payload={
+                "markdown": source.read_text(encoding="utf-8"),
+                "factory_id": factory_id,
+            },
+        )
     return FinishResult(
         draft_path=source if not paused else working,
         notes=notes,

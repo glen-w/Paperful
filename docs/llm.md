@@ -52,7 +52,7 @@ No Python extra is needed for Ollama: Paperful talks HTTP to the daemon.
 
 | Verb | Works well with | Notes |
 | --- | --- | --- |
-| `fix-metadata` titles, `lint` identity, `summarize`, `synthesize`, `extract-sections --llm`, `rag questions --llm`, `peer-review --lane` / `--llm` / `--advanced`, `rewrite` (non-style), `ask` | 7B–12B instruct models (`qwen2.5:7b`, `gemma3:12b`, `llama3.1:8b`) | JSON-capable instruct tags. `summarize` and `synthesize` set Ollama `num_ctx` from the prompt, capped by `[llm].max_num_ctx`. Peer review JSON turns set Ollama `format=json` and `think=false` (thinking models otherwise burn the idle timeout on a hidden chain, then often fail JSON parse → `empty_reply`). `peer-review` comments are suggested-lane only. `--lane marg` is many more completions per paper (aspect groups plus refine; default experiments/clarity/impact); `--lane adversary` is one validity red-team turn; `--lane outline` is one plan-review turn; `--lane claims` is claim extract plus an optional downgrade turn; `--lane verify` is one or two turns per segment plus refine; `--lane context` adds summary / 3-round retrieve / historian / scout / novelty Q then A / soundness turns. `rewrite` is one JSON call per enabled area that still has findings after glossary/Vale swaps; an optional `[[rewrite.specialists]]` model may be an [XtraGPT](https://huggingface.co/collections/Xtra-Computing/xtragpt) Ollama tag (ICLR/ReviseQA-shaped — do not assume it fits ocean/policy drafts). `ask` default is **simple** (one completion); **advanced** adds about `evidence_k` summary calls — [rag.md](rag.md#ask-modes) |
+| `fix-metadata` titles, `lint` identity, `summarize`, `synthesize`, `extract-sections --llm`, `rag questions --llm`, `peer-review --lane` / `--llm` / `--advanced`, `rewrite` (non-style), `ask`, `wiki ingest` | 7B–12B instruct models (`qwen2.5:7b`, `gemma3:12b`, `llama3.1:8b`) | JSON-capable instruct tags. `summarize` and `synthesize` set Ollama `num_ctx` from the prompt, capped by `[llm].max_num_ctx`. Peer review JSON turns set Ollama `format=json` and `think=false` (thinking models otherwise burn the idle timeout on a hidden chain, then often fail JSON parse → `empty_reply`). `peer-review` comments are suggested-lane only. `--lane marg` is many more completions per paper (aspect groups plus refine; default experiments/clarity/impact); `--lane adversary` is one validity red-team turn; `--lane outline` is one plan-review turn; `--lane claims` is claim extract plus an optional downgrade turn; `--lane verify` is one or two turns per segment plus refine; `--lane context` adds summary / 3-round retrieve / historian / scout / novelty Q then A / soundness turns. `rewrite` is one JSON call per enabled area that still has findings after glossary/Vale swaps; an optional `[[rewrite.specialists]]` model may be an [XtraGPT](https://huggingface.co/collections/Xtra-Computing/xtragpt) Ollama tag (ICLR/ReviseQA-shaped — do not assume it fits ocean/policy drafts). `ask` default is **simple** (one completion); **advanced** adds about `evidence_k` summary calls — [rag.md](rag.md#ask-modes) |
 | `recover` | 14B+ (`qwen2.5:14b`, `qwen3:14b`, larger); 32B / VL on 24 GB+ | Small models loop on cookie banners and publisher menus; `doctor` warns under ~10B by tag name. Full guidance: [browser-agent-models.md](browser-agent-models.md) |
 
 ### LiteLLM (paid / OpenAI-compatible APIs)
@@ -368,6 +368,8 @@ uv run paperful summarize --item ABCD1234 --receipts  # quote or drop; Receipts 
   A Receipts list (`p. N: “quote”`) is appended. The prompt sha includes
   `receipts:1`, so existing notes are regenerated. If nothing quotes, the item
   is skipped (`no quoted span`) and no empty file is written. Off by default.
+  With `[wiki].auto_ingest` and `summarize` in `[wiki].from`, only a
+  receipt-backed summary may file `sources/<KEY>.md` (see [wiki.md](wiki.md)).
 - `[summarize].style = ste` appends ASD-STE100 Simplified Technical English
   constraints to the prompt (≤25 words/sentence, ≤6 sentences/paragraph,
   prefer active voice, approved vocabulary with domain terms allowed). The
@@ -526,6 +528,8 @@ allow_remote = true
 
 - [ai.md](ai.md) — feasibility: try-it vs ~1.5k library, LiteLLM / OpenRouter,
   cost order of magnitude
+- [wiki.md](wiki.md) — collection markdown under `state/wiki/<slug>/`;
+  `wiki ingest` needs `[llm]`; opt-in `[wiki].auto_ingest`
 - [rag.md](rag.md): `paperful ask` and the library index. `ask` uses the chat
   model configured here (`[rag].model` overrides it; advanced summaries use
   `[rag].summary_model` when set). Embeddings are under `[rag]`. Two modes:

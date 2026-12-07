@@ -36,6 +36,7 @@ peer_review_fn: Callable[..., dict[str, Any]] | None = None
 rewrite_fn: Callable[..., dict[str, Any]] | None = None
 stuff_fn: Callable[..., dict[str, Any]] | None = None
 metrics_refresh_fn: Callable[..., dict[str, Any]] | None = None
+wiki_ingest_fn: Callable[..., dict[str, Any]] | None = None
 noop_sleep: float = 0.05
 
 from .index_jobs import (
@@ -1422,3 +1423,34 @@ def set_snowball_keep(cfg: Config, run_id: str, dois: list[str], keep: bool) -> 
             row.keep = keep
         out_lines.append(json.dumps(row.to_dict(), ensure_ascii=False))
     path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+
+def wiki_ingest(
+    cfg: Config,
+    cmd_id: str,
+    *,
+    collection: str,
+    limit: int | None = None,
+    force: bool = False,
+) -> None:
+    if wiki_ingest_fn is not None:
+        result = wiki_ingest_fn(
+            cfg, cmd_id, collection=collection, limit=limit, force=force
+        )
+        _attach_result(cfg, cmd_id, result or {})
+        return
+    from ..wiki.ingest import ingest_collection
+
+    result = ingest_collection(
+        cfg, collection, limit=limit, force=force
+    )
+    _attach_result(
+        cfg,
+        cmd_id,
+        {
+            "wrote": result.wrote,
+            "skipped": result.skipped,
+            "failed": result.failed,
+            "collection": collection,
+        },
+    )

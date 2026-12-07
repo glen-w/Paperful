@@ -81,6 +81,8 @@ and per snapshot-only PDF. `--limit` caps the last two. Lookups run
 
 - `state/since/<stamp>-<scope>/since.json` (`paperful.since.v1`) and
   `since.md`. An empty pack is a successful run and prints "Nothing changed."
+  With `[wiki].auto_ingest` and `digest` in `[wiki].from`, `since.md` may also
+  file under `state/wiki/<slug>/outputs/` (never fails `since`).
 - `state/runs/<stamp>-since.json`, a command report that joins an open
   [pack](commands.md) trail. It does not replace `state/last-run.json`.
 

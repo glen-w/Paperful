@@ -47,6 +47,7 @@ def apply_nested_tables(raw: dict[str, Any], cfg: "Config", source: Path) -> Non
     apply_attachments(raw, cfg)
     apply_ocr(raw, cfg)
     apply_rag(raw, cfg, source)
+    apply_wiki(raw, cfg)
     apply_extract_sections(raw, cfg, source)
     apply_mendeley(raw, cfg)
     apply_endnote(raw, cfg, source)
@@ -806,6 +807,25 @@ def apply_ocr(raw: dict[str, Any], cfg: "Config") -> None:
             ("auto_ignore_failures", "ocr_auto_ignore_failures", bool),
         ],
     )
+
+
+def apply_wiki(raw: dict[str, Any], cfg: "Config") -> None:
+    C = _mod()
+    wiki = raw.get("wiki")
+    if not isinstance(wiki, dict):
+        return
+    C._apply_config_table(
+        wiki,
+        cfg,
+        [
+            ("auto_ingest", "wiki_auto_ingest", bool),
+            ("from", "wiki_from", C.parse_wiki_from),
+            ("concepts", "wiki_concepts", bool),
+        ],
+    )
+    unknown = sorted(set(wiki) - {"auto_ingest", "from", "concepts"})
+    if unknown:
+        raise ValueError(f"[wiki] unknown keys: {', '.join(unknown)}")
 
 
 def apply_rag(raw: dict[str, Any], cfg: "Config", source: Path) -> None:

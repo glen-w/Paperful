@@ -46,6 +46,17 @@ def write_run_briefing(cfg: Config, run_id: str) -> Briefing:
             f"`paperful snowball resume {run_id}` continues it."
         )
     briefing = _render(path, title=title, intro=intro, rows=rows)
+    from .digest import _suggested_collection
+    from ..wiki.auto import maybe_file
+
+    coll = _suggested_collection(cfg, "")
+    if coll:
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=coll,
+            payload={"markdown": briefing.markdown, "stamp": f"brief-{run_id}"},
+        )
     if deferred:
         counts = dict(briefing.counts)
         counts["deferred"] = max(counts.get("deferred") or 0, 1)
@@ -75,9 +86,21 @@ def write_watch_briefing(cfg: Config, name: str) -> Briefing:
         intro.append("Baseline is recorded and the inbox is empty.")
     elif not body.get("baseline_at"):
         intro.append("No baseline yet. `paperful snowball watch run` records one.")
-    return _render(
+    briefing = _render(
         path, title=f"Snowball watch briefing {name}", intro=intro, rows=rows
     )
+    from .digest import _suggested_collection
+    from ..wiki.auto import maybe_file
+
+    coll = _suggested_collection(cfg, str(body.get("profile") or ""))
+    if coll:
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=coll,
+            payload={"markdown": briefing.markdown, "stamp": f"brief-{name}"},
+        )
+    return briefing
 
 
 def _render(

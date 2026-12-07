@@ -39,7 +39,7 @@ split novelty Q then A ([peer_review.md](peer-review.md)). **1.9.6** (2026-11-19
 ships cited-source locators on `--lane claims` and CLI `ask --claim-check`
 ([rag.md](rag.md#claim-check)). **1.9.7** (2026-11-20) ships hop-0
 `--prioritize` (`recency` / `popular` / `historical`) on keyword and hybrid
-search ([snowball](snowball.md)). **1.9.9** (2026-11-26) ships academic discourse hygiene, Suggest edits copy sanitizer, and [`metrics`](metrics.md). **1.9.9.2** comments unquoted library overlap on Suggest edits (no cite insert). **1.9.10** (2026-11-26) adds `--version` / `-V`, automatic Grab attach, and a skip for an unreadable mirror folder. **1.9.11** (2026-12-03) ships `factory`, Twenty `ocean-sync`, and Ask trace. The **live map** is [After 1.7](#after-17-live-map). The [1.1 area index](#after-110-buffet-by-area)
+search ([snowball](snowball.md)). **1.9.9** (2026-11-26) ships academic discourse hygiene, Suggest edits copy sanitizer, and [`metrics`](metrics.md). **1.9.9.2** comments unquoted library overlap on Suggest edits (no cite insert). **1.9.10** (2026-11-26) adds `--version` / `-V`, automatic Grab attach, and a skip for an unreadable mirror folder. **1.9.11** (2026-12-03) ships `factory`, Twenty `ocean-sync`, and Ask trace. **1.9.12** (2026-12-07) ships the collection wiki. The **live map** is [After 1.7](#after-17-live-map). The [1.1 area index](#after-110-buffet-by-area)
 still lists jobs by area; many of those rows have shipped. Do not re-pick
 them as the next thing to build.
 
@@ -152,8 +152,9 @@ The weekly **holdings diff** shipped in 1.9.3 as
 [`paperful since`](since.md). Opening those packs on your own collections is
 operator habit, not a public tracker or a tag gate. Still genuinely
 open, and specified below: citation debt that ages, a read-only memory of decisions already on disk,
-Ask used as a **claim check**, a **collection wiki** and **paper podcast**
-over held PDFs, the SR scaffold grown into a review you can
+Ask used as a **claim check**, a **paper podcast** over held PDFs (the
+**collection wiki** is in tree — [wiki.md](wiki.md)), **Marp slides** from
+a library / subset / wiki (design still open), the SR scaffold grown into a review you can
 finish, topic gap map, playbook health, and the platform residuals 1.7
 wrote down and did not do.
 
@@ -358,14 +359,16 @@ under Advanced and leave a link on Index. Do not move it on a hunch
 before that.
 
 (after-17-wiki-podcast)=
-### Collection wiki and paper podcast (next)
+### Collection wiki, paper podcast, and Marp slides
 
-**Status:** not in tree. Cousin to copy from, not to vendor:
+**Status:** wiki is shipped (disk + CLI + Wiki tab after Library). Podcast
+is not. Cousin to copy from, not to vendor:
 [Literature Lab](https://github.com/DriesFaems/literature_lab) (Karpathy
 wiki + health check + Kokoro podcast; drop-in PDFs; no Zotero). Routing:
-[comparison](comparison.md). These are the next named Ask-adjacent jobs
-on the [live order](#after-17-order). They are not a second catalogue
-and not a new default-nav item.
+[comparison](comparison.md). Podcast remains the next named
+Ask-adjacent job on the [live order](#after-17-order); **Marp slides**
+sit after it and still need a source/spine decision (below). They are
+not a second catalogue.
 
 Join verbs that already exist (`summarize`, `synthesize`, `ask`,
 `evidence`, `extract-sections`). `[llm]` / `[rag]` stay off until the
@@ -375,21 +378,21 @@ Invented page numbers fail closed. CrossRef/OpenAlex fills are metadata,
 not body text.
 
 **Wiki (markdown on disk first).** One tree per `-C` under
-`state/wiki/<collection>/` (or the collection folder in `out/`),
+`state/wiki/<slug>/` (not under `out/`),
 Obsidian-readable: `sources/<KEY>.md`, concept pages, `overview.md`,
 `index.md`, `log.md`. Paper pages are grounded briefs, not a rewrite of
-the PDF. Concept pages name tensions as paired quotes. Lock a page so a
+the PDF. Concept pages need two sources. Lock a page so a
 later ingest does not clobber an operator edit. History is copies on
-disk, same spirit as snapshot. A **health check** is a pack
-(contradictions, gaps, orphans, missing links), each finding a quote or
-a missing key — one-click apply waits until the pack is actually opened.
+disk, same spirit as snapshot. A **health check** is a list-only pack
+(orphans, missing `[[wikilinks]]`, sources without concepts) — it does
+not rewrite pages. Opt-in `[wiki].auto_ingest` may file Ask / summarize /
+digest / factory outputs without failing the parent verb.
 
 Acceptance for a first wiki: ingest a small held collection; every
 source page cites a passage that occurs in the indexed chunk; a concept
-page without two papers is not a concept page. Stop if operators never
-open the tree. Do not add `/wiki` to the default nav until that tree has
-been used on a real collection for a month (working stance: at most one
-new workbench surface, hosted on Index or Briefs until then).
+page without two papers is not a concept page. The workbench **Wiki** tab
+is on the default nav after Library and reads the same `state/wiki/<slug>/`
+tree Obsidian opens.
 
 **Podcast (after the wiki, allowed to stop).** A two-voice script from
 chosen keys, then local TTS (Kokoro-class, CPU, no cloud voice as
@@ -401,6 +404,52 @@ hosted voice or a second product around audio.
 **Stay out:** replacing Zotero as the reader; uploading `out/` to a
 vendor for wiki or TTS; treating wiki prose as a journal manuscript;
 auto-playing or emailing episodes.
+
+(after-17-slides)=
+**Slides (after the wiki, design still open).** A Marp deck from held
+PDFs: Markdown on disk, then optional compile. Same keep-or-drop bar as
+wiki and factory — a bullet that cannot quote a held page is dropped;
+invented page numbers fail closed. Marp is the format
+([Marp](https://marp.app/): YAML front matter, `---` slide breaks, HTML /
+PDF / PPTX via `marp-cli` when present). Do not vendor Marp. `doctor`
+ambers the CLI only if the operator asked to compile.
+
+The input is not “the whole library.” A talk has a purpose (lab meeting,
+journal club, teaching, conference). Scope is one of:
+
+- a **subset** of keys (`--keys-file`, ticked items, or a small `-C`);
+- an existing **wiki** tree (`overview.md` + concept pages — best source
+  once that tree exists, because tensions are already paired quotes);
+- the **library** collection as a last resort, which still needs a
+  `--prompt` so the deck is not one slide per PDF.
+
+Canonical artifact: `state/slides/<id>/deck.md` plus a small ledger
+(keys used, dropped bullets, receipts). Compile to HTML/PDF is optional
+and local. `[@key, p. N]` stays visible on the slide or in speaker notes
+until a citeproc path is chosen; a references slide is export of those
+keys, not a second bibliography product.
+
+**Open (do not pretend this is settled):**
+
+1. **Spine.** Factory-style outline gate (pick a talk shape) vs one slide
+   per wiki concept vs a script-then-slides pass like the podcast.
+   Default lean: prompt → sparse outline → one claim per slide → notes.
+2. **Citeproc.** Marp does not run Pandoc citeproc. Leave markers as
+   text, pipe through Pandoc then Marp (fragile), or generate a
+   references slide from used keys via existing `export`. Pick after a
+   dogfood deck, not in the first spike.
+3. **Figures.** Caption + page pullouts from held PDFs (already named
+   under Ask/briefs) vs text-only until that pack exists. Generated
+   diagrams stay out.
+4. **Theme.** One shipped house CSS vs operator `--theme`. House theme
+   only if a real talk uses the deck; otherwise a Marp default plus
+   `style:` in the front matter.
+
+**Stay out (slides):** dumping every wiki page into an 80-slide unread
+folder; treating the deck as a journal manuscript or a factory draft
+with different pagination; shipping PPTX as the record of truth;
+embedding `marp-cli` in the Python package; a `/slides` nav item; auto
+present, email, or cloud render.
 
 (after-17-sr)=
 ### Systematic review (the one bigger bet)
@@ -888,12 +937,15 @@ Not a calendar. Each line can be the last line.
 8. **One ledger-finish item** from the desk that has the pain
    (quarantine, orphans, annotations, siblings, or the EmbeddingGemma
    spike). Not all of them.
-9. **Collection wiki** — markdown on disk from held PDFs (paper /
-   concept / overview, receipts, lock, health-check pack). Stop if the
-   tree is never opened. No new nav item until used. Detail:
-   [wiki and podcast](#after-17-wiki-podcast).
+9. **Collection wiki** — **shipped** (disk, CLI, Wiki tab after Library).
+   Habit test: if the tree is never opened, do not grow podcast/slides
+   from it. Detail: [wiki and podcast](#after-17-wiki-podcast).
 10. **Paper podcast** — only if the wiki is used. Two-voice script with
     `[@key]` keep-or-drop, then local TTS. Same section.
+11. **Marp slides** — only if the wiki (or a small key subset) is used.
+    Prompt + sparse outline; one claim per slide; receipts; optional
+    local `marp-cli`. Stop if decks are never opened. Detail:
+    [wiki, podcast, and slides](#after-17-wiki-podcast).
 
 (after-17-questions)=
 ### Open questions (live)
@@ -908,7 +960,11 @@ Not a calendar. Each line can be the last line.
   watches, does a [claim gate after options](#factory-claim-gate) beat outline
   merge for draft spine?
 - After one real collection has a wiki tree, is it a habit or a second
-  unread notes folder? If unread, drop the podcast and do not add `/wiki`.
+  unread notes folder? If unread, drop the podcast (the Wiki tab is already
+  on the default nav).
+- For a first Marp deck, is the useful source the wiki overview, a
+  `--keys-file` subset plus a prompt, or neither (in which case drop
+  slides)? Does anyone compile, or is `deck.md` enough?
 
 Older questions, with the answers we have, stay under
 [Open questions](#after-110-open-questions) so the history is readable.
@@ -938,7 +994,7 @@ Paperful every week, not just once to fill gaps?
 ### Facts settled against 1.1.0
 
 - 1.1.0 is tagged and on PyPI; trusted publishing (`publish.yml`) exists.
-- Version: single source via `importlib.metadata` / `pyproject.toml` (1.9.11).
+- Version: single source via `importlib.metadata` / `pyproject.toml` (1.9.12).
 - Attach is **automatic by default** (`[ui].attach_mode = auto`); Grab writes
   Zotero when the library can (Zotero 10+). Settings → After Grab switches to
   manual.
@@ -947,7 +1003,7 @@ Paperful every week, not just once to fill gaps?
 - **Ask** is on the default nav (third after Wanted and Discover); it does
   not need Advanced. Whether it *stays* there is an [open
   question](#after-110-open-questions).
-- Install docs are pinned to `v1.9.11` (README, `docs/docker.md`,
+- Install docs are pinned to `v1.9.12` (README, `docs/docker.md`,
   `website/index.html`). Recheck every paperful.app claim before launch.
 
 (after-110-1-1-1)=
@@ -1260,10 +1316,12 @@ Ask stays optional; whether it stays third on the default nav is open.
 - Existing RAG / Ask / Briefs surface: [Zotero-RAG
   integration](#zotero-rag-integration-later-question-centric-layer),
   [GUI](#gui). Question generation from summaries is still deferred there.
-- **Collection wiki** (paper / concept / overview markdown, health-check
-  pack) and **paper podcast** (local two-voice TTS): next on the
-  [live order](#after-17-wiki-podcast). Do not vendor Literature Lab;
-  copy the wiki shape, keep Paperful’s receipt bar.
+- **Collection wiki** is **shipped** ([wiki.md](wiki.md)). **Paper podcast**
+  (local two-voice TTS) and **Marp slides** (subset / wiki / `-C` + prompt;
+  markdown on disk, optional `marp-cli`) stay on the
+  [live order](#after-17-wiki-podcast). Do not vendor Literature Lab or
+  Marp; keep Paperful’s receipt bar; slides wait until a wiki or a small
+  key subset is actually used.
 
 (after-110-embeddings)=
 ### Local embeddings
@@ -3644,6 +3702,7 @@ second doc tree that drifts from the CLI.
 **1.0 deliverable** — workbench (open / Docker first): [gui.md](gui.md).
 **Shipped:** `paperful.item.v1` lock, `paperful serve` HTTP + server-rendered UI
 under `paperful/ui/` — default nav **Wanted** (also `GET /`), **Discover**, **Ask**,
+**Library**, **Wiki**, **Activity**, **System**.
 Preview → Grab (fetch to `out/` and attach when `[ui].attach_mode` is `auto`, the default), with
 review tokens and command ids under `state/gui/commands/`; Activity run-status
 SSE on `GET /v1/runs/{id}/events`. Empty Wanted shows a

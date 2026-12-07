@@ -315,6 +315,13 @@ def write_summary_disk(cfg: Config, item: Item, html: str) -> Path:
     out = cfg.summaries_dir / f"{item.key}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
+    coll = ""
+    if item.collection_paths:
+        coll = str(item.collection_paths[0])
+    if coll:
+        from .wiki.auto import maybe_file
+
+        maybe_file(cfg, lane="summarize", collection=coll, payload={"key": item.key})
     return out
 
 

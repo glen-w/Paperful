@@ -2,7 +2,7 @@
 
 Read-only tools: ``refs_gap``, ``gaps``, ``snowball_search``, ``snowball_trends``,
 ``export``, ``proposal_export``, ``ask``, ``precedent``, ``stuff``, ``sr_status``,
-``sr_prisma``, and ``metrics_show``. ``collections add`` is CLI-only. Prefer CLI
+``sr_prisma``, ``metrics_show``, ``wiki_list``, and ``wiki_get``. ``collections add`` is CLI-only. Prefer CLI
 ``--format json``. Refreshing counts is CLI/workbench only.
 """
 
@@ -270,6 +270,40 @@ TOOLS = [
             "required": ["item_key"],
         },
     },
+    {
+        "name": "wiki_list",
+        "description": (
+            "List markdown pages in a collection wiki under state/wiki/. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "collection": {
+                    "type": "string",
+                    "description": "Collection path, name, or key.",
+                }
+            },
+            "required": ["collection"],
+        },
+    },
+    {
+        "name": "wiki_get",
+        "description": "Read one wiki page body. Read-only. Never writes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "collection": {
+                    "type": "string",
+                    "description": "Collection path, name, or key.",
+                },
+                "page": {
+                    "type": "string",
+                    "description": "Page path such as sources/KEY.md.",
+                },
+            },
+            "required": ["collection", "page"],
+        },
+    },
 ]
 
 
@@ -416,6 +450,47 @@ def call_sr_status(cfg: Config, slug: str) -> dict[str, Any]:
     return {"slug": slug, "counts": review_counts(cfg, slug)}
 
 
+def call_wiki_list(cfg: Config, collection: str) -> dict[str, Any]:
+    from .agent_json import envelope
+    from .wiki.pages import list_pages
+    from .wiki.paths import wiki_dir
+
+    coll = collection.strip()
+    root = wiki_dir(cfg, coll)
+    pages = list_pages(root) if root.is_dir() else []
+    return envelope(
+        command="wiki status",
+        summary={"pages": len(pages), "found": 1 if root.is_dir() else 0},
+        items=[{"page": rel} for rel in pages],
+        paths={"wiki": str(root)},
+        flags={"collection": coll},
+        exit_code=0 if root.is_dir() else 1,
+    )
+
+
+def call_wiki_get(cfg: Config, collection: str, page: str) -> dict[str, Any]:
+    from .agent_json import envelope
+    from .wiki.pages import read_page
+    from .wiki.paths import wiki_dir
+
+    coll = collection.strip()
+    found = read_page(wiki_dir(cfg, coll), page)
+    if found is None:
+        return envelope(
+            command="wiki show",
+            summary={"found": 0},
+            items=[],
+            flags={"collection": coll, "page": page},
+            exit_code=1,
+        )
+    return envelope(
+        command="wiki show",
+        summary={"found": 1, "locked": found.locked},
+        items=[{"page": found.rel, "body": found.body, "meta": found.meta}],
+        flags={"collection": coll, "page": page},
+    )
+
+
 def call_metrics_show(cfg: Config, item_key: str) -> dict[str, Any]:
     from .agent_json import envelope
     from .metrics import cache_path, show_cached
@@ -512,6 +587,14 @@ def handle_tools_call(
         body = call_sr_prisma(cfg, str(args.get("slug") or ""))
     elif name == "metrics_show":
         body = call_metrics_show(cfg, str(args.get("item_key") or ""))
+    elif name == "wiki_list":
+        body = call_wiki_list(cfg, str(args.get("collection") or ""))
+    elif name == "wiki_get":
+        body = call_wiki_get(
+            cfg,
+            str(args.get("collection") or ""),
+            str(args.get("page") or ""),
+        )
     else:
         return _error(req_id, -32601, f"unknown tool {name}")
     return _result(req_id, _text(body))

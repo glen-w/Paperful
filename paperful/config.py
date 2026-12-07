@@ -497,6 +497,9 @@ class Config:
     rag_auto_ingest: bool = (
         False  # index new PDFs after run / attach / inbox / snapshot / ocr
     )
+    wiki_auto_ingest: bool = False
+    wiki_from: tuple[str, ...] = ("ask", "summarize", "digest", "factory")
+    wiki_concepts: bool = True
     rag_ocr: str = "auto"  # auto | off. auto rewrites scanned PDFs under out/
     rag_parser: str = "light"  # light | docling | grobid | liteparse | hybrid
     rag_liteparse_route: str = "all"  # all | tables | ocr; hybrid only
@@ -628,6 +631,10 @@ class Config:
     @property
     def summaries_dir(self) -> Path:
         return self.state_dir / "summaries"
+
+    @property
+    def wiki_dir(self) -> Path:
+        return self.state_dir / "wiki"
 
     @property
     def reports_dir(self) -> Path:
@@ -1138,6 +1145,26 @@ _RAG_FOCI = frozenset(
 _RAG_ASK_MODES = frozenset({"simple", "advanced"})
 _RAG_EVIDENCE_FALLBACKS = frozenset({"raw", "drop"})
 _RAG_CITE_SCOPES = frozenset({"scope", "library"})
+
+
+def parse_wiki_from(value: Any) -> tuple[str, ...]:
+    from .wiki.paths import WIKI_FROM_DEFAULT, WIKI_FROM_KNOWN
+
+    if value is None:
+        return WIKI_FROM_DEFAULT
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.split(",") if p.strip()]
+    elif isinstance(value, (list, tuple)):
+        parts = [str(p).strip() for p in value if str(p).strip()]
+    else:
+        raise ValueError("config [wiki].from must be a list of lane names")
+    unknown = [p for p in parts if p not in WIKI_FROM_KNOWN]
+    if unknown:
+        raise ValueError(
+            f"config [wiki].from unknown names: {', '.join(unknown)}. "
+            f"Use {', '.join(sorted(WIKI_FROM_KNOWN))}"
+        )
+    return tuple(parts) or WIKI_FROM_DEFAULT
 
 
 def parse_rag_focus(value: str) -> str:

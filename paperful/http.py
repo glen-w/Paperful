@@ -23,8 +23,6 @@ _TLS_READY = False
 def _prepare_tls() -> None:
     """Drop stale CA env vars (Cursor sandbox) and use macOS trust store."""
     global _TLS_READY
-    if _TLS_READY:
-        return
     for var in (
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
@@ -38,6 +36,8 @@ def _prepare_tls() -> None:
         missing = path.is_dir() if var.endswith("_DIR") else not path.is_file()
         if missing:
             os.environ.pop(var, None)
+    if _TLS_READY:
+        return
     try:
         import truststore
 

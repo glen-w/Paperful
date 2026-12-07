@@ -98,6 +98,35 @@ def test_remediation_rg_and_twenty(cfg):
     assert tw and "TWENTY_API_KEY" in tw and "twenty lookup" in tw
 
 
+def test_wiki_check_auto_needs_llm(cfg):
+    from paperful.doctor import _wiki_check
+
+    cfg.wiki_auto_ingest = True
+    cfg.llm_enabled = False
+    check = _wiki_check(cfg)
+    assert check is not None and check.status == "amber"
+    assert "llm" in check.detail.lower()
+
+
+def test_wiki_check_ambers_needs_ocr(cfg, tmp_path):
+    from paperful.doctor import _wiki_check
+    from paperful.wiki.health import SCHEMA
+    from paperful.wiki.paths import collection_slug
+
+    cfg.wiki_auto_ingest = False
+    cfg.llm_enabled = True
+    dest = cfg.state_dir / "wiki" / collection_slug("ocean") / "health" / "20260101T000000Z"
+    dest.mkdir(parents=True)
+    dest.joinpath("pack.json").write_text(
+        '{"schema":"%s","findings":[{"kind":"needs_ocr","page":"sources/AAAA1111.md"}]}'
+        % SCHEMA,
+        encoding="utf-8",
+    )
+    check = _wiki_check(cfg)
+    assert check is not None and check.status == "amber"
+    assert check.code == "wiki_needs_ocr"
+
+
 def test_remediation_rewrite(cfg):
     from paperful.doctor import _rewrite_check
 

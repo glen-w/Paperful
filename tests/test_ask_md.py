@@ -1,4 +1,4 @@
-from paperful.ui.md import md_to_html
+from paperful.ui.md import md_to_html, wiki_md_to_html
 
 
 def test_headings_and_bold():
@@ -30,3 +30,22 @@ def test_https_link_is_href():
 def test_list_items():
     html = str(md_to_html("- one\n- two"))
     assert html == "<ul><li>one</li><li>two</li></ul>"
+
+
+def test_wiki_link_becomes_same_origin_href():
+    html = str(wiki_md_to_html("See [[sources/KEY]] and [[sources/KEY|label]]."))
+    assert 'href="/wiki?page=sources/KEY.md"' in html
+    assert ">label</a>" in html
+
+
+def test_wiki_javascript_and_script_stay_text():
+    html = str(wiki_md_to_html("<script>alert(1)</script>\n[[javascript:alert(1)]]"))
+    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
+    assert "href=" not in html or "javascript:" not in html
+
+
+def test_wiki_traversal_is_not_an_href():
+    html = str(wiki_md_to_html("[[../etc/passwd]]"))
+    assert "href=" not in html
+    assert "etc/passwd" in html

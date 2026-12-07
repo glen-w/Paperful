@@ -38,7 +38,7 @@ Zotero 10 or newer can write. Zotero stays the catalogue. Optional notes and
 answers use a model only when you turn one on, and they point back at the
 PDFs you already hold. Honesty for those lanes: [AI](docs/ai.md#honesty).
 
-The default nav is Wanted, Discover, Ask, Library, Activity, and System.
+The default nav is Wanted, Discover, Ask, Library, Wiki, Activity, and System.
 Ask answers need optional AI turned on. ⚙️ marks Advanced; 🤖 marks optional
 AI (off until you enable it — local [Ollama](https://ollama.com) when the
 machine can run it, or hosted APIs via
@@ -77,6 +77,7 @@ machine can run it, or hosted APIs via
 | Tool | What it does | Guide |
 | --- | --- | --- |
 | [Ask](docs/rag.md) 🤖 | Questions over PDFs already on disk, answered with a link to the passage; simple or advanced | [guide](docs/rag.md) |
+| [Wiki](docs/wiki.md) 🤖 | Compiled markdown pages for the collection (`state/wiki/<slug>/`). Same files Obsidian opens. Opt-in `[wiki].auto_ingest` | [guide](docs/wiki.md) |
 | [Briefs](docs/ai.md) ⚙️🤖 | Per-item summary and a collection review from the mirror. CLI `summarize --receipts` drops sentences that cannot quote the PDF | [guide](docs/llm.md) |
 | [Index](docs/rag.md) ⚙️ | Ingest the mirror, search passages, extract questions, see what is already answered, pull IMRaD-style sections | [guide](docs/rag.md) |
 | [Claim check](docs/rag.md#claim-check) | Per-sentence support vs the index (CLI `ask --claim-check`; no chat model) | [guide](docs/rag.md#claim-check) |
@@ -141,7 +142,7 @@ No campus access: choose **Open access**. Campus library login: choose
 [Configuration](docs/config.md).
 
 ```sh
-git clone --branch v1.9.11 https://github.com/glen-w/Paperful.git
+git clone --branch v1.9.12 https://github.com/glen-w/Paperful.git
 cd Paperful
 cp .env.example .env
 mkdir -p ../paperful-data ../paperful-out
@@ -158,7 +159,7 @@ Compose reads `config.toml` from `PAPERFUL_DATA` and the PDF mirror from
 next to `compose.yaml`. Where those files live, and what the first health
 check means if Zotero is not open yet: [Docker](docs/docker.md).
 
-The guide and this README track `main`. `pip` and the `v1.9.11` tag are the
+The guide and this README track `main`. `pip` and the `v1.9.12` tag are the
 current release.
 
 The same jobs from the command line: [Commands](docs/commands.md).

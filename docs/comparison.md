@@ -46,7 +46,7 @@ Prefer this page for “is this the right tool?”
 | **Apply a pre-submission pack as tracked changes** (hygiene first; no invented numbers or cites) | **Paperful** [`rewrite`](rewrite.md) from a [`peer-review`](peer-review.md) pack. Patterns (not vendored code): PaperOrchestra worklog, ARIES align-then-generate, XtraGPT selected-span prompts |
 | **Literature-grounded pre-submission peer-review** (your library, optional OpenAlex; no score or accept/reject) | **Paperful** [`peer-review --lane context`](peer-review.md) / `context-web`. ScholarPeer *ideas* (three-round retrieve, historian, baseline scout, novelty Q then A). Not [open-scholar-peer](https://github.com/amirkiarafiei/open-scholar-peer) and not a venue referee |
 | **Grounded Q&A over PDFs you already have** (local index; same collection mirror as fetch) | **Paperful** `rag ingest` / `ask` (`simple` default; `--ask-mode advanced` scores passages then answers) — optional `paperful mcp` (`ask`, `refs_gap`, `gaps`, `snowball_search`, `snowball_trends`, `export`, `proposal_export`). OSS cousins: [PaperQA2](https://github.com/future-house/paper-qa) (you supply the PDFs); [Literature Lab](https://github.com/DriesFaems/literature_lab) (drop-in PDFs, no Zotero) |
-| **Local project wiki or two-voice podcast from papers you already hold** (Ollama; no Zotero restore) | [Literature Lab](https://github.com/DriesFaems/literature_lab) today (Karpathy-style wiki, health check, Kokoro podcast). Paperful when those PDFs should also live in a restore ledger. Wiki and podcast are next on the [roadmap](ROADMAP.md#after-17-wiki-podcast) |
+| **Local project wiki or two-voice podcast from papers you already hold** (Ollama; no Zotero restore) | Paperful wiki is markdown under `state/wiki/` plus a workbench **Wiki** tab ([wiki.md](wiki.md)). [Literature Lab](https://github.com/DriesFaems/literature_lab) if you want their health-check UI and Kokoro podcast over drop-in PDFs with no Zotero restore. Podcast on Paperful’s side stays on the [roadmap](ROADMAP.md#after-17-wiki-podcast) |
 | **Deep forensics on tables, stats, and figures** (GRIM/statcheck/TIVA, spreadsheet digit tests, image duplication, paper-mill graphs) — flags anomalies with innocent explanations, not verdicts | [PaperGuard](https://github.com/exergyleizhou-ux/PaperGuard) (`paperguard scan`). **Paperful** [`peer-review --forensics`](peer-review.md) wraps that CLI when it is on PATH. [`screen`](screen.md) / peer-review cover retractions, PPS fingerprints, and light stdlib stats on **manuscript** text — complement, not a substitute. Later buffet items: {ref}`Research integrity forensics <after-110-research-integrity-paperguard>` |
 | **`.bib` normalize / dedupe / upgrade preprints** (no Zotero required) | [bibcite](https://github.com/leo1oel/bibcite), [bibtex-tidy](https://github.com/FlamingTempura/bibtex-tidy), [bibmanager](https://bibmanager.readthedocs.io/) |
 | **Mendeley** dedup inside the app; clean **exported** BibTeX | Mendeley Duplicates smart collection; export cleaners such as bibtex-tidy |
@@ -155,7 +155,7 @@ stages <paper-factory-stages>`.
 - Hosted multi-user service
 - Autonomous AI-scientist runs, experimental-data kernels, or molecular design (use [Edison Scientific](https://docs.edisonscientific.com/), [OpenResearch](https://github.com/alphaXiv/OpenResearch), or similar)
 - A journal manuscript, related-work draft, or “overnight PhD” (use Jenni/Paperpal/Overleaf for interactive drafting; [PaperOrchestra](https://github.com/google-research/paper-orchestra) for idea+log → conference LaTeX; Edison/Sakana are not Paperful’s job)
-- A per-project LLM wiki or two-voice paper podcast ([Literature Lab](https://github.com/DriesFaems/literature_lab) today; Paperful [wiki and podcast](ROADMAP.md#after-17-wiki-podcast) are next, still over held PDFs)
+- Literature Lab’s health-check UI, writing desk, or two-voice podcast over drop-in PDFs (Paperful’s collection wiki is markdown under `state/wiki/` plus a **Wiki** tab — [wiki.md](wiki.md); podcast stays on the [roadmap](ROADMAP.md#after-17-wiki-podcast))
 - Systematic-review dual screening and PRISMA-grade recall (use Covidence / Rayyan / ASReview; Discover Keep/Skip is hop triage)
 - Jeffersonian transcription or qualitative coding
 
@@ -243,7 +243,7 @@ Need cited Q&A on a folder of PDFs with no Zotero?
   → PaperQA2 (OSS). Paperful when those PDFs should also live in a restore ledger
 
 Need a local project wiki, writing desk, or two-voice podcast from dropped-in PDFs (Ollama; no Zotero)?
-  → Literature Lab. Paperful when fetch, grey playbooks, and the restore ledger matter; wiki and podcast are next on the roadmap
+  → Literature Lab for their health-check UI and Kokoro podcast. Paperful when fetch, grey playbooks, the restore ledger, and a collection wiki on `state/wiki/` matter; podcast stays on the roadmap
 
 Need a citation map of the public graph (not downloads into your library)?
   → Litmaps / ResearchRabbit (same company) or Connected Papers. Paperful snowball downloads

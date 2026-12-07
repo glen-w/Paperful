@@ -50,6 +50,7 @@ Health: System health from the last check. Green is ready. Amber is a warning. R
     <a href="/discover" {% if active == 'discover' %}class="active" aria-current="page"{% endif %} title="Find new papers by topic or author and add them to the library">Discover</a>
     <a href="/ask" {% if active == 'ask' %}class="active" aria-current="page"{% endif %} title="Ask questions over PDFs already copied to disk">Ask</a>
     <a href="/library" {% if active == 'library' %}class="active" aria-current="page"{% endif %} title="Browse collections and items; set the collection chip">Library</a>
+    <a href="/wiki" {% if active == 'wiki' %}class="active" aria-current="page"{% endif %} title="Compiled wiki of papers you already hold">Wiki</a>
     <a href="/activity" {% if active == 'activity' %}class="active" aria-current="page"{% endif %} title="Recent Paperful jobs and their status">Activity</a>
     <a href="/system" {% if active == 'system' %}class="active" aria-current="page"{% endif %} title="Health checks and next steps">System</a>
     {% if prefs.advanced %}

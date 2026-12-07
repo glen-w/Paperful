@@ -376,6 +376,10 @@ def main() -> None:
         page.wait_for_timeout(150)
         _shot(page, "index.png")
 
+        page.goto(f"{BASE}/wiki", wait_until="domcontentloaded")
+        _ready(page)
+        _shot(page, "wiki.png")
+
         page.goto(f"{BASE}/briefs", wait_until="domcontentloaded")
         _ready(page)
         _fill(page, "form[action='/briefs/summarize'] input[name='limit']", "25")

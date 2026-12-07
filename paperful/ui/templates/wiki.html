@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_help.html" import info %}
+{% from "_job_status.html" import job_status %}
+{% block title %}Wiki — Paperful{% endblock %}
+{% block body_attrs %}{% if poll_run %} data-poll-run="{{ poll_run }}"{% endif %}{% endblock %}
+{% block content %}
+<h1>Wiki</h1>
+{% if coach %}<div class="coach-banner">{{ coach }}</div>{% endif %}
+{% if error %}<div class="error-banner">{{ error }}</div>{% endif %}
+<p class="page-lede">{{ message }} A compiled, cite-checked companion for this collection. PDFs stay in <code>out/</code>. Open the folder in Obsidian if you want to edit; lock a page so ingest will not overwrite it.</p>
+{% if flags.remote_llm %}<p class="warn-remote">Remote LLM — excerpts from your PDFs leave this machine.</p>{% endif %}
+<p class="counts">Scope: {% if prefs.collection %}{{ prefs.collection }}{% else %}pick a collection on <a href="/library">Library</a>{% endif %}
+  {% if wiki_path %} · <code>{{ wiki_path }}</code>{% endif %}</p>
+{% if last_auto %}<p class="counts">Last auto-filed: {{ last_auto }}</p>{% endif %}
+
+{% if prefs.collection and flags.llm_on %}
+<section class="panel">
+  <h2>Ingest</h2>
+  <p class="section-lede">Compile held PDFs into markdown source pages. Sentences without a held-page marker are dropped.</p>
+  {{ job_status(ingest_result, 'Wiki ingest') }}
+  <form method="post" action="/wiki/ingest" class="toolbar">
+    <label>Limit {{ info("At most this many items this run.") }} <input name="limit" type="number" min="1" placeholder="all"></label>
+    <label><input type="checkbox" name="force" value="1"> Force rewrite</label>
+    <button type="submit">Ingest</button>
+  </form>
+</section>
+{% endif %}
+{% if prefs.collection %}
+<form method="post" action="/wiki/health" class="toolbar">
+  <button type="submit">Health pack</button>
+</form>
+{% endif %}
+{% if health_findings %}
+<section class="panel">
+  <h2>Health</h2>
+  <p class="section-lede">List only. Nothing is rewritten.</p>
+  <ul>
+    {% for row in health_findings %}
+    <li><code>{{ row.kind }}</code> · {% if row.page %}<a href="/wiki?page={{ row.page }}">{{ row.page }}</a>{% endif %}{% if row.target %} → {{ row.target }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if pages %}
+<div class="wiki-layout">
+  <nav class="panel wiki-toc" aria-label="Wiki pages">
+    <h2>Pages</h2>
+    <form method="get" action="/wiki" class="toolbar">
+      {% if current_rel %}<input type="hidden" name="page" value="{{ current_rel }}">{% endif %}
+      <label>Filter <input type="search" name="q" value="{{ q or '' }}" placeholder="sources/"></label>
+      <button type="submit">Filter</button>
+    </form>
+    {% for group in page_groups %}
+    <h3>{{ group.label }}</h3>
+    <ul>
+      {% for p in group.pages %}
+      <li><a href="/wiki?page={{ p.rel }}" {% if p.rel == current_rel %}aria-current="page"{% endif %}>{{ p.label }}{% if p.locked %} (locked){% endif %}</a></li>
+      {% endfor %}
+    </ul>
+    {% endfor %}
+  </nav>
+  <section class="panel wiki-page">
+    {% if page_body %}
+    <div class="wiki-toolbar">
+      {% if current_rel and current_rel not in ('index.md', 'log.md', 'dropped.md', 'AGENTS.md') %}
+      {% if page_locked %}
+      <form method="post" action="/wiki/unlock" class="toolbar">
+        <input type="hidden" name="page" value="{{ current_rel }}">
+        <button type="submit">Unlock</button>
+      </form>
+      {% else %}
+      <form method="post" action="/wiki/lock" class="toolbar">
+        <input type="hidden" name="page" value="{{ current_rel }}">
+        <button type="submit">Lock</button>
+      </form>
+      {% endif %}
+      {% endif %}
+    </div>
+    <article class="wiki-body">{{ page_body | wiki_md }}</article>
+    {% else %}
+    <p>Select a page.</p>
+    {% endif %}
+  </section>
+</div>
+{% elif prefs.collection and flags.llm_on %}
+<p>No wiki yet. Ingest the collection to create <code>state/wiki/</code> pages.</p>
+{% endif %}
+{% endblock %}

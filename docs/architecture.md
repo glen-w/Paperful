@@ -15,7 +15,7 @@ concern each (`*_cmd.py` is the body of a CLI verb after flag parsing; the
 module it names does the work). Subpackages: `sources/` (fetch lanes),
 `resolve/` (identifiers), `snowball/` (crawl, watches, citation graph),
 `search/` (SearXNG grey search), `network/` (co-author SNA), `rag/` (index,
-Ask), `sections/` (IMRaD extract), `peer_review_checks/` (deterministic
+Ask), `wiki/` (collection markdown under `state/wiki/<slug>/`), `sections/` (IMRaD extract), `peer_review_checks/` (deterministic
 manuscript checks), `llm/` (providers), `interop/` (RIS / BibTeX / EndNote
 XML), `sr/` (systematic-review protocol and screening ledger), `ui/` (the
 workbench), `data/` (shipped grey-lit packs). The module-by-module map is in
@@ -207,6 +207,7 @@ below.
 | `extract-sections` | rules always; optional GROBID sidecar; optional `[extract_sections].llm` + `llm.enabled` | `state/sections/<key>.json` | none (disk only) |
 | `evidence` | none (no LLM) | `state/evidence/<stamp>/` | none (`--apply` refused) |
 | `ask` | `llm.enabled` + `rag.enabled` | `state/runs/<stamp>-ask.json`; advanced summaries under `state/rag/evidence/` | none unless batch `--apply` |
+| `wiki ingest` | `llm.enabled` | `state/wiki/<slug>/` (`paperful.wiki.page.v1`) | none (disk only). Opt-in `[wiki].auto_ingest` files Ask / summarize / digest / factory without failing those verbs |
 | `rag questions` | rules always; optional `[rag].extract_questions_llm` + `llm.enabled` | `state/rag/questions/<key>.json` | none |
 | `peer-review` | checkers, metrics, heuristic AI-tells always (house glossary expansions when `state/glossary/` has entries); unquoted library overlap vs `state/rag/text/` (`cite`/`quote`/`review`); optional `--lane` / `[peer_review].lanes` suggested review lanes (`reviewers`, `marg`, `adversary`, `outline`, `claims`, `verify`, `context`, `context-web`; `--llm` / `--advanced` aliases; optional GROBID TEI chunks for `marg` / `claims` / `verify`); `context` / `context-web` use three-round retrieve and may write `context.json`; optional `--ai-model` Binoculars extra; optional `--vale` / `[peer_review].vale` house-style pass | `state/peer-reviews/<id>/<stamp>/` | child note with `--apply` on `--item` only |
 | `rewrite` | apply an existing peer-review pack (never re-runs peer-review). Default area `style` (glossary/Vale swaps and overlap comments without a model). Other areas need `[llm].enabled`. Stdlib tracked-changes OOXML. Overlap comments do not insert cites | `state/rewrites/<id>/<stamp>/` | none (never overwrites the source) |
@@ -384,7 +385,7 @@ and `--pdfs`. Prefer `… --format json`
 from a shell. `paperful serve` (`paperful[serve]`) binds localhost HTTP: JSON
 capability routes (health, doctor, collections, last-run, dry-run `refs-gap` /
 `ask`) plus the server-rendered workbench (`paperful.ui` — Wanted, Discover,
-Ask, Library, Activity, System; Advanced Repair / Mirror / Index / Briefs / Peer review /
+Ask, Library, Wiki, Activity, System; Advanced Repair / Mirror / Index / Briefs / Peer review /
 Suggest edits / Stuff / Settings). An origin guard (`ui/origin_guard.py`) refuses
 cross-origin non-GET requests with 403 before any route runs; there is still no login.
 `mount_ui` registers HTML/form routes from `*_routes.py` modules; shared helpers stay in `app.py`.

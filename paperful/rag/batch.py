@@ -273,6 +273,27 @@ def write_pack(cfg: Config, pack: BatchPack) -> Path:
         encoding="utf-8",
     )
     (folder / "answers.md").write_text(_answers_md(pack), encoding="utf-8")
+    colls = (pack.scope or {}).get("collections") or []
+    coll = str(colls[0]).strip() if colls else ""
+    if coll:
+        from ..wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="ask",
+            collection=coll,
+            payload={
+                "question": f"Ask batch {pack.stamp}",
+                "answer": (folder / "answers.md").read_text(encoding="utf-8"),
+                "sources": [
+                    src
+                    for row in pack.rows
+                    for src in (row.sources or [])
+                    if isinstance(src, dict)
+                ],
+                "stamp": pack.stamp,
+            },
+        )
     return folder
 
 

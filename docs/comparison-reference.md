@@ -346,14 +346,14 @@ Sources and caveats: repo `reports/AI academic paper factories.md` (Oct 2026) an
 
 - **Sites:** [DriesFaems/literature_lab](https://github.com/DriesFaems/literature_lab)
 - **Fit:** Local per-project manager for PDFs you drop in. Ollama reads each paper, CrossRef fills metadata (DOI or title only; can be switched off), and the app maintains a Karpathy-style linked markdown wiki (paper pages, concepts, overview, health check). Ask answers from page-level passages. A writing desk can emit a comparison table, literature-review draft, gaps, or a two-voice podcast (Kokoro on CPU). Own SQLite + `data/projects/`; no Zotero adapter. MIT. Public repo as of 6 Dec 2026; positioning from the README, not a paid audit. Generated wiki pages, reviews, and page numbers can be wrong — the README says so.
-- **With Paperful:** Literature Lab when the job is a private wiki or podcast over a folder you already have. Paperful when the job is fill, grey playbooks, keepup, and a restore ledger into Zotero. Ask over **held** PDFs overlaps; do not flatten the two. Wiki and podcast on Paperful’s side stay {ref}`next on the live map <after-17-wiki-podcast>` (markdown on disk first; `[llm]` off by default; no new nav item until used).
+- **With Paperful:** Literature Lab when the job is their health-check UI or podcast over a folder you already have. Paperful when the job is fill, grey playbooks, keepup, a restore ledger into Zotero, and a collection wiki that shares `state/wiki/` with Obsidian ([wiki.md](wiki.md)). Ask over **held** PDFs overlaps; do not flatten the two. Podcast stays {ref}`on the live map <after-17-wiki-podcast>`.
 - **Not a substitute for:** missing-PDF fetch, EZProxy / grey playbooks, `snapshot` / `restore`, factory’s passage-tied `[@key]` keep-or-drop, or CSL citeproc.
 
 | Capability | Paperful | Literature Lab |
 | --- | --- | --- |
 | Drop-in PDF project + CrossRef metadata | Partial (`inbox` / snapshot from Zotero) | Yes |
-| Linked project wiki (paper / concept / overview) | No (roadmap) | Yes |
-| Wiki health check (gaps, contradictions, orphans) | No (roadmap) | Yes |
+| Linked project wiki (paper / concept / overview) | Yes (`state/wiki/`, Wiki tab) | Yes |
+| Wiki health check (gaps, contradictions, orphans) | List-only pack (`wiki health`) | Yes |
 | Ask with page-level passage refs | Yes (`ask` / RAG) | Yes |
 | Lit-review / comparison / gaps draft | Partial (`synthesize` / `evidence` / `factory`) | Yes (writing desk) |
 | Two-voice podcast from chosen papers | No (roadmap) | Yes (Kokoro) |
@@ -452,7 +452,7 @@ Need local cited Q&A on a folder, no Zotero?
   → PaperQA2. Paperful when the folder should also restore into a manager
 
 Need a local wiki, writing desk, or two-voice podcast from dropped-in PDFs?
-  → Literature Lab. Paperful when those files should also restore into a manager
+  → Literature Lab for the writing desk and podcast. Paperful when those files should also restore into a manager and you want `state/wiki/` (Wiki tab)
 
 Already have a reading list on disk and want gaps vs what your PDFs cite?
   → paperful refs gap (CLI or MCP refs_gap)

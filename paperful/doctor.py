@@ -926,6 +926,9 @@ def _corpus_checks(
             exclude_cols = None
     checks.append(_exclude_check(cfg, collections=exclude_cols))
     checks.extend(_llm_checks(cfg))
+    wiki_check = _wiki_check(cfg)
+    if wiki_check is not None:
+        checks.append(wiki_check)
     rewrite_check = _rewrite_check(cfg)
     if rewrite_check is not None:
         checks.append(rewrite_check)
@@ -1241,6 +1244,49 @@ def _binoculars_check(cfg) -> Check | None:
         "amber",
         'not installed — uv pip install "binoculars @ git+https://github.com/ahans30/Binoculars.git"',
     )
+
+
+def _wiki_check(cfg) -> Check | None:
+    auto = bool(getattr(cfg, "wiki_auto_ingest", False))
+    if auto and not cfg.llm_enabled:
+        return Check(
+            "Wiki",
+            "amber",
+            "[wiki].auto_ingest needs [llm].enabled",
+            code="wiki_auto_llm",
+        )
+    wiki_root = cfg.state_dir / "wiki"
+    if not wiki_root.is_dir():
+        return None
+    ocr = 0
+    trees = 0
+    try:
+        from .wiki.health import latest_health
+
+        for child in wiki_root.iterdir():
+            if not child.is_dir():
+                continue
+            trees += 1
+            pack = latest_health(child)
+            if not pack:
+                continue
+            ocr += sum(
+                1
+                for row in pack.get("findings") or []
+                if isinstance(row, dict) and row.get("kind") == "needs_ocr"
+            )
+    except Exception:
+        return Check("Wiki", "green", str(wiki_root))
+    if ocr:
+        return Check(
+            "Wiki",
+            "amber",
+            f"{ocr} needs_ocr finding(s) in the latest health pack",
+            code="wiki_needs_ocr",
+        )
+    if trees:
+        return Check("Wiki", "green", f"{trees} collection tree(s) under state/wiki/")
+    return None
 
 
 def _rewrite_check(cfg) -> Check | None:

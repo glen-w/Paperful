@@ -24,7 +24,9 @@ paperful keepup save bbnj-cites -C Ocean/BBNJ --source cites --interval-days 7
 ```
 
 Ledger: `state/keepup/<name>/` (`job.json`, `inbox.jsonl`, `seen.json`,
-`applied.json`, `muted.json`, `digest.md`, `ingested.md`).
+`applied.json`, `muted.json`, `digest.md`, `ingested.md`). When
+`[wiki].auto_ingest` is on and `digest` is in `[wiki].from`, a finished
+digest may also file under `state/wiki/<slug>/outputs/` (never fails keepup).
 
 Default interval is `[keepup].interval_days` (7). Per-job `--interval-days`
 overrides. `0` means every `keepup run` is due.

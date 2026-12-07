@@ -78,6 +78,7 @@ ai
 ai-declarations
 llm
 rag
+wiki
 browser-agent-models
 ```
 

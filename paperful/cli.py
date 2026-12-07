@@ -215,6 +215,15 @@ rag_app = typer.Typer(
     ),
 )
 app.add_typer(rag_app, name="rag")
+wiki_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help=(
+        "Collection wiki compiled from held PDFs (markdown under state/wiki/). "
+        "Obsidian-readable; workbench Wiki tab reads the same tree."
+    ),
+)
+app.add_typer(wiki_app, name="wiki")
 refs_app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
@@ -441,6 +450,7 @@ JOBS: dict[str, tuple[str, ...]] = {
         "synthesize",
         "rag",
         "ask",
+        "wiki",
         "refs",
         "coverage",
         "precedent",

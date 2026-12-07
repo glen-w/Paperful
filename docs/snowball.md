@@ -120,7 +120,7 @@ Ledger under `state/snowball/watches/<name>/`:
 | `inbox.jsonl` | Append-only proposed `status = new` rows |
 | `responses.json` | `paperful.snowball.watch.responses.v1` — content hash per identity (`new` / `unchanged` / `metadata_changed` / `reassigned_id`) |
 | `briefing.md` | Thin markdown export (`watch briefing`) |
-| `digest.md` | Frontier digest (`watch digest` or `watch run --digest`) |
+| `digest.md` | Frontier digest (`watch digest` or `watch run --digest`). With `[wiki].auto_ingest` and `digest` in `[wiki].from`, may also file under `state/wiki/<slug>/outputs/` |
 
 Every crawl `summary.json` (and `snowball apply` / `snowball watch run`
 command reports) also carries additive **PRISMA-style counts**:

@@ -77,6 +77,7 @@ the **heavy** Compose image (`PAPERFUL_IMAGE_MODE=heavy`), which includes
 [rag]
 enabled = true
 auto_ingest = false            # true: index new PDFs after run / attach / inbox / snapshot / ocr
+                               # distinct from [wiki].auto_ingest (files markdown pages; see wiki.md)
 ocr = "auto"                   # auto | off
 parser = "light"               # light | docling | grobid | liteparse | hybrid
 embed_provider = "ollama"      # ollama | litellm
@@ -423,7 +424,10 @@ Heading synonyms ship in the tree; merge publisher-specific titles from
 (workbench-advanced-index)=
 ### Workbench (Ask and Advanced Index)
 
-**Ask** is on the default nav. With `[rag]` and `[llm]` on, that page runs
+**Ask** is on the default nav. With `[wiki].auto_ingest` and `ask` in
+`[wiki].from`, a finished answer with `[@key]` markers may file under
+`state/wiki/<slug>/queries/` (never fails Ask). See [wiki.md](wiki.md).
+With `[rag]` and `[llm]` on, that page runs
 threaded Ask. A **Mode** select (`simple` / `advanced`) starts at
 `[rag].ask_mode`; changing it is this run only and is not written back to
 config. After an answer the page shows a retrieve / in-context / cited

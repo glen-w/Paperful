@@ -223,6 +223,19 @@ def run_since(
         client.close()
 
     folder = write_pack(cfg.state_dir, scope, baseline, holdings, healed, counts, notes)
+    md = folder / "since.md"
+    if md.is_file() and collection:
+        from .wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=collection[0],
+            payload={
+                "markdown": md.read_text(encoding="utf-8"),
+                "stamp": folder.name,
+            },
+        )
     write_command_report(
         cfg,
         command="since",

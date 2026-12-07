@@ -16,6 +16,8 @@ _ITALIC_US = re.compile(r"(?<!\w)_([^_\n]+)_(?!\w)")
 _CODE = re.compile(r"`([^`]+)`")
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _HEADING = re.compile(r"^(#{1,3})\s+(.+)$")
+_WIKI_LINK = re.compile(r"\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]")
+_WIKI_REL = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 
 
 def _inline(text: str) -> str:
@@ -32,6 +34,33 @@ def _inline(text: str) -> str:
     text = _ITALIC_STAR.sub(r"<em>\1</em>", text)
     text = _ITALIC_US.sub(r"<em>\1</em>", text)
     return text
+
+
+def _wiki_href(target: str) -> str | None:
+    text = html.unescape((target or "").strip()).replace("\\", "/").lstrip("/")
+    if not text or ".." in text.split("/") or ":" in text:
+        return None
+    if not text.endswith(".md"):
+        text = f"{text}.md"
+    if not _WIKI_REL.match(text):
+        return None
+    from urllib.parse import quote
+
+    return "/wiki?page=" + quote(text, safe="/")
+
+
+def wiki_md_to_html(text: str | None) -> str:
+    """Ask-safe markdown plus ``[[page]]`` links to ``/wiki?page=``."""
+
+    def _links(match: re.Match[str]) -> str:
+        target = match.group(1)
+        label = match.group(2) or target
+        href = _wiki_href(html.unescape(target))
+        if not href:
+            return html.escape(html.unescape(label))
+        return f'<a href="{html.escape(href, quote=True)}">{label}</a>'
+
+    return _WIKI_LINK.sub(_links, md_to_html(text))
 
 
 def md_to_html(text: str | None) -> str:

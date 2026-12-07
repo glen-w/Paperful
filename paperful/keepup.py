@@ -409,6 +409,15 @@ def write_digest(cfg: Config, name: str) -> Path:
         ]
     )
     path.write_text("\n".join(lines), encoding="utf-8")
+    if collection:
+        from .wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="digest",
+            collection=collection,
+            payload={"markdown": path.read_text(encoding="utf-8"), "stamp": name},
+        )
     return path
 
 

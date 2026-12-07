@@ -68,7 +68,7 @@
     <p><strong>{% if last_result.cited %}Sources{% else %}Retrieved, not cited{% endif %}</strong></p>
     <ul>
     {% for s in last_result.sources %}
-      <li>[{{ s.marker }}] {{ s.citation }} {{ s.title }}{% if s.pages %} {{ s.pages | join(", ") }}{% endif %} [{{ s.itemKey }}]</li>
+      <li>[{{ s.marker }}] {{ s.citation }} {{ s.title }}{% if s.pages %} {{ s.pages | join(", ") }}{% endif %} [{{ s.itemKey }}]{% if s.itemKey %} · <a href="/wiki?page=sources/{{ s.itemKey }}.md">Wiki</a>{% endif %}</li>
     {% endfor %}
     </ul>
   </div>

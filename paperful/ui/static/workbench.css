@@ -187,6 +187,19 @@ form.inline-form,
   vertical-align: middle;
 }
 
+.wiki-layout {
+  display: grid;
+  grid-template-columns: minmax(12rem, 18rem) 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+.wiki-toc ul { list-style: none; padding: 0; margin: 0; }
+.wiki-toc li { margin: 0.25rem 0; }
+.wiki-body { line-height: 1.45; }
+@media (max-width: 720px) {
+  .wiki-layout { grid-template-columns: 1fr; }
+}
+
 .panel {
   display: flex;
   flex-direction: column;

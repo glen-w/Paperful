@@ -93,6 +93,11 @@ Each run writes under `state/factory/<id>/`:
 - `paper/declaration.md` and `paper/llm_ledger.json` — generative-AI disclosure statement and ledger of stages/models that ran.
 - `paper/notes.md`, `paper/dropped.md`, `paper/assess.json`, and `paper/telemetry.json` — deduplication and review notes, rejected sentences with drop reasons, structural balance metrics, and per-stage timings.
 
+When `[wiki].auto_ingest` is on and `factory` is in `[wiki].from`, finish
+copies the working draft into `state/wiki/<slug>/outputs/factory-<id>.md`
+as-is (already keep-or-drop gated) and **locks** that page. A wiki miss
+never fails factory. See [wiki.md](wiki.md).
+
 Same underlying tools, documented on their own pages: [snowball](snowball.md), [web search](grey-search.md), [run](how-it-works.md), [Ask / RAG](rag.md), [stuff](stuff.md), [claim-check](rag.md#claim-check), [cite-support](rag.md#cite-support), [screen](screen.md), [peer review](peer-review.md) (optional Vale and Binoculars), [rewrite](rewrite.md).
 
 Contributor mechanics and schemas: [Factory verb](developer-factory.md).

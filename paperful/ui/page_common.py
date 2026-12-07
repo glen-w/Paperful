@@ -212,7 +212,23 @@ def library_item_rows(
             or (rec is not None and rec.status in {STATUS_OK, STATUS_ATTACHED})
         )
         cited = cited_by_count_for(metrics.get(item.key) if metrics else None)
-        rows.append({**base, "has_pdf": has_pdf, "cited_by_count": cited})
+        wiki_href = ""
+        paths = list(getattr(item, "collection_paths", None) or [])
+        coll = paths[0] if paths else ""
+        if coll:
+            from ..wiki.paths import wiki_dir
+
+            page = wiki_dir(cfg, coll) / "sources" / f"{item.key}.md"
+            if page.is_file():
+                wiki_href = f"/wiki?page=sources/{item.key}.md"
+        rows.append(
+            {
+                **base,
+                "has_pdf": has_pdf,
+                "cited_by_count": cited,
+                "wiki_href": wiki_href,
+            }
+        )
     return rows
 
 

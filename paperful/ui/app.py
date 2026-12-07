@@ -176,6 +176,7 @@ def mount_ui(app: FastAPI, cfg: Config) -> None:
     from .rewrite_routes import register_rewrite
     from .stuff_routes import register_stuff
     from .review_routes import register_review
+    from .wiki_routes import register_wiki
 
     if not commands.prepare_gui_runtime(cfg):
         log.warning(
@@ -185,9 +186,10 @@ def mount_ui(app: FastAPI, cfg: Config) -> None:
     templates = Jinja2Templates(directory=str(_ui_dir() / "templates"))
     from markupsafe import Markup
 
-    from .md import md_to_html
+    from .md import md_to_html, wiki_md_to_html
 
     templates.env.filters["md"] = lambda text: Markup(md_to_html(text))
+    templates.env.filters["wiki_md"] = lambda text: Markup(wiki_md_to_html(text))
     import itertools
 
     _tip_counter = itertools.count(1)
@@ -214,3 +216,4 @@ def mount_ui(app: FastAPI, cfg: Config) -> None:
     register_rewrite(ui)
     register_stuff(ui)
     register_review(ui)
+    register_wiki(ui)

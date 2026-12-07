@@ -576,6 +576,14 @@ concurrency = 2
 # languages = "eng"       # eng+fra or "eng fra"
 # timeout_s = 600
 
+# Collection wiki (markdown under state/wiki/<slug>/). Obsidian-readable.
+# Distinct from [rag].auto_ingest (that indexes PDFs). See docs/wiki.md.
+# Defaults: auto_ingest off (explicit opt-in); from = all four lanes; concepts on.
+# [wiki]
+# auto_ingest = false
+# from = ["ask", "summarize", "digest", "factory"]
+# concepts = true                 # concept pages + overview after source ingest
+
 # Library index for `paperful rag` and `paperful ask`. Needs `pip install 'paperful[rag]'`.
 # Reads PDFs and records from out_dir only; it never calls the reference manager.
 # `ask` also needs [llm].enabled. The index lives under state_dir/rag, one folder per

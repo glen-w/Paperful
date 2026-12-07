@@ -121,6 +121,7 @@
       {{ icon_button('Detail', 'detail', drawer='lib-' ~ row.key) }}
       <template id="lib-{{ row.key }}" data-drawer-title="{{ row.title }}">
         <p><strong>{{ row.title }}</strong> · {{ row.key }}</p>
+        {% if row.wiki_href %}<p><a href="{{ row.wiki_href }}">Wiki page</a></p>{% endif %}
         {% if row.has_summary %}
         <iframe class="summary-frame" sandbox="" data-src="/item/{{ row.key }}/summary" title="Summary"></iframe>
         {% endif %}

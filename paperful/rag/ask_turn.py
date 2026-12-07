@@ -96,6 +96,20 @@ def run_ask_turn(
         cfg.state_dir,
         Thread(thread_id=tid, turns=turns, last_query=retrieve_as),
     )
+    if coll:
+        from ..wiki.auto import maybe_file
+
+        maybe_file(
+            cfg,
+            lane="ask",
+            collection=coll,
+            payload={
+                "question": q,
+                "answer": reply.text,
+                "sources": sources,
+                "stamp": tid,
+            },
+        )
     return {
         "thread_id": tid,
         "question": q,

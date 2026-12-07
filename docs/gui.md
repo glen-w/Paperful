@@ -23,13 +23,14 @@ Jobs, with screenshots: [Walkthroughs](walkthroughs.md)
 
 ## Product framing
 
-Three jobs sit on the default nav:
+Jobs on the default nav:
 
 | Nav | CLI verbs | Job |
 | --- | --- | --- |
 | **Wanted** | `gaps`, `run`, `attach` | See missing PDFs, preview fetch, grab to `out/` (attach by default when the library can write) |
 | **Discover** | `snowball`, `authorwatch`, watches, `search` | Find new works (topic, person, or web grey hits), review, add metadata parents |
 | **Ask** | `ask`, `ask --from-file` | Cited answers from PDFs already copied to disk (`simple` / `advanced`; needs `[rag]` + `[llm]` and an index). Per-sentence support vs the index is CLI `ask --claim-check`; per-`[@key]` TRACE is `ask --cite-support` (no LLM; not on this page) |
+| **Wiki** | `wiki ingest`, `wiki lock`, `wiki health` | Compiled markdown pages for the collection chip (`state/wiki/<slug>/`). Same files Obsidian opens. Ingest/lock/health on the tab; PDFs stay in `out/`. Opt-in `[wiki].auto_ingest` files Ask / summarize / digest / factory outputs |
 
 **Library**, **Activity**, and **System** support the loop. **Repair**, **Mirror**,
 **Index** (ingest / search / extract; **Briefs** is reached from it), **Peer review**, **Suggest edits**, **Stuff**, and **Settings** appear only
@@ -66,7 +67,7 @@ browser-agent. No built-in scheduler — **Check again** on Discover, not cron.
 | **Errors** | Browser navigations get an HTML error page (404, 403, 409 stale preview, 500 with the one-line cause and links back); API paths keep JSON |
 | **Layout** | Reflows at 1000 px (nav wraps) and 720 px (forms stack, tables scroll inside their panel); `prefers-reduced-motion` honoured |
 
-![Advanced toggle: the nav grows from six pages to thirteen; nothing else changes](_static/workflows/advanced-nav.gif)
+![Advanced toggle: the nav grows from seven pages to fourteen; nothing else changes](_static/workflows/advanced-nav.gif)
 
 Layout: table-first rows, native `<dialog>` drawer (no embedded PDF viewer).
 Long jobs return a **command id**; Activity subscribes to `GET /v1/runs/{id}/events` (SSE), with JSON poll fallback via `GET /v1/runs/{id}`.
@@ -171,7 +172,16 @@ Non-loopback bind (`--host 0.0.0.0`) requires `--allow-remote-bind` and is
 
    ![Library: collection tree with item and missing-PDF counts; the target icon sets the chip](_static/workflows/library.png)
 
-4. **Activity** — Command history (started, verb linking back to its page,
+4. **Wiki** — Compiled pages for the collection chip. Browse the tree,
+   follow `[[wikilinks]]`, run **Ingest**, lock a page so a later ingest does
+   not clobber it, list a health pack. The folder path is on the page so you
+   can open it in Obsidian. No collection chip → Library. `[llm]` off →
+   Settings/System coach (existing pages still render). Filter the page list;
+   health findings link to pages. Auto-ingest is
+   config-only (`[wiki].auto_ingest`); it does not add a second writer on
+   this tab. See [wiki.md](wiki.md).
+
+5. **Activity** — Command history (started, verb linking back to its page,
    status dot, duration, result summary or error text) + trust line from
    `last-run.json`. Queued and running rows keep polling until they finish
    (SSE, three reconnects, then JSON; rows older than 30 minutes are left
@@ -184,7 +194,7 @@ Non-loopback bind (`--host 0.0.0.0`) requires `--allow-remote-bind` and is
 
    ![Activity: newest jobs first, with status and error columns](_static/workflows/activity.png)
 
-5. **System** — `doctor` rows with a status dot; amber/red rows show the
+6. **System** — `doctor` rows with a status dot; amber/red rows show the
    next step, green rows show the detail. The first visit runs doctor
    inline; later visits render from the process cache ("Checked 3 min ago",
    **stale** after ten minutes) and **Re-check** (`POST /system/recheck`)

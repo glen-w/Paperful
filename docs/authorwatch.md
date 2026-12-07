@@ -134,7 +134,7 @@ that tree):
 | `inbox.jsonl` | Proposed works |
 | `applied.json` | Identities already created in the library |
 | `suggestions.jsonl` | `paperful.authorwatch.suggestion.v1` — pending/accepted/dismissed |
-| `briefing.md` | `authorwatch briefing` — inbox plus OpenAlex recent works / co-authors per pollable person (`--format json`; not a substitute for `apply`) |
+| `briefing.md` | `authorwatch briefing` — inbox plus OpenAlex recent works / co-authors per pollable person (`--format json`; not a substitute for `apply`). With `[wiki].auto_ingest` and `digest` in `[wiki].from`, briefing/digest markdown may also file under `state/wiki/<slug>/outputs/` |
 
 Export proposed works to BibTeX or RIS without applying:
 

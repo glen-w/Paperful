@@ -84,6 +84,8 @@ def test_initialize_and_tools_list(cfg):
         "sr_status",
         "sr_prisma",
         "metrics_show",
+        "wiki_list",
+        "wiki_get",
     } <= names
     for tool in listed:
         assert tool["inputSchema"]["type"] == "object"
@@ -188,6 +190,13 @@ def test_tools_call_routes_each_tool_with_normalised_args(cfg, monkeypatch):
     call("metrics_show", item_key="ABCD1234")
     assert calls["metrics_show"][0] == (cfg, "ABCD1234")
 
+    monkeypatch.setattr(mcp, "call_wiki_list", spy("wiki_list"))
+    monkeypatch.setattr(mcp, "call_wiki_get", spy("wiki_get"))
+    call("wiki_list", collection="ocean")
+    assert calls["wiki_list"][0] == (cfg, "ocean")
+    call("wiki_get", collection="ocean", page="sources/AAAA1111.md")
+    assert calls["wiki_get"][0] == (cfg, "ocean", "sources/AAAA1111.md")
+
 
 def test_tools_call_tolerates_non_dict_arguments(cfg, monkeypatch):
     monkeypatch.setattr(
@@ -243,6 +252,8 @@ def test_mcp_surface_is_the_documented_read_only_set():
         "sr_status",
         "sr_prisma",
         "metrics_show",
+        "wiki_list",
+        "wiki_get",
     }
     verbs = (
         "apply",

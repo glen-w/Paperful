@@ -329,6 +329,20 @@ def run_ask(
             row["focus"] = focus_name
             row["ask_mode"] = mode
             answered.append(row)
+            if collection:
+                from .wiki.auto import maybe_file
+
+                maybe_file(
+                    cfg,
+                    lane="ask",
+                    collection=collection[0],
+                    payload={
+                        "question": asked,
+                        "answer": row.get("answer") or "",
+                        "sources": row.get("sources") or [],
+                        "stamp": thread_id or "",
+                    },
+                )
             if use_thread:
                 turns.append({"role": "user", "content": asked})
                 turns.append({"role": "assistant", "content": row.get("answer") or ""})

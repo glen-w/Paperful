@@ -494,6 +494,42 @@ def test_factory_option_v1_keys_match_golden():
     assert set(golden) == OPTION_KEYS
 
 
+def test_wiki_schemas_required_keys(tmp_path):
+    from paperful.config import Config
+    from paperful.wiki.health import HEALTH_PACK_KEYS, SCHEMA as HEALTH_SCHEMA, health_pack
+    from paperful.wiki.pages import parse_frontmatter, write_page
+    from paperful.wiki.paths import PAGE_KEYS, PAGE_SCHEMA, SCHEMA, WIKI_KEYS, ensure_tree
+
+    cfg = Config(out_dir=tmp_path / "out", state_dir=tmp_path / "state")
+    root = cfg.wiki_dir / "ocean"
+    ensure_tree(root, collection="ocean")
+    write_page(
+        root,
+        "sources/AAAA1111.md",
+        "# A\n\nHeld [@AAAA1111, p. 1].\n",
+        {
+            "kind": "source",
+            "key": "AAAA1111",
+            "locked": False,
+            "model": "m",
+            "prompt_sha": "p",
+            "fingerprint": "f",
+            "source_keys": ["AAAA1111"],
+        },
+    )
+    meta, _body = parse_frontmatter(
+        (root / "sources" / "AAAA1111.md").read_text(encoding="utf-8")
+    )
+    assert meta.get("schema") == PAGE_SCHEMA
+    assert PAGE_KEYS <= meta.keys()
+    sidecar = json.loads((root / "wiki.json").read_text(encoding="utf-8"))
+    assert sidecar.get("schema") == SCHEMA
+    assert WIKI_KEYS <= sidecar.keys()
+    pack = health_pack(cfg, "ocean")
+    assert pack.get("schema") == HEALTH_SCHEMA
+    assert HEALTH_PACK_KEYS <= pack.keys()
+
+
 def test_factory_selection_v1_keys_match_golden():
     keys = json.loads(
         (FIX / "factory_selection_v1" / "keys.json").read_text(encoding="utf-8")

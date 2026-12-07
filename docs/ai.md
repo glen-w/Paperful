@@ -314,6 +314,7 @@ chunk plan is huge and wall time matters.
 | [ai-declarations.md](ai-declarations.md) | Journal generative-AI statements; which verbs are generative |
 | [llm.md](llm.md) | Install, config keys, verb behaviour, troubleshooting |
 | [rag.md](rag.md) | Index, Ask, embedding providers |
+| [wiki.md](wiki.md) | Collection markdown under `state/wiki/`; ingest needs `[llm]` |
 | [browser-agent-models.md](browser-agent-models.md) | Recover / Ollama VRAM bands |
 | {ref}`example-setups.md <notes-a-collection-review-and-ask>` | Workbench setup 4 |
 | [config.md](config.md#llm-optional-local-first) | Full key tables |

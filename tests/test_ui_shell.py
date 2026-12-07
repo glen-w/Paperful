@@ -37,7 +37,15 @@ def test_root_redirect_and_pages_render(tmp_path, monkeypatch):
     client = TestClient(create_app(cfg))
     assert client.get("/", follow_redirects=False).status_code == 302
     assert client.get("/", follow_redirects=False).headers["location"] == "/wanted"
-    for path in ("/wanted", "/discover", "/ask", "/library", "/activity", "/system"):
+    for path in (
+        "/wanted",
+        "/discover",
+        "/ask",
+        "/library",
+        "/wiki",
+        "/activity",
+        "/system",
+    ):
         res = client.get(path)
         assert res.status_code == 200
         assert "Paperful" in res.text
@@ -54,6 +62,8 @@ def test_root_redirect_and_pages_render(tmp_path, monkeypatch):
     assert nav.index('href="/wanted"') < nav.index('href="/discover"')
     assert nav.index('href="/discover"') < nav.index('href="/ask"')
     assert nav.index('href="/ask"') < nav.index('href="/library"')
+    assert nav.index('href="/library"') < nav.index('href="/wiki"')
+    assert nav.index('href="/wiki"') < nav.index('href="/activity"')
     assert "Zotero offline" in wanted.text
     assert "Start Zotero" in wanted.text or "Pick a collection" in wanted.text
     assert 'formaction="/wanted/attach"' in wanted.text
