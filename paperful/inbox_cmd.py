@@ -30,10 +30,10 @@ def run_inbox_watch(
     config: Path | None,
     tag: list[str],
 ) -> None:
-    """Long-running sidecar: poll inbox.dir and attach by PDF DOI (no FIFO).
+    """Long-running sidecar: poll inbox.dir for PDFs and bibliography files.
 
     Defaults to the whole library so one drop folder can serve every topic.
-    Pass ``-C`` only when you intentionally want a narrower DOI index."""
+    Pass ``-C`` only when you intentionally want a narrower match index."""
     from . import cli_runtime as cli_mod
 
     from .inbox import (
@@ -81,7 +81,8 @@ def run_inbox_watch(
     manifest = Manifest(cfg.manifest_path)
     started = time.time()
     console.print(
-        f"[bold]Inbox[/] watching {root} for {scope} (DOI match only; Ctrl+C to stop)"
+        f"[bold]Inbox[/] watching {root} for {scope} "
+        "(PDFs and bibliography files; Ctrl+C to stop)"
     )
     stats = process_candidates(
         cfg,
@@ -132,11 +133,12 @@ def run_inbox_drain(
     tag: list[str],
     fmt: str,
 ) -> None:
-    """One-shot: ingest current PDFs in inbox.dir.
+    """One-shot: ingest current PDFs and bibliography files in inbox.dir.
 
-    Default match is DOI-only. ``[inbox].match`` can add title / OCR / LLM stages.
-    Defaults to the whole library so one drop folder can serve every topic.
-    Pass ``-C`` only when you intentionally want a narrower DOI index."""
+    PDF match defaults to DOI-only. ``[inbox].match`` can add title / OCR / LLM.
+    ``.bib`` / ``.ris`` / ``.csv`` (and EndNote XML) rows are triaged into
+    collections. Defaults to the whole library so one drop folder can serve
+    every topic. Pass ``-C`` only when you intentionally want a narrower index."""
     from . import cli_runtime as cli_mod
 
     from .inbox import (

@@ -6,16 +6,19 @@ from pathlib import Path
 from typing import Any
 
 from .bibtex import parse_bibtex, records_to_bibtex
+from .csv import parse_csv, records_to_csv
 from .endnote_xml import parse_endnote_xml, records_to_endnote_xml
 from .ris import parse_ris, records_to_ris
 
 
 def detect_format(path: Path, text: str | None = None) -> str:
     suffix = path.suffix.lower()
-    if suffix in {".ris"}:
+    if suffix in {".ris", ".enw", ".nbib"}:
         return "ris"
     if suffix in {".bib", ".bibtex"}:
         return "bibtex"
+    if suffix in {".csv", ".tsv"}:
+        return "csv"
     if suffix in {".xml"}:
         return "endnote-xml"
     sample = (
@@ -30,8 +33,15 @@ def detect_format(path: Path, text: str | None = None) -> str:
         return "endnote-xml"
     if "TY  -" in head or "TY  - " in head:
         return "ris"
+    first = head.splitlines()[0] if head else ""
+    lowered = first.lower()
+    if ("doi" in lowered or "title" in lowered) and (
+        "," in first or "\t" in first or ";" in first
+    ):
+        return "csv"
     raise ValueError(
-        f"Cannot detect format of {path.name}. Use --format ris, bibtex, or endnote-xml."
+        f"Cannot detect format of {path.name}. "
+        "Use --format ris, bibtex, csv, or endnote-xml."
     )
 
 
@@ -44,7 +54,10 @@ def load_records(path: Path, fmt: str | None = None) -> list[dict[str, Any]]:
         return parse_bibtex(text)
     if kind in {"endnote-xml", "endnote", "xml"}:
         return parse_endnote_xml(text, xml_path=path)
-    raise ValueError(f"Unknown format {fmt!r}. Use ris, bibtex, or endnote-xml.")
+    if kind in {"csv", "tsv"}:
+        dialect = "excel-tab" if kind == "tsv" or path.suffix.lower() == ".tsv" else None
+        return parse_csv(text, dialect=dialect)
+    raise ValueError(f"Unknown format {fmt!r}. Use ris, bibtex, csv, or endnote-xml.")
 
 
 def dump_records(records: list[dict[str, Any]], fmt: str) -> str:
@@ -55,7 +68,9 @@ def dump_records(records: list[dict[str, Any]], fmt: str) -> str:
         return records_to_bibtex(records)
     if kind in {"endnote-xml", "endnote", "xml"}:
         return records_to_endnote_xml(records)
-    raise ValueError(f"Unknown format {fmt!r}. Use ris, bibtex, or endnote-xml.")
+    if kind in {"csv", "tsv"}:
+        return records_to_csv(records)
+    raise ValueError(f"Unknown format {fmt!r}. Use ris, bibtex, csv, or endnote-xml.")
 
 
 def record_from_item_json(

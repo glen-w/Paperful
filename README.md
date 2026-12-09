@@ -53,7 +53,7 @@ machine can run it, or hosted APIs via
 | [Sources](docs/how-it-works.md) | Free copies first (Unpaywall, OpenAlex, and the rest of the open-access lane), campus EZProxy when you choose Campus, playbooks for odd landings | [guide](docs/sources.md) |
 | [Firefox add-on](docs/firefox.md) | Save the page you are reading, or several tabs, into the folder copy. The Zotero Connector stays the way to save into Zotero. This one does not attach | [guide](docs/firefox.md) |
 | Recover ⚙️🤖 | Optional browser agent for landings the scripted sources missed (`paperful[browser-agent]`, Python 3.11+) | [guide](docs/browser-agent-models.md) |
-| [Inbox](docs/commands.md) | Drop-folder `watch` / `drain`: attach by DOI, file into existing collections (fingerprint / RAG / LLM), or `paperful_uncategorised` when `route = auto` has no winner | [guide](docs/config.md) |
+| [Inbox](docs/commands.md) | Drop-folder `watch` / `drain`: attach PDFs by DOI; ingest `.bib` / `.ris` / `.csv` and file works into existing collections (fingerprint / RAG / LLM), or `paperful_uncategorised` when `route = auto` has no winner | [guide](docs/config.md) |
 
 ### Grow the library
 

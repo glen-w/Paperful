@@ -125,6 +125,31 @@ def test_detect_and_load(tmp_path):
     assert "TI  - Z" in out
 
 
+def test_csv_parse_zotero_headers_and_doi_url(tmp_path):
+    from paperful.interop.csv import parse_csv, records_to_csv
+
+    text = (
+        "Title,DOI,Publication Year,Author,Publication Title,Abstract Note,Url\n"
+        '"High seas governance",https://doi.org/10.1000/csv,2021,'
+        '"Smith, Jane","Marine Policy","An abstract.",https://example.org/p\n'
+    )
+    recs = parse_csv(text)
+    assert recs[0]["doi"] == "10.1000/csv"
+    assert recs[0]["year"] == 2021
+    assert recs[0]["creators"][0]["lastName"] == "Smith"
+    assert recs[0]["publication_title"] == "Marine Policy"
+    csv_path = tmp_path / "export.csv"
+    csv_path.write_text(text, encoding="utf-8")
+    assert detect_format(csv_path) == "csv"
+    loaded = load_records(csv_path)
+    assert loaded[0]["title"] == "High seas governance"
+    dumped = records_to_csv(loaded)
+    assert "10.1000/csv" in dumped
+    tsv = tmp_path / "rows.tsv"
+    tsv.write_text("doi\ttitle\n10.2/y\tTab paper\n", encoding="utf-8")
+    assert load_records(tsv)[0]["title"] == "Tab paper"
+
+
 def test_item_dirname_accepts_uuid_and_int_keys():
     uuid_item = make_item(key="1137042a-8c30-3cd6-a7f6-7d5f1f6c450d")
     name = item_dirname(uuid_item)

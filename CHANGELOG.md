@@ -6,6 +6,8 @@ may still be added). See [releases](docs/releases.md).
 
 ## Unreleased
 
+- **Inbox bibliography drops.** `inbox watch` / `drain` ingest `.bib` / `.ris` / `.csv` / `.tsv` / EndNote XML in `[inbox].dir` (same settle + seen ledger as PDFs). Each row is matched against the library, then filed with the fingerprint / RAG / LLM lanes. New works use `[inbox].create` (`attach_only` writes gated proposals so a RIS drop is not a no-op). Existing works use `[inbox].file_existing` (off still proposes add). Local PDF paths on a record attach when present; the bibliography file itself is never attached.
+
 ## 1.9.13 — 2026-12-09
 
 - **Inbox drop-folder routing.** `inbox watch` / `drain` file unmatched PDFs with fingerprint (IDF per collection), RAG neighbors, and optional LLM. Two lanes agreeing, or one unique winner, picks existing folders (`[inbox].max_collections`). `route = auto` always lands somewhere: chosen path(s) or `[inbox].uncategorised` (default `paperful_uncategorised`). `file_existing` adds membership instead of a second parent. Handoff watch still pins `-C` + FIFO; last-scope and snowball recency do not apply to a library-wide drop. Never invents a topical path.

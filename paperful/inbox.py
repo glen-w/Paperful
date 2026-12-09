@@ -1,4 +1,4 @@
-"""PDF drop-folder watch: match hand downloads to library items and attach.
+"""Drop-folder watch: attach PDFs and triage bibliography files into collections.
 
 Distinct from snowball's ``state/snowball/watches/*/inbox.jsonl`` proposal queue.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import Config
 from .handoff import MissingPdf, attach_pdf_file, openable_rows
 from .collections_add import apply_adds, classify_rows
-from .identity import LibraryFingerprint, inbox_dir_tag, merge_tags
+from .identity import LibraryFingerprint, inbox_dir_tag, merge_tags, publication_year
 from .inbox_match import (
     HoldLedger,
     MatchResult,
@@ -36,13 +36,16 @@ from .inbox_route import (
     route_collection,
     route_proposal_fields,
 )
-from .interop.load import parent_payload
+from .interop.load import load_records, parent_payload
 from .library import LibraryBackend, LibraryError
 from .resolve import WorkMeta, normalize_doi, work_by_doi
 from .store import Manifest
 from .zot import Item
 
 PARTIAL_SUFFIXES = (".crdownload", ".tmp", ".part", ".download")
+BIBLIO_SUFFIXES = frozenset(
+    {".bib", ".bibtex", ".ris", ".enw", ".nbib", ".csv", ".tsv", ".xml"}
+)
 UNMATCHED_DIRNAME = "unmatched"
 REVIEW_DIRNAME = "review"
 SOURCE = "inbox"
@@ -131,16 +134,34 @@ def _is_partial_name(name: str) -> bool:
 
 def list_candidate_pdfs(root: Path) -> list[Path]:
     """Non-recursive ``*.pdf`` in the inbox root (not under ``unmatched/``)."""
+    return _list_candidates(root, {".pdf"})
+
+
+def list_candidate_drops(root: Path) -> list[Path]:
+    """PDFs plus bibliography files (``.bib`` / ``.ris`` / ``.csv`` / …)."""
+    return _list_candidates(root, {".pdf"} | BIBLIO_SUFFIXES)
+
+
+def _list_candidates(root: Path, suffixes: set[str]) -> list[Path]:
     if not root.is_dir():
         return []
     out: list[Path] = []
-    for path in sorted(root.glob("*.pdf")):
+    for path in sorted(root.iterdir()):
         if not path.is_file():
             continue
         if _is_partial_name(path.name):
             continue
-        out.append(path)
+        if path.suffix.lower() in suffixes:
+            out.append(path)
     return out
+
+
+def is_biblio_drop(path: Path) -> bool:
+    return path.suffix.lower() in BIBLIO_SUFFIXES
+
+
+def is_pdf_drop(path: Path) -> bool:
+    return path.is_file() and path.suffix.lower() == ".pdf"
 
 
 def _fingerprint(path: Path) -> str:
@@ -290,6 +311,131 @@ def ingest_one(
     )
 
 
+def ingest_biblio_file(
+    cfg: Config,
+    backend: LibraryBackend,
+    manifest: Manifest,
+    path: Path,
+    *,
+    collection: str = "",
+    resolve_work: Callable[[str], WorkMeta | None] | None = None,
+    extra_tags: list[str] | None = None,
+    on_status: Callable[[str], None] | None = None,
+    items: list[Item] | None = None,
+    session: str = "drop",
+) -> list[IngestEvent]:
+    """Parse one bibliography drop and triage each record into collections."""
+    say = on_status or (lambda _msg: None)
+    root = ensure_inbox_dirs(cfg)
+    try:
+        records = load_records(path)
+    except Exception as exc:
+        dest = move_unmatched(root, path)
+        say(f"unmatched {path.name} → {dest} ({exc})")
+        return [
+            IngestEvent(
+                path=str(path), status="unmatched", how="biblio", detail=str(exc)
+            )
+        ]
+    if not records:
+        dest = move_unmatched(root, path)
+        say(f"unmatched {path.name} → {dest} (no bibliographic rows)")
+        return [
+            IngestEvent(
+                path=str(path),
+                status="unmatched",
+                how="biblio",
+                detail="no bibliographic rows",
+            )
+        ]
+    events: list[IngestEvent] = []
+    for index, record in enumerate(records, start=1):
+        events.append(
+            ingest_biblio_record(
+                cfg,
+                backend,
+                manifest,
+                path,
+                record,
+                index=index,
+                collection=collection,
+                resolve_work=resolve_work,
+                extra_tags=extra_tags,
+                on_status=say,
+                items=items,
+                session=session,
+            )
+        )
+    _finish_biblio_drop(root, path, events, say)
+    return events
+
+
+def ingest_biblio_record(
+    cfg: Config,
+    backend: LibraryBackend,
+    manifest: Manifest,
+    path: Path,
+    record: dict,
+    *,
+    index: int,
+    collection: str = "",
+    resolve_work: Callable[[str], WorkMeta | None] | None = None,
+    extra_tags: list[str] | None = None,
+    on_status: Callable[[str], None] | None = None,
+    items: list[Item] | None = None,
+    session: str = "drop",
+) -> IngestEvent:
+    """File or create one bibliography row using the PDF unmatched triage lanes."""
+    say = on_status or (lambda _msg: None)
+    matched = _matched_from_record(record)
+    label = f"{path.name}#{index}"
+    event = _unmatched_path(
+        cfg,
+        backend,
+        manifest,
+        path,
+        matched,
+        holds=None,
+        collection=collection,
+        resolve_work=resolve_work,
+        doi_index={},
+        title_index=None,
+        say=say,
+        root=ensure_inbox_dirs(cfg),
+        extra_tags=extra_tags,
+        items=items,
+        session=session,
+        consume=False,
+        create=_biblio_create(cfg),
+        file_existing=_biblio_file_existing(cfg),
+        biblio=record,
+        event_path=label,
+    )
+    if event.item_key:
+        item = _item_from_key(backend, event.item_key)
+        if item is None:
+            item = Item(
+                key=event.item_key,
+                item_type=str(record.get("item_type") or "journalArticle"),
+                title=matched.title,
+                doi=matched.doi,
+                arxiv_id=None,
+                url=record.get("url"),
+                year=matched.year,
+                first_author=None,
+                collection_paths=[],
+                doi_source="none",
+                has_pdf=False,
+            )
+        if items is not None and all(row.key != item.key for row in items):
+            items.append(item)
+        if event.status in {"created_auto", "added", "already_in"}:
+            extra = _attach_record_pdfs(cfg, backend, manifest, item, record, say)
+            if extra:
+                event.detail = f"{event.detail}; {extra}".strip("; ")
+    return event
+
+
 def process_candidates(
     cfg: Config,
     backend: LibraryBackend,
@@ -309,7 +455,7 @@ def process_candidates(
     extra_tags: list[str] | None = None,
     session: str = "drop",
 ) -> WatchStats:
-    """Drain current PDFs (``once``) or poll until idle / interrupt."""
+    """Drain current PDFs and bibliography files (``once``) or poll until idle."""
     say = on_status or (lambda _msg: None)
     sleeper = sleep_fn or time.sleep
     clock = now_fn or time.monotonic
@@ -326,8 +472,38 @@ def process_candidates(
     stats = WatchStats()
     last_activity = clock()
 
-    def _handle(path: Path) -> None:
+    def _account(event: IngestEvent, *, fp: str, path: Path, ledger_file: bool) -> None:
         nonlocal last_activity
+        stats.events.append(event)
+        if event.status == "attached":
+            stats.attached += 1
+        elif event.status == "unmatched":
+            stats.unmatched += 1
+        elif event.status == "error":
+            stats.errors += 1
+        elif event.status == "held":
+            stats.held += 1
+            return
+        elif event.status in {"proposed", "created_gated"}:
+            stats.proposed += 1
+            if event.status == "created_gated":
+                stats.created_gated += 1
+        elif event.status == "created_auto":
+            stats.created_auto += 1
+            if Path(event.path).suffix.lower() == ".pdf":
+                stats.attached += 1
+        elif event.status == "added":
+            stats.added += 1
+        elif event.status == "already_in":
+            stats.already_in += 1
+        else:
+            return
+        last_activity = clock()
+        if ledger_file:
+            ledger.add(fp, path=str(path), status=event.status)
+            holds.drop(fp)
+
+    def _handle(path: Path) -> None:
         fp = _fingerprint(path)
         if ledger.has(fp):
             stats.skipped += 1
@@ -345,6 +521,26 @@ def process_candidates(
         fp = _fingerprint(path)
         if ledger.has(fp):
             stats.skipped += 1
+            return
+        if is_biblio_drop(path):
+            events = ingest_biblio_file(
+                cfg,
+                backend,
+                manifest,
+                path,
+                collection=collection,
+                resolve_work=resolve_work,
+                extra_tags=extra_tags,
+                on_status=say,
+                items=items,
+                session=session,
+            )
+            for event in events:
+                _account(event, fp=fp, path=path, ledger_file=False)
+            ledger.add(
+                fp, path=str(path), status=events[-1].status if events else "empty"
+            )
+            holds.drop(fp)
             return
         event = ingest_one(
             cfg,
@@ -364,50 +560,11 @@ def process_candidates(
             items=items,
             session=session,
         )
-        stats.events.append(event)
-        if event.status == "attached":
-            stats.attached += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
-        elif event.status == "unmatched":
-            stats.unmatched += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
-        elif event.status == "error":
-            stats.errors += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-        elif event.status == "held":
-            stats.held += 1
-        elif event.status in {"proposed", "created_gated"}:
-            stats.proposed += 1
-            if event.status == "created_gated":
-                stats.created_gated += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
-        elif event.status == "created_auto":
-            stats.created_auto += 1
-            stats.attached += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
-        elif event.status == "added":
-            stats.added += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
-        elif event.status == "already_in":
-            stats.already_in += 1
-            last_activity = clock()
-            ledger.add(fp, path=str(path), status=event.status)
-            holds.drop(fp)
+        _account(event, fp=fp, path=path, ledger_file=True)
 
     try:
         while True:
-            candidates = list_candidate_pdfs(root)
+            candidates = list_candidate_drops(root)
             for path in candidates:
                 _handle(path)
             if once:
@@ -477,9 +634,7 @@ def apply_proposal(
         item = _item_from_key(backend, key)
         if item is None:
             raise ValueError(f"item {key} not found")
-        if pdf.is_file():
-            attach_pdf_file(cfg, backend, manifest, item, pdf, source=SOURCE)
-            pdf.unlink(missing_ok=True)
+        _maybe_attach_drop(cfg, backend, manifest, item, pdf)
         data["status"] = "applied"
         save_proposal(data)
         return data
@@ -501,9 +656,7 @@ def apply_proposal(
                 raise LibraryError(status.split(":", 1)[1] or "add_collection failed")
         if added:
             data["extra_collections"] = added
-        if pdf.is_file():
-            attach_pdf_file(cfg, backend, manifest, item, pdf, source=SOURCE)
-            pdf.unlink(missing_ok=True)
+        _maybe_attach_drop(cfg, backend, manifest, item, pdf)
         data["status"] = "applied"
         data["item_key"] = item.key
         save_proposal(data)
@@ -529,8 +682,7 @@ def apply_proposal(
                 added.append(path)
         if not statuses:
             raise ValueError("add_collection needs item_key and an existing collection")
-        if pdf.is_file():
-            pdf.unlink(missing_ok=True)
+        _maybe_attach_drop(cfg, backend, manifest, item, pdf)
         data["status"] = "applied"
         data["item_key"] = key
         data["add_status"] = last_ok
@@ -560,26 +712,29 @@ def _attach_matched(
 ) -> IngestEvent:
     item = matched.item
     assert item is not None
-    try:
-        attach_pdf_file(cfg, backend, manifest, item, pdf, source=SOURCE)
-    except (OSError, ValueError, LibraryError) as exc:
-        say(f"error {pdf.name}: {exc}")
-        return IngestEvent(
-            path=str(pdf),
-            status="error",
-            item_key=item.key,
-            how=matched.how,
-            doi=matched.doi or "",
-            detail=str(exc),
-        )
-    if cfg.inbox_manager_metadata_s > 0:
-        time.sleep(cfg.inbox_manager_metadata_s)
-    try:
-        pdf.unlink(missing_ok=True)
-    except OSError as exc:
-        say(f"attached {item.key} ← {pdf.name} (could not remove drop file: {exc})")
+    if is_pdf_drop(pdf):
+        try:
+            attach_pdf_file(cfg, backend, manifest, item, pdf, source=SOURCE)
+        except (OSError, ValueError, LibraryError) as exc:
+            say(f"error {pdf.name}: {exc}")
+            return IngestEvent(
+                path=str(pdf),
+                status="error",
+                item_key=item.key,
+                how=matched.how,
+                doi=matched.doi or "",
+                detail=str(exc),
+            )
+        if cfg.inbox_manager_metadata_s > 0:
+            time.sleep(cfg.inbox_manager_metadata_s)
+        try:
+            pdf.unlink(missing_ok=True)
+        except OSError as exc:
+            say(f"attached {item.key} ← {pdf.name} (could not remove drop file: {exc})")
+        else:
+            say(f"attached {item.key} ← {pdf.name} ({matched.how})")
     else:
-        say(f"attached {item.key} ← {pdf.name} ({matched.how})")
+        say(f"filed {item.key} ← {pdf.name} ({matched.how})")
     doi = normalize_doi(item.doi)
     if doi and doi_index.get(doi) is item:
         del doi_index[doi]
@@ -589,7 +744,8 @@ def _attach_matched(
         tkey = (normalize_dedupe_title(item.title), item.year)
         if tkey in title_index:
             del title_index[tkey]
-    item.has_pdf = True
+    if is_pdf_drop(pdf):
+        item.has_pdf = True
     return IngestEvent(
         path=str(pdf),
         status="attached",
@@ -652,7 +808,14 @@ def _unmatched_path(
     extra_tags: list[str] | None = None,
     items: list[Item] | None = None,
     session: str = "drop",
+    consume: bool = True,
+    create: str | None = None,
+    file_existing: str | None = None,
+    biblio: dict | None = None,
+    event_path: str = "",
 ) -> IngestEvent:
+    create_mode = create if create is not None else cfg.inbox_create
+    file_mode = file_existing if file_existing is not None else cfg.inbox_file_existing
     wait_s = cfg.inbox_quarantine_after_s
     if wait_s > 0 and holds is not None:
         fp = _fingerprint(pdf)
@@ -667,7 +830,7 @@ def _unmatched_path(
                 detail="quarantine_after_s",
             )
     routed: RouteResult | None = None
-    if cfg.inbox_file_existing != "off":
+    if file_mode != "off":
         existing = _existing_library_item(backend, items, matched)
         if existing is not None:
             if not collection.strip():
@@ -694,13 +857,17 @@ def _unmatched_path(
                 routed=routed,
                 say=say,
                 root=root,
+                consume=consume,
+                file_existing=file_mode,
+                event_path=event_path,
             )
             if event is not None:
                 return event
-            dest = move_unmatched(root, pdf, REVIEW_DIRNAME)
-            say(f"review {pdf.name} → {dest} (existing item, no collection)")
+            if consume:
+                dest = move_unmatched(root, pdf, REVIEW_DIRNAME)
+                say(f"review {pdf.name} → {dest} (existing item, no collection)")
             return IngestEvent(
-                path=str(pdf),
+                path=event_path or str(pdf),
                 status="unmatched",
                 item_key=existing.key,
                 how=matched.how,
@@ -709,7 +876,7 @@ def _unmatched_path(
             )
     if (
         not collection.strip()
-        and cfg.inbox_create != "attach_only"
+        and create_mode != "attach_only"
         and (cfg.inbox_route != "off" or cfg.inbox_content_route != "off")
     ):
         routed = route_collection(
@@ -727,26 +894,31 @@ def _unmatched_path(
     if (
         not collection.strip()
         and cfg.inbox_route == "auto"
-        and cfg.inbox_create != "attach_only"
+        and create_mode != "attach_only"
         and session != "handoff"
     ):
         collection, routed = _fallback_uncategorised(cfg, routed)
-    if cfg.inbox_create == "create_gated" or _route_as_gated(cfg, collection, routed):
+    if create_mode == "create_gated" or _route_as_gated(
+        cfg, collection, routed, create=create_mode
+    ):
         return _propose_create(
-            cfg, pdf, matched, collection, extra_tags, say, root, routed
+            cfg,
+            pdf,
+            matched,
+            collection,
+            extra_tags,
+            say,
+            root,
+            routed,
+            consume=consume,
+            biblio=biblio,
+            event_path=event_path,
         )
     if not collection.strip():
-        dest = move_unmatched(root, pdf)
-        detail = matched.reason or "unmatched"
-        say(f"unmatched {pdf.name} → {dest} ({detail})")
-        return IngestEvent(
-            path=str(pdf),
-            status="unmatched",
-            how=matched.how,
-            doi=matched.doi or "",
-            detail=detail,
+        return _unmatched_drop(
+            root, pdf, matched, consume, event_path, say, matched.reason or "unmatched"
         )
-    if cfg.inbox_create == "create_auto" and matched.doi:
+    if create_mode == "create_auto" and matched.doi:
         work = (resolve_work or _default_resolve(cfg))(matched.doi)
         if work is not None:
             fp = LibraryFingerprint.from_items(
@@ -761,6 +933,8 @@ def _unmatched_path(
                     "year": work.year,
                     "collection": collection,
                 }
+                if biblio:
+                    data["biblio"] = biblio
                 item = _create_inbox_parent(
                     cfg, backend, data, work=work, extra_tags=extra_tags
                 )
@@ -777,18 +951,20 @@ def _unmatched_path(
                 )
                 attached.status = "created_auto"
                 attached.detail = _created_detail(routed)
+                attached.path = event_path or attached.path
                 say(f"created {item.key} ← {pdf.name}")
                 return attached
-        dest = move_unmatched(root, pdf, REVIEW_DIRNAME)
-        say(f"review {pdf.name} → {dest} (create_auto fail-closed)")
-        return IngestEvent(
-            path=str(pdf),
-            status="unmatched",
-            how=matched.how,
-            doi=matched.doi or "",
-            detail="create_auto fail-closed",
+        return _unmatched_drop(
+            root,
+            pdf,
+            matched,
+            consume,
+            event_path,
+            say,
+            "create_auto fail-closed",
+            dest_name=REVIEW_DIRNAME,
         )
-    if cfg.inbox_create == "create_auto" and _grey_create_key(matched):
+    if create_mode == "create_auto" and _grey_create_key(matched):
         fp = LibraryFingerprint.from_items(
             list(backend.items_in_scope(None))
             if hasattr(backend, "items_in_scope")
@@ -811,6 +987,8 @@ def _unmatched_path(
                 "year": matched.year,
                 "collection": collection,
             }
+            if biblio:
+                data["biblio"] = biblio
             item = _create_inbox_parent(cfg, backend, data, extra_tags=extra_tags)
             _add_extra_memberships(cfg, backend, item, routed)
             attached = _attach_matched(
@@ -830,26 +1008,21 @@ def _unmatched_path(
             )
             attached.status = "created_auto"
             attached.detail = _created_detail(routed)
+            attached.path = event_path or attached.path
             say(f"created {item.key} ← {pdf.name}")
             return attached
-        dest = move_unmatched(root, pdf, REVIEW_DIRNAME)
-        say(f"review {pdf.name} → {dest} (create_auto fail-closed)")
-        return IngestEvent(
-            path=str(pdf),
-            status="unmatched",
-            how=matched.how,
-            doi=matched.doi or "",
-            detail="create_auto fail-closed",
+        return _unmatched_drop(
+            root,
+            pdf,
+            matched,
+            consume,
+            event_path,
+            say,
+            "create_auto fail-closed",
+            dest_name=REVIEW_DIRNAME,
         )
-    dest = move_unmatched(root, pdf)
-    detail = matched.reason or "unmatched"
-    say(f"unmatched {pdf.name} → {dest} ({detail})")
-    return IngestEvent(
-        path=str(pdf),
-        status="unmatched",
-        how=matched.how,
-        doi=matched.doi or "",
-        detail=detail,
+    return _unmatched_drop(
+        root, pdf, matched, consume, event_path, say, matched.reason or "unmatched"
     )
 
 
@@ -1005,10 +1178,16 @@ def _existing_library_item(
     return _item_from_key(backend, hit.item_key)
 
 
-def _file_existing_gated(cfg: Config, routed: RouteResult | None, given: str) -> bool:
-    if cfg.inbox_file_existing == "gated":
+def _file_existing_gated(
+    cfg: Config,
+    routed: RouteResult | None,
+    given: str,
+    file_existing: str | None = None,
+) -> bool:
+    mode = file_existing if file_existing is not None else cfg.inbox_file_existing
+    if mode == "gated":
         return True
-    if cfg.inbox_file_existing != "auto":
+    if mode != "auto":
         return True
     if given.strip():
         return False
@@ -1028,6 +1207,9 @@ def _file_existing_item(
     routed: RouteResult | None,
     say: Callable[[str], None],
     root: Path | None,
+    consume: bool = True,
+    file_existing: str | None = None,
+    event_path: str = "",
 ) -> IngestEvent | None:
     extras = _new_memberships(cfg, item, routed, collection)
     how = routed.how if routed is not None else "given"
@@ -1035,14 +1217,15 @@ def _file_existing_item(
         want = _routed_paths(routed, collection)
         already = _already_collections(item)
         if want and any(path in already for path in want):
-            try:
-                pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if consume and is_pdf_drop(pdf):
+                try:
+                    pdf.unlink(missing_ok=True)
+                except OSError:
+                    pass
             detail = ",".join(p for p in want if p in already) or want[0]
             say(f"already in {detail} ← {pdf.name}")
             return IngestEvent(
-                path=str(pdf),
+                path=event_path or str(pdf),
                 status="already_in",
                 item_key=item.key,
                 how=how,
@@ -1050,7 +1233,7 @@ def _file_existing_item(
                 detail=detail,
             )
         return None
-    if _file_existing_gated(cfg, routed, collection):
+    if _file_existing_gated(cfg, routed, collection, file_existing=file_existing):
         return _propose_add_collection(
             cfg,
             pdf,
@@ -1061,6 +1244,8 @@ def _file_existing_item(
             routed,
             root=root,
             extras=extras,
+            consume=consume,
+            event_path=event_path,
         )
     added: list[str] = []
     already: list[str] = []
@@ -1083,15 +1268,16 @@ def _file_existing_item(
             added.append(path)
     if not added and not already:
         return None
-    try:
-        pdf.unlink(missing_ok=True)
-    except OSError:
-        pass
+    if consume and is_pdf_drop(pdf):
+        try:
+            pdf.unlink(missing_ok=True)
+        except OSError:
+            pass
     if added:
         detail = ",".join(added)
         say(f"added {item.key} → {detail} ← {pdf.name} ({how})")
         return IngestEvent(
-            path=str(pdf),
+            path=event_path or str(pdf),
             status="added",
             item_key=item.key,
             how=how,
@@ -1100,7 +1286,7 @@ def _file_existing_item(
         )
     detail = ",".join(already)
     return IngestEvent(
-        path=str(pdf),
+        path=event_path or str(pdf),
         status="already_in",
         item_key=item.key,
         how=how,
@@ -1171,11 +1357,15 @@ def _propose_add_collection(
     *,
     root: Path | None,
     extras: list[str] | None = None,
+    consume: bool = True,
+    event_path: str = "",
 ) -> IngestEvent:
     pdf_path = str(pdf)
-    if root is not None and pdf.is_file():
+    if consume and root is not None and is_pdf_drop(pdf):
         parked = move_unmatched(root, pdf, REVIEW_DIRNAME)
         pdf_path = str(parked)
+    elif not is_pdf_drop(pdf):
+        pdf_path = ""
     payload = {
         "action": "add_collection",
         "pdf": pdf_path,
@@ -1198,7 +1388,7 @@ def _propose_add_collection(
     if routed is not None:
         detail = f"{dest} route:{routed.collection or 'none'}:{routed.how}"
     return IngestEvent(
-        path=str(pdf),
+        path=event_path or str(pdf),
         status="proposed",
         item_key=item.key,
         how=matched.how,
@@ -1207,9 +1397,15 @@ def _propose_add_collection(
     )
 
 
-def _route_as_gated(cfg: Config, collection: str, routed: RouteResult | None) -> bool:
+def _route_as_gated(
+    cfg: Config,
+    collection: str,
+    routed: RouteResult | None,
+    create: str | None = None,
+) -> bool:
     """True when a routed create_auto should write a proposal instead of minting."""
-    if cfg.inbox_create != "create_auto":
+    mode = create if create is not None else cfg.inbox_create
+    if mode != "create_auto":
         return False
     return cfg.inbox_route == "gated"
 
@@ -1223,29 +1419,42 @@ def _propose_create(
     say: Callable[[str], None],
     root: Path,
     routed: RouteResult | None,
+    consume: bool = True,
+    biblio: dict | None = None,
+    event_path: str = "",
 ) -> IngestEvent:
-    parked = move_unmatched(root, pdf, REVIEW_DIRNAME)
+    parked_name = pdf.name
+    pdf_path = str(pdf)
+    if consume and is_pdf_drop(pdf):
+        parked = move_unmatched(root, pdf, REVIEW_DIRNAME)
+        parked_name = parked.name
+        pdf_path = str(parked)
+    elif not is_pdf_drop(pdf):
+        pdf_path = ""
     payload = {
         "action": "create_parent",
-        "pdf": str(parked),
+        "pdf": pdf_path,
         "doi": matched.doi or "",
         "title": matched.title,
         "year": matched.year,
         "how": matched.how,
         "collection": collection,
         "extra_tags": list(extra_tags or []),
+        "source": str(pdf),
     }
+    if biblio:
+        payload["biblio"] = biblio
     if routed is not None:
         payload.update(route_proposal_fields(routed))
     dest = write_proposal(cfg, payload)
     target = collection or "no collection"
     how = routed.how if routed is not None else "given"
-    say(f"proposal {dest.name} for {parked.name} → {target} ({how})")
+    say(f"proposal {dest.name} for {parked_name} → {target} ({how})")
     detail = str(dest)
     if routed is not None:
         detail = f"{dest} route:{routed.collection or 'none'}:{routed.how}"
     return IngestEvent(
-        path=str(pdf),
+        path=event_path or str(pdf),
         status="created_gated",
         how=matched.how,
         doi=matched.doi or "",
@@ -1264,7 +1473,9 @@ def _grey_create_key(matched: MatchResult) -> bool:
     """True when create_auto may mint a parent without a DOI."""
     if matched.isbn or matched.report_number:
         return True
-    return bool(matched.host and matched.title and matched.year is not None)
+    if matched.host and matched.title and matched.year is not None:
+        return True
+    return bool(matched.how == "biblio" and matched.title and matched.year is not None)
 
 
 def _create_inbox_parent(
@@ -1300,15 +1511,35 @@ def _create_inbox_parent(
         [inbox_dir_tag(cfg.inbox_dir)],
     )
     year = work.year if work else data.get("year")
+    biblio = data.get("biblio") if isinstance(data.get("biblio"), dict) else {}
+    item_type = (
+        str(biblio.get("item_type") or "")
+        or _item_type(work.work_type if work else "")
+        or "journalArticle"
+    )
+    creators = (
+        biblio.get("creators") if isinstance(biblio.get("creators"), list) else []
+    )
+    if not creators:
+        creators = _creators([work.first_author] if work and work.first_author else [])
     record = {
-        "item_type": _item_type(work.work_type if work else "") or "journalArticle",
+        "item_type": item_type,
         "title": title,
-        "creators": _creators(
-            [work.first_author] if work and work.first_author else []
+        "creators": creators,
+        "date": (
+            str(biblio.get("date") or "")
+            or (work.date if work and work.date else str(year or ""))
         ),
-        "date": (work.date if work and work.date else str(year or "")),
-        "doi": doi or (work.doi if work else ""),
-        "publication_title": (work.venue if work else "") or "",
+        "doi": doi or (work.doi if work else "") or biblio.get("doi") or "",
+        "publication_title": (
+            str(biblio.get("publication_title") or "")
+            or (work.venue if work else "")
+            or ""
+        ),
+        "abstract": str(biblio.get("abstract") or ""),
+        "url": str(biblio.get("url") or ""),
+        "extra": str(biblio.get("extra") or ""),
+        "isbn": biblio.get("isbn") or "",
         "tags": [{"tag": t} for t in tags],
     }
     key = backend.create_parent(parent_payload(record, [collection_key]))
@@ -1318,8 +1549,8 @@ def _create_inbox_parent(
         title=title,
         doi=record["doi"] or None,
         arxiv_id=None,
-        url=None,
-        year=int(year) if year else None,
+        url=record.get("url") or None,
+        year=publication_year(year),
         first_author=work.first_author if work else None,
         collection_paths=[collection],
         doi_source="crossref" if record["doi"] else "none",
@@ -1337,6 +1568,119 @@ def _default_resolve(cfg: Config) -> Callable[[str], WorkMeta | None]:
         return work_by_doi(client, doi, cfg.email)
 
     return resolve
+
+
+def _biblio_create(cfg: Config) -> str:
+    if cfg.inbox_create == "attach_only":
+        return "create_gated"
+    return cfg.inbox_create
+
+
+def _biblio_file_existing(cfg: Config) -> str:
+    if cfg.inbox_file_existing == "off":
+        return "gated"
+    return cfg.inbox_file_existing
+
+
+def _matched_from_record(record: dict) -> MatchResult:
+    from .greyid import normalize_isbn, registrable_host
+
+    doi = normalize_doi(record.get("doi")) or ""
+    title = str(record.get("title") or "")
+    year = publication_year(record.get("year") or record.get("date"))
+    url = str(record.get("url") or "")
+    isbn = normalize_isbn(str(record.get("isbn") or ""))
+    abstract = str(record.get("abstract") or "")
+    return MatchResult(
+        item=None,
+        how="biblio",
+        doi=doi or None,
+        title=title,
+        year=year,
+        text=abstract,
+        isbn=isbn,
+        host=registrable_host(url) or "",
+        reason="" if title or doi else "empty record",
+    )
+
+
+def _finish_biblio_drop(
+    root: Path,
+    path: Path,
+    events: list[IngestEvent],
+    say: Callable[[str], None],
+) -> None:
+    if not path.is_file():
+        return
+    statuses = {e.status for e in events}
+    ok = {"created_auto", "added", "already_in", "proposed", "created_gated"}
+    if statuses and statuses <= ok:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            say(f"could not remove {path.name}: {exc}")
+        return
+    dest_name = UNMATCHED_DIRNAME if statuses <= {"unmatched"} else REVIEW_DIRNAME
+    dest = move_unmatched(root, path, dest_name)
+    say(f"{path.name} → {dest}")
+
+
+def _unmatched_drop(
+    root: Path,
+    pdf: Path,
+    matched: MatchResult,
+    consume: bool,
+    event_path: str,
+    say: Callable[[str], None],
+    detail: str,
+    dest_name: str = UNMATCHED_DIRNAME,
+) -> IngestEvent:
+    if consume:
+        dest = move_unmatched(root, pdf, dest_name)
+        label = "review" if dest_name == REVIEW_DIRNAME else "unmatched"
+        say(f"{label} {pdf.name} → {dest} ({detail})")
+    return IngestEvent(
+        path=event_path or str(pdf),
+        status="unmatched",
+        how=matched.how,
+        doi=matched.doi or "",
+        detail=detail,
+    )
+
+
+def _maybe_attach_drop(
+    cfg: Config,
+    backend: LibraryBackend,
+    manifest: Manifest,
+    item: Item,
+    pdf: Path,
+) -> None:
+    if not is_pdf_drop(pdf):
+        return
+    attach_pdf_file(cfg, backend, manifest, item, pdf, source=SOURCE)
+    pdf.unlink(missing_ok=True)
+
+
+def _attach_record_pdfs(
+    cfg: Config,
+    backend: LibraryBackend,
+    manifest: Manifest,
+    item: Item,
+    record: dict,
+    say: Callable[[str], None],
+) -> str:
+    attached = 0
+    for raw in record.get("pdfs") or []:
+        path = Path(str(raw).replace("file://localhost", "").replace("file://", ""))
+        if not is_pdf_drop(path):
+            continue
+        try:
+            attach_pdf_file(cfg, backend, manifest, item, path, source=SOURCE)
+        except (OSError, ValueError, LibraryError) as exc:
+            say(f"skip pdf {path.name}: {exc}")
+            continue
+        attached += 1
+    return f"pdfs:{attached}" if attached else ""
 
 
 def _item_from_key(backend: LibraryBackend, key: str) -> Item | None:

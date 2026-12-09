@@ -12,6 +12,7 @@ from paperful.inbox import (
     SeenLedger,
     build_doi_index,
     ensure_inbox_dirs,
+    list_candidate_drops,
     list_candidate_pdfs,
     match_pdf,
     move_unmatched,
@@ -1531,3 +1532,171 @@ def test_handoff_session_pins_collection_from_scope(cfg, tmp_path, monkeypatch):
     assert seen["collection"] == "ocean/bbnj"
     assert seen["once"] is True
     assert seen["fifo_queue"] is not None
+
+
+def test_list_candidate_drops_includes_bibliography(tmp_path: Path):
+    pdf = tmp_path / "ok.pdf"
+    pdf.write_bytes(b"%PDF")
+    ris = tmp_path / "refs.ris"
+    ris.write_text("TY  - JOUR\nTI  - A\nER  - \n", encoding="utf-8")
+    (tmp_path / "skip.csv.crdownload").write_text("x", encoding="utf-8")
+    (tmp_path / "unmatched").mkdir()
+    (tmp_path / "unmatched" / "old.bib").write_text(
+        "@article{a,title={x}}", encoding="utf-8"
+    )
+    found = list_candidate_drops(tmp_path)
+    assert pdf in found and ris in found
+    assert list_candidate_pdfs(tmp_path) == [pdf]
+
+
+def test_biblio_create_auto_from_ris(cfg, tmp_path: Path):
+    from paperful.resolve import WorkMeta
+
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_create = "create_auto"
+    ris = root / "batch.ris"
+    ris.write_text(
+        "TY  - JOUR\nTI  - A sufficiently long auto created title\n"
+        "DO  - 10.1000/auto\nPY  - 2021\nER  - \n",
+        encoding="utf-8",
+    )
+    created: list[str] = []
+
+    class Backend:
+        def supports_write(self):
+            return True
+
+        def items_in_scope(self, keys):
+            return []
+
+        def ensure_collection_path(self, path):
+            return "CK"
+
+        def create_parent(self, payload):
+            created.append(payload["DOI"])
+            return "AUTO1"
+
+        def attach(self, *a, **k):
+            raise AssertionError("bibliography rows do not attach the .ris")
+
+    work = WorkMeta(
+        doi="10.1000/auto",
+        title="A sufficiently long auto created title",
+        year=2021,
+        source="crossref",
+        work_type="journal-article",
+    )
+    stats = process_candidates(
+        cfg,
+        Backend(),
+        Manifest(cfg.manifest_path),
+        [],
+        once=True,
+        settle_seconds=0.0,
+        collection="BBNJ",
+        resolve_work=lambda doi: work,
+    )
+    assert stats.created_auto == 1
+    assert stats.attached == 0
+    assert created == ["10.1000/auto"]
+    assert not ris.exists()
+
+
+def test_biblio_attach_only_writes_create_proposal(cfg, tmp_path: Path):
+    from paperful.inbox_match import list_proposals
+
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_create = "attach_only"
+    cfg.inbox_route = "auto"
+    csv_path = root / "dois.csv"
+    csv_path.write_text(
+        "doi,title,year\n10.1000/new,A sufficiently long csv title,2022\n",
+        encoding="utf-8",
+    )
+
+    class Backend:
+        def supports_write(self):
+            return True
+
+        def collections(self):
+            return {}
+
+        def items_in_scope(self, keys):
+            return []
+
+        def ensure_collection_path(self, path):
+            return "U1"
+
+        def create_parent(self, payload):
+            raise AssertionError("gated: no silent create")
+
+    stats = process_candidates(
+        cfg,
+        Backend(),
+        Manifest(cfg.manifest_path),
+        [],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.created_gated == 1
+    rows = list_proposals(cfg)
+    assert rows[0]["action"] == "create_parent"
+    assert rows[0]["doi"] == "10.1000/new"
+    assert rows[0]["collection"] == "paperful_uncategorised"
+    assert not csv_path.exists()
+
+
+def test_biblio_files_existing_item(cfg, tmp_path: Path):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    cfg.inbox_route = "auto"
+    snow = cfg.state_dir / "snowball" / "r1"
+    snow.mkdir(parents=True)
+    (snow / "summary.json").write_text(
+        '{"target_collection": "ocean/bbnj"}\n', encoding="utf-8"
+    )
+    (snow / "candidates.jsonl").write_text(
+        '{"ids": {"doi": "10.1000/exist"}}\n', encoding="utf-8"
+    )
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["other"],
+        title="A sufficiently long test title about marine governance",
+    )
+    bib = root / "hit.bib"
+    bib.write_text(
+        "@article{x,\n  title = {A sufficiently long test title about marine governance},\n"
+        "  doi = {10.1000/exist},\n  year = {2020}\n}\n",
+        encoding="utf-8",
+    )
+    backend = _membership_backend([held], paths=("ocean/bbnj", "other"))
+    stats = process_candidates(
+        cfg,
+        backend,
+        Manifest(cfg.manifest_path),
+        [held],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.added == 1
+    assert backend.added == [("EXIST", "K0")]
+    assert "ocean/bbnj" in held.collection_paths
+    assert not bib.exists()
+
+
+def test_biblio_unreadable_moves_unmatched(cfg, tmp_path: Path):
+    root = _inbox_cfg(cfg, tmp_path)
+    xml = root / "not-endnote.xml"
+    xml.write_text("<html>nope</html>", encoding="utf-8")
+    stats = process_candidates(
+        cfg,
+        _membership_backend([]),
+        Manifest(cfg.manifest_path),
+        [],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.unmatched == 1
+    assert (root / "unmatched" / "not-endnote.xml").is_file()

@@ -27,7 +27,7 @@ Repair) live in [Walkthroughs](walkthroughs.md). The same verbs are on
 | **`authors`** | Creator frequency in `-C`; `--apply` seeds a proposed field author pack | `state/reports/*-authors.json`, `state/author-packs/` |
 | **`reachout`** | Missing PDFs → CSV / RG tabs for author contact. Never fetches, never sends mail | `paperful reachout` |
 | **`snowball watch`** | Re-run a saved snowball *profile*; propose unseen works. The rollup is `digest.md` ([Watch](snowball.md#watch)) | `state/snowball/watches/<name>/` |
-| **`inbox watch`** | PDF drop folder → attach; fingerprint / RAG / LLM lanes pick collection(s) when `-C` is omitted; `route = auto` files to `[inbox].uncategorised` if lanes disagree. Handoff watch pins `-C` | `[inbox].dir` |
+| **`inbox watch`** | Drop folder → attach PDFs; ingest `.bib` / `.ris` / `.csv` and file works; fingerprint / RAG / LLM lanes pick collection(s) when `-C` is omitted; `route = auto` files to `[inbox].uncategorised` if lanes disagree. Handoff watch pins `-C` | `[inbox].dir` |
 
 Grey-lit `packs/` and run-config `profiles/` are different directories.
 `state/packs/` is the witness, and it is excluded from backups of the
