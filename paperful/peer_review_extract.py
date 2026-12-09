@@ -30,6 +30,7 @@ SUPPORTED = frozenset(
         ".doc",
         ".pptx",
         ".csv",
+        ".tex",
     }
 )
 ACCEPT = ",".join(sorted(SUPPORTED))
@@ -58,6 +59,7 @@ class ExtractedDoc:
     pdf_pages: int = 0
     pdf_words: int = 0
     error: str = ""
+    source_path: str = ""
 
 
 def safe_filename(name: str) -> str:
@@ -129,6 +131,8 @@ def extract_path(path: Path) -> ExtractedDoc:
             return _from_pptx(path)
         if suffix == ".doc":
             return _from_legacy_doc(path)
+        if suffix == ".tex":
+            return _from_tex(path)
     except ExtractError:
         if suffix == ".doc":
             raise
@@ -367,6 +371,24 @@ def _from_legacy_doc(path: Path) -> ExtractedDoc:
         "Cannot read legacy .doc (OLE). Save as .docx or .pdf, "
         "or install antiword, catdoc, or LibreOffice."
     )
+
+
+def _from_tex(path: Path) -> ExtractedDoc:
+    from .peer_review_tex import combined_tex_text, load_tex_graph
+
+    graph = load_tex_graph(path)
+    text = combined_tex_text(graph)
+    chunks = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    doc = _finish(
+        chunks or ([text] if text.strip() else []),
+        fmt="tex",
+        loc_kind="paragraph",
+    )
+    doc.source_path = str(path.resolve())
+    if "beamer" in graph.skipped and not text.strip():
+        doc.finding = "empty_extract"
+        doc.error = "beamer"
+    return doc
 
 
 def loc_for(doc: ExtractedDoc, index: int) -> str:

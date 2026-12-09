@@ -66,7 +66,7 @@ def run_peer_review(
     ):
         console.print(
             "[red]Unsupported format. Save as pdf, txt, md, html, rtf, docx, odt, "
-            "pptx (legacy .doc needs antiword, catdoc, or LibreOffice), "
+            "tex, pptx (legacy .doc needs antiword, catdoc, or LibreOffice), "
             "or csv/xlsx/xls for --forensics.[/]"
         )
         raise typer.Exit(1)

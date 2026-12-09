@@ -19,16 +19,18 @@ Deterministic checkers always run (no model). **Checked** findings carry a
 quote and a page / paragraph / slide loc when one exists. Heuristic AI-prose
 tells always run too, as **suggested** `info` — they are not an LLM and not
 proof of authorship. Optional review lanes (`--lane reviewers` / `marg` /
-`adversary` / `outline` / `claims` / `verify` / `context` / `context-web`; `--llm` and `--advanced` are aliases) and
+`adversary` / `discipline` / `outline` / `claims` / `verify` / `context` / `context-web`; `--llm` and `--advanced` are aliases) and
 `--ai-model` are separate suggested extras. Optional `--vale` house-style
 alerts are **checked**. Optional `--forensics` runs sibling CLI `paperguard`
 and records **suggested** findings. Paperful does not vendor MARG, ScholarPeer,
-or PaperGuard detectors; docs credit the patterns.
+PaperGuard detectors, or the [AI-research-feedback](https://github.com/claesbackman/AI-research-feedback)
+Claude Code skills; docs credit the patterns.
 
 | Area | Lane | Codes (examples) |
 | --- | --- | --- |
 | File health | checked | `needs_ocr`, `empty_extract`, `short_pdf`, `skipped_not_pdf` |
 | Structure | checked | `missing_section` (methods, results, limitations, related work) |
+| LaTeX include-graph (`--file` `.tex`) | checked | `dangling_ref`, `duplicate_label`, `text_table_mismatch` (prose vs included table `.tex`), `sample_drift`, `spec_text_mismatch`, `unverified_priority` (flag only; does not invent a prior). Follows `\input` / `\include` / `\subfile`; skips `%` comments, `\todo{}`, `old/` / `archive/` / `reviews/`. Fail closed on PDF/docx |
 | Identity / integrity | checked | lint codes; PPS / retraction flags as `pps_*` (same honesty as [screen](screen.md)) |
 | Bibliography | checked | `cite_not_in_bibliography`, `bibliography_not_cited`, `cited_not_in_library`; `cite_author_form` (acronym or short corporate name vs the bibliography string); `bibliography_incomplete` (DOI row with no volume, issue, or pages) |
 | Cited-work status (online) | checked | `unresolved_doi`; `cited_retracted` (major); `cited_withdrawn` / `cited_expression_of_concern` (warn); `cited_preprint_has_vor` (warn; published DOI named, cite unchanged); `citation_age`; `self_citation`; `bibliography_year_dual` (Crossref online and print years differ). Same Crossref/OpenAlex cache as [screen](screen.md); VoR edges from Crossref / arXiv / bioRxiv only |
@@ -88,6 +90,7 @@ uv run paperful peer-review --file ./draft.pdf --llm
 uv run paperful peer-review --file ./draft.pdf --llm --reviewer line-editor
 uv run paperful peer-review --file ./draft.pdf --lane marg
 uv run paperful peer-review --file ./draft.pdf --lane adversary
+uv run paperful peer-review --file ./main.tex --lane discipline
 uv run paperful peer-review --file ./draft.pdf --lane outline
 uv run paperful peer-review --file ./draft.pdf --lane claims
 uv run paperful peer-review --file ./draft.pdf --lane verify
@@ -110,7 +113,7 @@ uv run paperful peer-review dismiss FINDING_ID --peer-review-id KEY
 | --- | --- |
 | `--dry-run` | Print findings; do not write `state/peer-reviews/`. |
 | `--apply` | Post a tagged child note for a library `--item` only. Uploads stay disk-only. |
-| `--lane NAME` | Select suggested review lanes for this run (repeatable: `reviewers`, `marg`, `adversary`, `outline`, `claims`, `verify`, `context`, `context-web`). `[peer_review].lanes` is the config list; when empty, `[peer_review].llm` / `[peer_review].advanced` still map to `reviewers` / `marg`. |
+| `--lane NAME` | Select suggested review lanes for this run (repeatable: `reviewers`, `marg`, `adversary`, `discipline`, `outline`, `claims`, `verify`, `context`, `context-web`). `[peer_review].lanes` is the config list; when empty, `[peer_review].llm` / `[peer_review].advanced` still map to `reviewers` / `marg`. |
 | `--llm` / `--no-llm` | Alias: add or remove the `reviewers` lane. |
 | `--advanced` / `--no-advanced` | Alias: add or remove the `marg` lane. |
 | `--grobid` / `--no-grobid` | Override `[grobid].enabled` for MARG-S / claims / verify PDF chunks. `--grobid` still attempts the sidecar when `[grobid].enabled` is false (same as `extract-sections`). |
@@ -171,6 +174,7 @@ ran. `ai_model` and `vale` appear only when those extras ran
 | `.docx` `.odt` | zip + XML | paragraph |
 | `.rtf` | control-word strip | paragraph |
 | `.pptx` | slide XML | slide |
+| `.tex` | UTF-8 include-graph (`\input` / `\include` / `\subfile`); comments and `\todo{}` stripped | paragraph |
 | `.doc` (OLE) | optional `antiword` / `catdoc` / `soffice`; else exit 1 | paragraph |
 
 Unknown binaries are refused. Nothing is sent to Google Docs or Word. If
@@ -187,14 +191,17 @@ Suggested extras. Checkers always run. Lanes are **additive** and may be
 combined. Identity mismatch refuses **all** review lanes unless `--force`.
 Each lane needs `[llm].enabled`; otherwise the pack records
 `skipped: llm_disabled` and still writes. Paperful does not vendor
-[allenai/marg-reviewer](https://github.com/allenai/marg-reviewer) or ScholarPeer
-/ [open-scholar-peer](https://github.com/amirkiarafiei/open-scholar-peer).
+[allenai/marg-reviewer](https://github.com/allenai/marg-reviewer), ScholarPeer
+/ [open-scholar-peer](https://github.com/amirkiarafiei/open-scholar-peer), or
+[AI-research-feedback](https://github.com/claesbackman/AI-research-feedback)
+(Claude Code `/review-paper` and cousins).
 
 | Id | Alias | What it does |
 | --- | --- | --- |
 | `reviewers` | `--llm` | Independent `[[peer_review.reviewers]]` JSON/Markdown calls |
 | `marg` | `--advanced` | MARG-S-style multi-agent (experiments / clarity / impact) |
 | `adversary` | — | Validity red-team (alternative explanations, validity, degrees of freedom, falsifiers, missing negatives) |
+| `discipline` | — | Claim discipline: take the design as given; flag unlicensed causal language, mechanisms-as-fact, over-scope, unverified priority, hedging failures. No journal persona or score |
 | `outline` | — | Plan review: section skeleton, claim/warrant/scope/evidence pressure. Not a finished-manuscript verdict |
 | `claims` | — | Intra-doc claim ledger: extract core claims, bind to methods/results/limitations spans |
 | `verify` | — | Section swarm: density budget, sequential verify, local synthesis (not Deep Review) |
@@ -239,7 +246,7 @@ lanes before submission.
   resemble generic LLM conference reviews: thorough on every page, including deep
   appendix. Treat many **Suggested** rows there as **detail checks**, not a
   ranked verdict on contribution.
-- Long PDFs: `reviewers`, `adversary`, `context`, and `verify` synthesis see a
+- Long PDFs: `reviewers`, `adversary`, `discipline`, `context`, and `verify` synthesis see a
   **head + headings + tail** excerpt when the extract exceeds
   `[peer_review].max_context_chars` (default 24 000). The **tail** is often
   appendix-heavy—another reason not to overweight Suggested comments without
@@ -256,8 +263,10 @@ yet; see {ref}`ROADMAP <peer-review-llm-literacy>` if you track follow-ups.
 
 Follows [llm.md](llm.md): local Ollama by default, egress notice, grounded in
 the extracted text already on disk plus the checked finding list. No web
-search. Comments are `lane=suggested` only. Ungrounded spans are dropped.
-Direct quotations are not rewritten; comments on quoted spans are dropped.
+search. Comments are `lane=suggested` only. A comment quote must occur in the excerpt
+(whitespace collapsed); paraphrased quotes are dropped, and the same span is
+kept once. Direct quotations are not rewritten; comments on quoted spans are
+dropped.
 Never emits scores. JSON peer-review turns send Ollama `format=json` and
 `think=false` so a thinking model does not spend the wall clock on a
 `<think>` block and then return prose. Builtin JSON reviewers get one
@@ -294,6 +303,20 @@ alternative explanations, selection / construct / external validity, researcher
 degrees of freedom, what would falsify the core claim, and missing negative or
 comparison cases. Same grounding and no-score rules as reviewers. Cap:
 `adversary_max_comments` (default 12). Timeout is `[llm].timeout_s`.
+
+## Optional discipline (`--lane discipline`)
+
+Additive suggested lane. Takes the paper's **own design as given** and asks
+whether each sentence is licensed by it: causal language, mechanisms stated as
+facts, generalization past the sample, unverified “we are the first”, and
+hedging failures. Optional questions may ask what is new and what would change
+the conclusion — not a grade and not a journal persona. Same quote-in-excerpt
+and no-score rules as reviewers. Inspired by AI-research-feedback
+`review-paper-checks` Agent C; Paperful does not vendor that skill pack. Cap:
+`discipline_max_comments` (default 12). Timeout is `[llm].timeout_s`.
+
+Mechanical cousins on `--file` `.tex` always run without this lane
+(`unverified_priority`, `text_table_mismatch`, `sample_drift`).
 
 ## Optional outline (`--lane outline`)
 

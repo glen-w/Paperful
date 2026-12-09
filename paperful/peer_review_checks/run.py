@@ -24,6 +24,7 @@ from .structure import (
 from .discourse import scan_discourse
 from .quotes import scan_quote_source
 from .readiness import scan_readiness
+from .tex import scan_tex
 from .style import (
     _abstract_numbers,
     _checklists,
@@ -81,6 +82,9 @@ def run_checks(
     if bool(getattr(cfg, "peer_review_discourse", True)):
         say("Checkers: academic discourse")
         findings.extend(scan_discourse(doc.text or "", doc))
+    if (doc.format or "").lower() == "tex":
+        say("Checkers: LaTeX include-graph")
+        findings.extend(scan_tex(doc))
 
     say("Checkers: PPS fingerprints (tortured phrases, etc.)")
     findings.extend(_pps_fingerprint_findings(cfg, client, doc.text, offline=offline))

@@ -72,6 +72,7 @@ def _project_version() -> str:
         ("paperful-1.9.10-py3-none-any.whl", "1.9.10"),
         ("paperful-1.9.11-py3-none-any.whl", "1.9.11"),
         ("paperful-1.9.12-py3-none-any.whl", "1.9.12"),
+        ("paperful-1.9.13-py3-none-any.whl", "1.9.13"),
         ("paperful-2.0.0rc1-py3-none-any.whl", "2.0.0rc1"),
         ("paperful-2.0.0.post1-py3-none-any.whl", "2.0.0.post1"),
         ("paperful-2.0.0.dev3-py3-none-any.whl", "2.0.0.dev3"),

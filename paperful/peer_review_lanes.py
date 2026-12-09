@@ -12,6 +12,7 @@ KNOWN_LANES = (
     "reviewers",
     "marg",
     "adversary",
+    "discipline",
     "outline",
     "claims",
     "verify",
@@ -66,6 +67,8 @@ def mode_for_lanes(lanes: Iterable[str]) -> str:
         return "default"
     if "adversary" in names:
         return "adversary"
+    if "discipline" in names:
+        return "discipline"
     if "outline" in names:
         return "outline"
     if "claims" in names:

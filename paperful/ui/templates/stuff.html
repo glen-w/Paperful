@@ -8,7 +8,7 @@
 <p class="page-lede">Extra citations you already hold, one row per sentence or outline section. Same retriever as <code>paperful rag search</code>. No Ask narrative, no invented BibTeX, and no library write. Writes <code>state/stuff/</code>. CLI is <code>paperful stuff</code>.</p>
 <p class="section-lede">{{ honesty }}</p>
 {% if error_code == 'target' %}<div class="error-banner">Pick a library item <em>or</em> upload a file, not both and not neither.</div>{% endif %}
-{% if error_code == 'format' %}<div class="error-banner">That file type is not supported. Use pdf, txt, md, html, rtf, docx, odt, pptx (legacy .doc needs a converter on PATH).</div>{% endif %}
+{% if error_code == 'format' %}<div class="error-banner">That file type is not supported. Use pdf, txt, md, html, rtf, docx, odt, tex, pptx (legacy .doc needs a converter on PATH).</div>{% endif %}
 {% if error_code == 'size' %}<div class="error-banner">The upload is larger than 40 MB.</div>{% endif %}
 {% if error_code == 'rag' %}<div class="error-banner">Turn on [rag] in config.toml and build the local PDF index first.</div>{% endif %}
 {% if error_code == 'lane' %}<div class="error-banner">Lane must be manuscript or outline.</div>{% endif %}
@@ -53,7 +53,7 @@
   <h2>Upload a draft</h2>
   <p class="section-lede">Drop a manuscript you have not imported. The copy stays under <code>state/peer-reviews/uploads/</code>. Hits come from the collection chip’s index, not from the upload.</p>
   <form method="post" action="/stuff" class="toolbar" enctype="multipart/form-data">
-    <label class="drop-zone">Drop a draft (pdf, docx, odt, html, rtf, txt, md, pptx) or choose a file
+    <label class="drop-zone">Drop a draft (pdf, docx, odt, html, rtf, txt, md, tex, pptx) or choose a file
       <input type="file" name="file" accept="{{ accept }}">
     </label>
     <label>Lane {{ info("manuscript = sentences; outline = section queries.") }}

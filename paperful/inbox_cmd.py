@@ -110,6 +110,7 @@ def run_inbox_watch(
     console.print(
         f"Inbox attached {stats.attached}, unmatched {stats.unmatched}, "
         f"created_gated {stats.created_gated}, created_auto {stats.created_auto}, "
+        f"added {stats.added}, already_in {stats.already_in}, "
         f"errors {stats.errors}, skipped {stats.skipped}"
         + (f" ({stats.quit_reason})" if stats.quit_reason else "")
     )
@@ -220,7 +221,10 @@ def run_inbox_drain(
         paths={"report": str(path) if path else "", "inbox_dir": str(root)},
         flags={"once": True},
         exit_code=batch_exit(
-            ok=int(stats.attached or 0), failed=int(stats.errors or 0)
+            ok=int(stats.attached or 0)
+            + int(stats.added or 0)
+            + int(stats.already_in or 0),
+            failed=int(stats.errors or 0),
         ),
     )
 
@@ -228,6 +232,7 @@ def run_inbox_drain(
         console.print(
             f"Inbox attached {stats.attached}, unmatched {stats.unmatched}, "
             f"created_gated {stats.created_gated}, created_auto {stats.created_auto}, "
+            f"added {stats.added}, already_in {stats.already_in}, "
             f"errors {stats.errors}, skipped {stats.skipped}"
         )
         if path is not None:
@@ -267,6 +272,7 @@ def run_inbox_proposals_list(
         table = Table(title="inbox proposals")
         table.add_column("id")
         table.add_column("action")
+        table.add_column("collection")
         table.add_column("doi")
         table.add_column("title")
         table.add_column("status")
@@ -274,6 +280,7 @@ def run_inbox_proposals_list(
             table.add_row(
                 str(row.get("id") or ""),
                 str(row.get("action") or ""),
+                str(row.get("collection") or ""),
                 str(row.get("doi") or ""),
                 str(row.get("title") or "")[:60],
                 str(row.get("status") or ""),

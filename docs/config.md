@@ -266,7 +266,7 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[screen].fingerprint_dir` | unset | Optional folder with `tortured.csv` / `.json` (and `scigen`, `mathgen`, `suspect`). Relative paths resolve from the config file. Used when cache is missing or offline |
 | `[screen].tag` | `paperful-pps` | Child note tag for `--apply` |
 | `[peer_review].llm` | `false` | Shim for lane `reviewers` when `[peer_review].lanes` is empty (`--llm` / `--no-llm` add or remove that lane) |
-| `[peer_review].lanes` | `[]` | Suggested review lanes to run together: `reviewers`, `marg`, `adversary`, `outline`, `claims`, `verify`, `context`, `context-web`. Empty → use `llm` / `advanced` shims. When non-empty those bools are ignored. `--lane` selects for one run |
+| `[peer_review].lanes` | `[]` | Suggested review lanes to run together: `reviewers`, `marg`, `adversary`, `discipline`, `outline`, `claims`, `verify`, `context`, `context-web`. Empty → use `llm` / `advanced` shims. When non-empty those bools are ignored. `--lane` selects for one run |
 | `[peer_review].tag` | `paperful-peer-review` | Child note tag for `peer-review --apply` |
 | `[peer_review].ai_model` | `false` | Optional Binoculars extra (`uv pip install "binoculars @ git+https://github.com/ahans30/Binoculars.git"`). `--ai-model` turns it on for one run (no `--no-ai-model`). Missing extra records `ai_model_unavailable`. `paperful doctor` ambers only when this is on and the extra is missing |
 | `[peer_review].discourse` | `true` | Academic weasel / hype / chatbot leftovers (checked). `--discourse` / `--no-discourse`. Not an authorship detector. Example Vale pack: `styles/PaperfulAi` |
@@ -297,8 +297,9 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[peer_review].context_max_comments` | `12` | Cap on suggested comments from the context pipeline |
 | `[peer_review].context_max_hits` | `8` | Cap per retrieve round (and novelty-answer search) for local RAG hits and OpenAlex / SearXNG rows |
 | `[peer_review].adversary_max_comments` | `12` | Cap on suggested comments from the `adversary` validity red-team lane |
+| `[peer_review].discipline_max_comments` | `12` | Cap on suggested comments from the `discipline` claim-discipline lane |
 | `[peer_review].outline_max_comments` | `12` | Cap on suggested comments from the `outline` plan-review lane |
-| `[[peer_review.reviewers]]` | one implicit reviewer | `id`, optional `model` (empty → `[llm].model`), `prompt` (`default` or a path relative to the config file, then shipped `prompts/` in the install), optional `max_tokens` (default `2048`, Ollama `num_predict`; `0` omits the cap). Each reviewer call uses `[llm].timeout_s` as both wall clock and stream idle gap, with progress lines every ~30s. Builtin JSON prompts send `format=json` / `think=false` and retry once on an unusable reply. `--reviewer ID` selects a subset. Unused by `marg` / `adversary` / `outline` / `claims` / `verify` / `context*` |
+| `[[peer_review.reviewers]]` | one implicit reviewer | `id`, optional `model` (empty → `[llm].model`), `prompt` (`default` or a path relative to the config file, then shipped `prompts/` in the install), optional `max_tokens` (default `2048`, Ollama `num_predict`; `0` omits the cap). Each reviewer call uses `[llm].timeout_s` as both wall clock and stream idle gap, with progress lines every ~30s. Builtin JSON prompts send `format=json` / `think=false` and retry once on an unusable reply. `--reviewer ID` selects a subset. Unused by `marg` / `adversary` / `discipline` / `outline` / `claims` / `verify` / `context*` |
 | `[rewrite].areas` | `["style"]` | Enabled rewrite specialists: `style`, `cites`, `structure`, `comments`, or `all`. `--area` overlays |
 | `[rewrite].outputs` | `["edits", "tracked"]` | `edits` (always implied), `sidecar`, `tracked` (source-matching office file), `odt`, `pdf`. `--output` overlays |
 | `[rewrite].comments` | `off` | `off` / `substantive` / `all` — reviewer notes as Word comments |
@@ -345,10 +346,14 @@ networking, and troubleshooting: [LLM](llm.md).
 | `[inbox].llm_match_min_confidence` | `0.75` | LLM `match: true` below this does not auto-attach |
 | `[inbox].llm_auto_attach_min` | `0.92` | High bar for auto-attach; otherwise a gated proposal |
 | `[inbox].create` | `attach_only` | `attach_only` \| `create_gated` (proposals) \| `create_auto` (unique DOI, or a unique ISBN / report number / title+year+host) |
-| `[inbox].route` | `off` | `off` \| `gated` \| `auto`. When `-C` is omitted, pick an **existing** collection for create. Default off (create still needs `-C`). Never invents a path |
-| `[inbox].llm_route` | `off` | `off` \| `when_thin` \| `always`. Needs `[llm].enabled`. Ranks existing collections after deterministic signals |
+| `[inbox].route` | `off` | `off` \| `gated` \| `auto`. Drop folder: fingerprint + RAG + LLM lanes, then catch-all when `auto`. Handoff watch pins `-C` (FIFO); last-scope / snowball recency do not apply to a library-wide drop. Never invents a topical path |
+| `[inbox].llm_route` | `off` | `off` \| `when_thin` \| `always`. Needs `[llm].enabled`. Third drop-folder lane. `route = auto` runs it whenever it is not `off` |
+| `[inbox].content_route` | `off` | `off` \| `when_thin` \| `always`. Drop-folder **fingerprint** lane (IDF unigrams/bigrams over titles+abstracts per collection). `route = auto` runs this lane whenever it is not `off`. Never invents a path |
+| `[inbox].file_existing` | `off` | `off` \| `gated` \| `auto`. When the PDF matches an item that already exists, add membership instead of a second parent. Independent of `create` |
+| `[inbox].max_collections` | `1` | Cap on how many **existing** collections one item may join from routing (`1`–`8`). `-C` / handoff still pins a single folder |
+| `[inbox].uncategorised` | `paperful_uncategorised` | Catch-all when `route = auto` and fingerprint/RAG/LLM do not agree. Created with `ensure_collection_path` if missing. Not used for handoff pins or `route = gated` |
 | `[inbox].route_min_confidence` | `0.75` | Below this, routing is thin (proposal / `review/`, no auto create) |
-| `[inbox].route_auto_min` | `0.92` | High bar for `route = auto` + `create_auto` |
+| `[inbox].route_auto_min` | `0.92` | High bar for a **single-lane** auto pick. Two lanes agreeing still files. If nothing qualifies, `route = auto` uses `[inbox].uncategorised` instead of leaving the parent unfiled |
 | `[htmlpdf].academic` | `off` | `off` \| `gated` \| `auto`. DOI journal items. `gated` proposes; `auto` attaches a page snapshot after landing checks. `--htmlpdf` overrides one `run` |
 | `[htmlpdf].upgrade` | `false` | When true, `run` retries items whose only PDF is an HTML snapshot. `--upgrade-snapshot` / `--no-upgrade-snapshot` override |
 | `[htmlpdf].keep_snapshot` | `false` | Leave the HTML print in place when a native PDF attaches. `--keep-snapshot` on `run` |

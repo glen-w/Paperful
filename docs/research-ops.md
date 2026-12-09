@@ -95,7 +95,10 @@ letter or still junk. Manual `attach --item --file` and handoff walk/inbox
 reject sparse one-pagers but attach denser ones (you already chose the file).
 `inbox watch` / `drain` (shared `[inbox].dir`) default to whole-library DOI
 match; set `[inbox].match` for title/OCR/LLM, `[inbox].create` for gated
-proposals, and `[inbox].route` to pick a collection when `-C` is omitted.
+proposals, `[inbox].route` / `[inbox].content_route` for drop-folder lanes
+(fingerprint, RAG, LLM) when `-C` is omitted, `[inbox].uncategorised` when
+`route = auto` has no winner, and `[inbox].file_existing` to add membership for
+papers already in the library (`[inbox].max_collections` caps how many folders).
 Use `-C` only when you want a narrower index or to skip routing. See [sources](sources.md).
 
 An in-memory DOI swap during fetch changes which work is requested. It does

@@ -422,6 +422,7 @@ def test_peer_review_table_is_parsed(tmp_path):
     assert cfg.peer_review_context_max_comments == 12
     assert cfg.peer_review_context_max_hits == 8
     assert cfg.peer_review_adversary_max_comments == 12
+    assert cfg.peer_review_discipline_max_comments == 12
     assert cfg.peer_review_outline_max_comments == 12
     assert cfg.peer_review_claims_max == 8
     assert cfg.peer_review_claims_max_comments == 16
@@ -600,6 +601,7 @@ def test_peer_review_lanes_and_context_knobs_are_parsed(tmp_path):
                 "context_max_comments": 6,
                 "context_max_hits": 3,
                 "adversary_max_comments": 4,
+                "discipline_max_comments": 7,
                 "outline_max_comments": 5,
             }
         },
@@ -610,6 +612,7 @@ def test_peer_review_lanes_and_context_knobs_are_parsed(tmp_path):
     assert cfg.peer_review_context_max_comments == 6
     assert cfg.peer_review_context_max_hits == 3
     assert cfg.peer_review_adversary_max_comments == 4
+    assert cfg.peer_review_discipline_max_comments == 7
     assert cfg.peer_review_outline_max_comments == 5
 
 
@@ -792,5 +795,35 @@ def test_inbox_route_keys_parse(tmp_path):
     assert cfg.inbox_llm_route == "when_thin"
     assert cfg.inbox_route_min_confidence == 0.8
     assert cfg.inbox_route_auto_min == 0.99
+    cfg2 = _from_dict(
+        {
+            "inbox": {
+                "content_route": "always",
+                "file_existing": "gated",
+            }
+        },
+        tmp_path / "config.toml",
+    )
+    assert cfg2.inbox_content_route == "always"
+    assert cfg2.inbox_file_existing == "gated"
+    cfg3 = _from_dict(
+        {"inbox": {"max_collections": 3}},
+        tmp_path / "config.toml",
+    )
+    assert cfg3.inbox_max_collections == 3
+    cfg5 = _from_dict(
+        {"inbox": {"uncategorised": "inbox/unknown"}},
+        tmp_path / "config.toml",
+    )
+    assert cfg5.inbox_uncategorised == "inbox/unknown"
+    cfg4 = _from_dict(
+        {"inbox": {"max_collections": 99}},
+        tmp_path / "config.toml",
+    )
+    assert cfg4.inbox_max_collections == 8
     with pytest.raises(ValueError):
         _from_dict({"inbox": {"route": "maybe"}}, tmp_path / "config.toml")
+    with pytest.raises(ValueError):
+        _from_dict({"inbox": {"content_route": "maybe"}}, tmp_path / "config.toml")
+    with pytest.raises(ValueError):
+        _from_dict({"inbox": {"file_existing": "maybe"}}, tmp_path / "config.toml")

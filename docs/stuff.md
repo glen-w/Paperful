@@ -17,7 +17,7 @@ the source supports the sentence. Extra cites belong in Zotero before
 
 `--item KEY` and `--file PATH` are mutually exclusive. `--file` accepts the
 same text formats as [peer_review](peer-review.md) (pdf, txt, md, html, rtf,
-docx, odt, pptx; legacy `.doc` if a converter is on PATH).
+docx, odt, tex, pptx; legacy `.doc` if a converter is on PATH).
 
 ```bash
 uv run paperful stuff --file ./draft.docx -C "My Collection" --k 3

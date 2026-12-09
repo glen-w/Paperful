@@ -29,7 +29,7 @@ def _file_health(doc: ExtractedDoc) -> list[Finding]:
             make_finding(
                 code="unsupported_format",
                 severity="major",
-                detail=f"Unsupported format {doc.format!r}. Use pdf, txt, md, html, rtf, docx, odt, pptx.",
+                detail=f"Unsupported format {doc.format!r}. Use pdf, txt, md, html, rtf, docx, odt, tex, pptx.",
                 source="rule",
             )
         )

@@ -111,7 +111,7 @@ llm_pdf_match_min_confidence = 0.6
 
 [peer_review]                          # verb C2: suggested comments only
 llm = false
-# lanes = []                       # reviewers, marg, adversary, outline, claims, verify, context, context-web (see peer-review.md)
+# lanes = []                       # reviewers, marg, adversary, discipline, outline, claims, verify, context, context-web (see peer-review.md)
 # advanced = false                 # shim → marg when lanes is empty
 # vale = false                     # house-style pass; needs vale on PATH (not an LLM)
 # glossary = true                  # fuzzy house expansions from state/glossary/

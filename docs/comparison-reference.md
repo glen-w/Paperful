@@ -136,6 +136,7 @@ found Elicit Pro Review-mode sensitivity ~40% vs traditional searches
 | PaperOrchestra | Yes (Google Search → Semantic Scholar; cites for the MS, not your library) | No (abstracts / metadata; no campus fetch) | No | Yes (Intro + Related Work from collected papers) | Partial (cutoff-date concurrent-work rule; not Precedent) | **Yes** (idea + experimental log → conference LaTeX + optional plots) | No | Partial (you run it; LLM + Semantic Scholar APIs) | No |
 | PaperQA2 (OSS) | No (you supply PDFs) | Partial | No | Yes (cited Q&A) | No | No | No | **Yes** | Partial (`paper-qa[zotero]`; last test is old) |
 | Literature Lab | No (you drop PDFs in) | No | No | Yes (wiki + Ask + writing desk; page refs) | No | Partial (lit-review draft; not a journal MS) | No | **Yes** | No |
+| AI-research-feedback | No | No | No | Partial (multi-agent review of *your* draft; not a corpus review) | Partial (flags unverified “first to…” claims; does not search the literature) | Partial (policy brief / explorable deck / paper website from a finished paper; not idea+log → MS) | No | Partial (you run Claude Code on the project folder) | No |
 | Gemini Notebook / Humata | No | No | No | Yes (on uploads) | No | Partial | No | No | No |
 | SummarizePaper | Partial (OA / preprint search + collections) | Partial (license-gated full text from DOI / journal / preprint pages; FAQ forbids PDF upload; no campus fetch) | No | Yes (hosted summaries, chat, collection tables) | Partial (scoop / missed / citation alerts) | Partial (press kit, journal club; not a Zotero MS) | Yes (email digest / saved searches) | No (hosted Django + OpenAI) | Partial (web API sync; not a restore ledger) |
 
@@ -274,6 +275,28 @@ Sources and caveats: repo `reports/AI academic paper factories.md` (Oct 2026) an
 | Hypothesize → run experiment → keep artifacts | No | Yes |
 | Zotero write-back | Yes | No |
 | Runs on this machine | Yes | Yes (optional managed compute) |
+
+(ai-research-feedback)=
+### AI-research-feedback (Claude Code skills)
+
+- **Sites:** [GitHub](https://github.com/claesbackman/AI-research-feedback) · [DOI 10.5281/zenodo.24380120](https://doi.org/10.5281/zenodo.24380120) · [AI workshop](https://claesbackman.com/ai_workshop/index.html)
+- **Fit:** MIT **Claude Code skill pack** (Bäckman, 2026) for feedback on writing you already have, plus communication of a finished paper. Review skills (`review-paper`, `review-paper-light`, `review-paper-checks`, `review-pap`, `review-grant`) spawn specialised subagents, write dated reports under `reviews/`, and default to **explicit `/` invocation** (`disable-model-invocation`). `review-paper` is a seven-agent econ-flavoured referee plus a verification pass; recognised targets are top-5 / finance / macro journals. `review-paper-checks` is mechanical (spelling, internal consistency, unsupported claims) and may offer to patch unambiguous `.tex` fixes. Adjacent skills: paper–code alignment (`review-paper-code`), `explain-diff` HTML, `paper-version` (policy brief / 1-page / 5-page), explorable Quarto/Beamer decks, `paper-website`, `voice-builder`, `pdf-to-markdown`. Positioning from the public README (pushed 2026-11-23), not a paid audit.
+- **With Paperful:** AI-research-feedback when the job is “Claude Code, review *this* LaTeX (or PAP/grant) and maybe turn it into slides or a site.” Paperful when the job is fill, fix, mirror, Ask **this** library, and a **grounded** pre-submission pack (`peer-review` checkers + optional lanes → `rewrite`). Their reports are not a `paperful.peer_review.pack.v1`. Typical stack: `/review-paper` on the project → Paperful `peer-review --file` against `-C` so quotes, overlap, and cited-work status hit held PDFs → `rewrite` for locatable edits. Do not vendor the skill markdown; do not become a Claude Code installer.
+- **Not a substitute for:** missing-PDF fetch, EZProxy / grey playbooks, `snapshot` / `restore`, collection-scoped RAG, unattended attach, dual-review screening, or a venue accept/reject score. Paperful also does not emit explorable decks or a digital paper website.
+
+| Capability | Paperful | AI-research-feedback |
+| --- | --- | --- |
+| Pre-submission pack on a draft you already have | Yes (`peer-review`; checkers always; optional LLM lanes) | Yes (`/review-paper` and cousins; Claude Code only) |
+| Ground quotes / overlap against **held** PDFs | Yes (`quote_not_in_source`, `text_overlap`, `-C`) | No (reads the project’s own `.tex` / tables / `.bib`) |
+| Mechanical text↔table / cross-ref / overclaim check | Partial (abstract numbers, floats, bib, stdlib stats, discourse) | Yes (`/review-paper-checks`; LaTeX include-graph + table `.tex`) |
+| Journal / funder **persona** (AER, ERC, …) | No (no score or accept/reject; Vale house style is separate) | Yes (named journal/registry/funder targets) |
+| PAP / grant proposal review | No | Yes (`/review-pap`, `/review-grant`) |
+| Paper–code reproducibility | No | Yes (`/review-paper-code`; Stata/R/Python) |
+| Apply findings as locatable edits | Yes (`rewrite` from a pack; never overwrites the source) | Partial (optional unambiguous `.tex` patches after checks) |
+| Policy brief / explorable slides / paper website | No | Yes (`paper-version`, `explorable-*`, `paper-website`) |
+| Bulk missing-PDF fetch / EZProxy / grey / restore ledger | Yes | No |
+| Zotero write-back | Yes | No |
+| Runs on this machine | Yes | Partial (Claude Code + your files; hosted Claude) |
 
 ### Hosted literature search
 
@@ -447,6 +470,9 @@ Need a manuscript draft?
 
 Need idea notes + an experimental log turned into CVPR/ICLR LaTeX?
   → PaperOrchestra. Then ingest cites you want to keep into Zotero and fill PDFs with Paperful
+
+Need a Claude Code referee report, PAP/grant review, paper–code check, or slides/website from a LaTeX project?
+  → AI-research-feedback. Paperful peer-review / rewrite when the same draft should also be checked against PDFs you hold
 
 Need local cited Q&A on a folder, no Zotero?
   → PaperQA2. Paperful when the folder should also restore into a manager

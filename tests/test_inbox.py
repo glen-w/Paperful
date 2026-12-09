@@ -856,16 +856,17 @@ def test_route_off_unscoped_create_still_needs_collection(
         source="crossref",
         work_type="journal-article",
     )
-    with pytest.raises(ValueError, match="inbox create needs"):
-        process_candidates(
-            cfg,
-            Backend(),
-            Manifest(cfg.manifest_path),
-            [],
-            once=True,
-            settle_seconds=0.0,
-            resolve_work=lambda doi: work,
-        )
+    stats = process_candidates(
+        cfg,
+        Backend(),
+        Manifest(cfg.manifest_path),
+        [],
+        once=True,
+        settle_seconds=0.0,
+        resolve_work=lambda doi: work,
+    )
+    assert stats.created_auto == 0
+    assert stats.unmatched == 1
 
 
 def _route_backend(paths: tuple[str, ...] = ("ocean/bbnj",)):
@@ -946,9 +947,9 @@ def test_route_gated_proposes_instead_of_create_auto(cfg, tmp_path: Path, monkey
     assert "route:ocean/bbnj:snowball" in stats.events[0].detail
 
 
-def test_route_auto_below_bar_does_not_create(cfg, tmp_path: Path, monkeypatch):
-    from paperful.inbox_match import list_proposals
+def test_route_auto_no_winner_files_uncategorised(cfg, tmp_path: Path, monkeypatch):
     from paperful.resolve import WorkMeta
+    from paperful.zot import Collection
 
     root = tmp_path / "inbox"
     cfg.inbox_dir = str(root)
@@ -962,6 +963,73 @@ def test_route_auto_below_bar_does_not_create(cfg, tmp_path: Path, monkeypatch):
     (cfg.state_dir / "last-run.json").write_text(
         '{"scope": "ocean/bbnj"}\n', encoding="utf-8"
     )
+    pdf = root / "auto.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/auto")
+    created_in: list[str] = []
+
+    class Backend:
+        def supports_write(self):
+            return True
+
+        def items_in_scope(self, keys):
+            return []
+
+        def collections(self):
+            return {
+                "A": Collection(key="A", name="bbnj", parent=None, path="ocean/bbnj"),
+            }
+
+        def ensure_collection_path(self, path):
+            created_in.append(path)
+            return "UNK"
+
+        def create_parent(self, payload):
+            return "AUTOU"
+
+        def attach(self, key, path, title=None, note=None):
+            class R:
+                ok = True
+                reason = "ok"
+
+            return R()
+
+    work = WorkMeta(
+        doi="10.1000/auto",
+        title="A sufficiently long auto created title",
+        year=2021,
+        source="crossref",
+        work_type="journal-article",
+    )
+    stats = process_candidates(
+        cfg,
+        Backend(),
+        Manifest(cfg.manifest_path),
+        [],
+        once=True,
+        settle_seconds=0.0,
+        resolve_work=lambda doi: work,
+    )
+    assert stats.created_auto == 1
+    assert created_in == ["paperful_uncategorised"]
+    assert "uncategorised" in stats.events[0].detail
+
+
+def test_route_gated_disagreement_does_not_mint_uncategorised(
+    cfg, tmp_path: Path, monkeypatch
+):
+    from paperful.inbox_match import list_proposals
+    from paperful.resolve import WorkMeta
+
+    root = tmp_path / "inbox"
+    cfg.inbox_dir = str(root)
+    cfg.state_dir = tmp_path / "state"
+    cfg.out_dir = tmp_path / "out"
+    cfg.state_dir.mkdir()
+    cfg.min_pdf_bytes = 1000
+    cfg.inbox_create = "create_auto"
+    cfg.inbox_route = "gated"
+    ensure_inbox_dirs(cfg)
     pdf = root / "auto.pdf"
     pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
     monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/auto")
@@ -984,9 +1052,8 @@ def test_route_auto_below_bar_does_not_create(cfg, tmp_path: Path, monkeypatch):
     assert stats.created_auto == 0
     assert stats.created_gated == 1
     rows = list_proposals(cfg)
-    assert rows[0]["collection"] == "ocean/bbnj"
-    assert rows[0]["route_how"] == "last_scope"
-    assert rows[0]["route_confidence"] < cfg.inbox_route_auto_min
+    assert rows[0]["collection"] in {"", "ocean/bbnj"}
+    assert "paperful_uncategorised" not in str(rows[0].get("collection") or "")
 
 
 def test_llm_when_thin_writes_gated_route_proposal(cfg, tmp_path: Path, monkeypatch):
@@ -1075,3 +1142,392 @@ def test_attach_only_ignores_route_and_stays_unmatched(
     assert stats.created_auto == 0
     assert stats.created_gated == 0
     assert (root / "unmatched" / "drop.pdf").is_file()
+
+
+NDC_TEXT = (
+    "Nationally determined contributions under the Paris Agreement. "
+    "nationally determined contributions paris agreement mitigation ndcs"
+)
+
+
+def _membership_backend(items: list, paths: tuple[str, ...] = ("ocean/bbnj", "climate/unfccc")):
+    from paperful.library import LibraryError
+    from paperful.zot import Collection
+
+    by_key = {it.key: it for it in items}
+    cols = {
+        f"K{i}": Collection(key=f"K{i}", name=p.split("/")[-1], parent=None, path=p)
+        for i, p in enumerate(paths)
+    }
+    path_to_key = {p: f"K{i}" for i, p in enumerate(paths)}
+
+    class Backend:
+        added: list[tuple[str, str]]
+        fail_add: str
+
+        def __init__(self) -> None:
+            self.added = []
+            self.fail_add = ""
+
+        def supports_write(self):
+            return True
+
+        def collections(self):
+            return cols
+
+        def items_in_scope(self, keys):
+            return list(by_key.values())
+
+        def get_item(self, key):
+            return by_key.get(key)
+
+        def raw_item(self, key):
+            item = by_key.get(key)
+            if item is None:
+                return None
+            col_keys = [
+                path_to_key[p] for p in (item.collection_paths or []) if p in path_to_key
+            ]
+            return {
+                "key": key,
+                "data": {"collections": col_keys, "title": item.title},
+            }
+
+        def add_to_collection(self, item_key, collection_key):
+            if self.fail_add:
+                raise LibraryError(self.fail_add)
+            self.added.append((item_key, collection_key))
+            path = next(p for p, k in path_to_key.items() if k == collection_key)
+            item = by_key[item_key]
+            if path not in item.collection_paths:
+                item.collection_paths.append(path)
+
+        def attach(self, key, path, title=None, note=None):
+            class R:
+                ok = True
+                reason = "ok"
+
+            return R()
+
+        def ensure_collection_path(self, path):
+            raise AssertionError(f"no create {path}")
+
+        def create_parent(self, payload):
+            raise AssertionError("no create")
+
+    return Backend()
+
+
+def _inbox_cfg(cfg, tmp_path: Path):
+    root = tmp_path / "inbox"
+    cfg.inbox_dir = str(root)
+    cfg.state_dir = tmp_path / "state"
+    cfg.out_dir = tmp_path / "out"
+    cfg.state_dir.mkdir()
+    cfg.min_pdf_bytes = 1000
+    ensure_inbox_dirs(cfg)
+    return root
+
+
+def test_file_existing_gated_writes_add_collection_proposal(
+    cfg, tmp_path: Path, monkeypatch
+):
+    from paperful.inbox_match import list_proposals
+
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_create = "attach_only"
+    cfg.inbox_file_existing = "gated"
+    cfg.inbox_content_route = "always"
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["ocean/bbnj"],
+        title="Old marine paper about biodiversity",
+        abstract="ocean biodiversity beyond national jurisdiction high seas marine",
+    )
+    climate = make_item(
+        key="C1",
+        doi="10.1000/c1",
+        has_pdf=True,
+        collection_paths=["climate/unfccc"],
+        title="Paris Agreement nationally determined contributions",
+        abstract=NDC_TEXT,
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/exist")
+    monkeypatch.setattr("paperful.inbox_match.text_from_pdf", lambda *_a, **_k: NDC_TEXT)
+    stats = process_candidates(
+        cfg,
+        _membership_backend([held, climate]),
+        Manifest(cfg.manifest_path),
+        [held, climate],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.proposed == 1
+    assert stats.created_auto == 0
+    rows = list_proposals(cfg)
+    assert rows[0]["action"] == "add_collection"
+    assert rows[0]["item_key"] == "EXIST"
+    assert rows[0]["collection"] == "climate/unfccc"
+    assert rows[0]["route_how"] == "fingerprint"
+
+
+def test_file_existing_auto_adds_without_create(cfg, tmp_path: Path, monkeypatch):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    cfg.inbox_route = "auto"
+    cfg.inbox_create = "attach_only"
+    snow = cfg.state_dir / "snowball" / "r1"
+    snow.mkdir(parents=True)
+    (snow / "summary.json").write_text(
+        '{"target_collection": "ocean/bbnj"}\n', encoding="utf-8"
+    )
+    (snow / "candidates.jsonl").write_text(
+        '{"ids": {"doi": "10.1000/exist"}}\n', encoding="utf-8"
+    )
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["other"],
+        title="A sufficiently long test title about marine governance",
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/exist")
+    backend = _membership_backend([held], paths=("ocean/bbnj", "other"))
+    stats = process_candidates(
+        cfg,
+        backend,
+        Manifest(cfg.manifest_path),
+        [held],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.added == 1
+    assert stats.created_auto == 0
+    assert backend.added == [("EXIST", "K0")]
+    assert "ocean/bbnj" in held.collection_paths
+    assert not pdf.exists()
+
+
+def test_file_existing_auto_adds_multiple_collections(
+    cfg, tmp_path: Path, monkeypatch
+):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    cfg.inbox_content_route = "always"
+    cfg.inbox_max_collections = 3
+    cfg.inbox_route_auto_min = 0.50
+    blob = NDC_TEXT
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["other"],
+        title="A sufficiently long test title about governance",
+    )
+    climate = make_item(
+        key="C1",
+        doi="10.1000/c1",
+        has_pdf=True,
+        collection_paths=["climate/unfccc"],
+        title=blob,
+        abstract=blob,
+    )
+    ocean = make_item(
+        key="O1",
+        doi="10.1000/o1",
+        has_pdf=True,
+        collection_paths=["ocean/bbnj"],
+        title=blob,
+        abstract=blob,
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/exist")
+    monkeypatch.setattr("paperful.inbox_match.text_from_pdf", lambda *_a, **_k: blob)
+    backend = _membership_backend(
+        [held, climate, ocean], paths=("ocean/bbnj", "climate/unfccc", "other")
+    )
+    stats = process_candidates(
+        cfg,
+        backend,
+        Manifest(cfg.manifest_path),
+        [held, climate, ocean],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.added == 1
+    assert set(held.collection_paths) >= {"other", "ocean/bbnj", "climate/unfccc"}
+    assert not pdf.exists()
+
+
+def test_file_existing_already_in_consumes_drop(cfg, tmp_path: Path, monkeypatch):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["ocean/bbnj"],
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/exist")
+    stats = process_candidates(
+        cfg,
+        _membership_backend([held]),
+        Manifest(cfg.manifest_path),
+        [held],
+        once=True,
+        settle_seconds=0.0,
+        collection="ocean/bbnj",
+    )
+    assert stats.already_in == 1
+    assert not pdf.exists()
+
+
+def test_explicit_collection_skips_extra_after_attach(
+    cfg, tmp_path: Path, monkeypatch
+):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    cfg.inbox_content_route = "always"
+    miss = make_item(
+        key="MISS",
+        doi="10.1000/miss",
+        has_pdf=False,
+        collection_paths=["ocean/bbnj"],
+    )
+    climate = make_item(
+        key="C1",
+        doi="10.1000/c1",
+        has_pdf=True,
+        collection_paths=["climate/unfccc"],
+        title="Paris Agreement nationally determined contributions",
+        abstract=NDC_TEXT,
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/miss")
+    monkeypatch.setattr("paperful.inbox_match.text_from_pdf", lambda *_a, **_k: NDC_TEXT)
+    backend = _membership_backend([miss, climate])
+    stats = process_candidates(
+        cfg,
+        backend,
+        Manifest(cfg.manifest_path),
+        [miss, climate],
+        once=True,
+        settle_seconds=0.0,
+        collection="ocean/bbnj",
+    )
+    assert stats.attached == 1
+    assert backend.added == []
+    assert "climate/unfccc" not in miss.collection_paths
+
+
+def test_file_existing_exclude_blocks_add(cfg, tmp_path: Path, monkeypatch):
+    root = _inbox_cfg(cfg, tmp_path)
+    cfg.inbox_file_existing = "auto"
+    cfg.inbox_route = "auto"
+    snow = cfg.state_dir / "snowball" / "r1"
+    snow.mkdir(parents=True)
+    (snow / "summary.json").write_text(
+        '{"target_collection": "ocean/bbnj"}\n', encoding="utf-8"
+    )
+    (snow / "candidates.jsonl").write_text(
+        '{"ids": {"doi": "10.1000/exist"}}\n', encoding="utf-8"
+    )
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["other"],
+    )
+    pdf = root / "drop.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + b"z" * 2000)
+    monkeypatch.setattr("paperful.inbox_match.doi_from_pdf", lambda _p: "10.1000/exist")
+    backend = _membership_backend([held], paths=("ocean/bbnj", "other"))
+    backend.fail_add = "excluded: cannot add in ocean/bbnj"
+    stats = process_candidates(
+        cfg,
+        backend,
+        Manifest(cfg.manifest_path),
+        [held],
+        once=True,
+        settle_seconds=0.0,
+    )
+    assert stats.errors == 1
+    assert backend.added == []
+    assert pdf.exists()
+
+
+def test_apply_add_collection_proposal(cfg, tmp_path: Path):
+    from paperful.inbox import apply_proposal
+    from paperful.inbox_match import write_proposal
+
+    _inbox_cfg(cfg, tmp_path)
+    held = make_item(
+        key="EXIST",
+        doi="10.1000/exist",
+        has_pdf=True,
+        collection_paths=["other"],
+    )
+    backend = _membership_backend([held], paths=("ocean/bbnj", "other"))
+    dest = write_proposal(
+        cfg,
+        {
+            "action": "add_collection",
+            "item_key": "EXIST",
+            "collection": "ocean/bbnj",
+            "doi": "10.1000/exist",
+            "title": "T",
+        },
+    )
+    data = apply_proposal(cfg, backend, Manifest(cfg.manifest_path), dest.stem)
+    assert data["status"] == "applied"
+    assert backend.added == [("EXIST", "K0")]
+
+
+def test_handoff_session_pins_collection_from_scope(cfg, tmp_path, monkeypatch):
+    import io
+
+    from rich.console import Console
+
+    from paperful.inbox import WatchStats
+    from paperful.run_hooks import inbox_handoff_session
+
+    _inbox_cfg(cfg, tmp_path)
+    seen: dict = {}
+
+    def fake_process(cfg_, backend, manifest, items, **kw):
+        seen.update(kw)
+        return WatchStats()
+
+    monkeypatch.setattr("paperful.inbox.process_candidates", fake_process)
+    monkeypatch.setattr(
+        "paperful.run_hooks.rag_auto_after_command", lambda *a, **k: None
+    )
+
+    class Backend:
+        def flush_writes(self):
+            return None
+
+    inbox_handoff_session(
+        Console(file=io.StringIO()),
+        cfg,
+        Backend(),
+        Manifest(cfg.manifest_path),
+        [],
+        [],
+        scope="ocean/bbnj, years 2021–2026",
+        once=True,
+        use_fifo=True,
+    )
+    assert seen["collection"] == "ocean/bbnj"
+    assert seen["once"] is True
+    assert seen["fifo_queue"] is not None

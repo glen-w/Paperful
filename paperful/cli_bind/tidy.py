@@ -121,7 +121,7 @@ def peer_review(
     file_path: Path | None = typer.Option(
         None,
         "--file",
-        help="Manuscript on disk (pdf, txt, md, html, rtf, docx, odt, pptx; .doc if a converter is on PATH). csv/xlsx/xls allowed for --forensics.",
+        help="Manuscript on disk (pdf, txt, md, html, rtf, docx, odt, tex, pptx; .doc if a converter is on PATH). csv/xlsx/xls allowed for --forensics.",
         exists=True,
         dir_okay=False,
         readable=True,
@@ -172,7 +172,7 @@ def peer_review(
     lane: list[str] = typer.Option(
         [],
         "--lane",
-        help="Suggested review lane (repeatable): reviewers, marg, adversary, outline, claims, verify, context, context-web.",
+        help="Suggested review lane (repeatable): reviewers, marg, adversary, discipline, outline, claims, verify, context, context-web.",
     ),
     grobid: bool | None = typer.Option(
         None,

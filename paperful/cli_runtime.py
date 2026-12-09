@@ -858,6 +858,7 @@ def _inbox_handoff_session(
     once: bool,
     idle_seconds: float | None = None,
     use_fifo: bool = True,
+    collection: str = "",
 ) -> None:
     inbox_handoff_session(
         console,
@@ -870,6 +871,7 @@ def _inbox_handoff_session(
         once=once,
         idle_seconds=idle_seconds,
         use_fifo=use_fifo,
+        collection=collection,
     )
 
 

@@ -6,6 +6,12 @@ may still be added). See [releases](docs/releases.md).
 
 ## Unreleased
 
+## 1.9.13 — 2026-12-09
+
+- **Inbox drop-folder routing.** `inbox watch` / `drain` file unmatched PDFs with fingerprint (IDF per collection), RAG neighbors, and optional LLM. Two lanes agreeing, or one unique winner, picks existing folders (`[inbox].max_collections`). `route = auto` always lands somewhere: chosen path(s) or `[inbox].uncategorised` (default `paperful_uncategorised`). `file_existing` adds membership instead of a second parent. Handoff watch still pins `-C` + FIFO; last-scope and snowball recency do not apply to a library-wide drop. Never invents a topical path.
+- **Peer review LaTeX include-graph.** `--file` `.tex` follows `\input` / `\include` / `\subfile` (skips comments, `\todo{}`, `old/` / `reviews/`). Checkers: `dangling_ref`, `duplicate_label`, `text_table_mismatch`, `sample_drift`, `spec_text_mismatch`, `unverified_priority`.
+- **Peer review `discipline` lane.** Suggested claim-discipline JSON turn (design as given; no score). LLM comment quotes must occur in the excerpt; duplicate spans collapse.
+- **Docs.** Comparison routing for [AI-research-feedback](https://github.com/claesbackman/AI-research-feedback) (Claude Code review / PAP / grant / communication skills).
 - **`wiki ingest` live progress.** Collection preamble, mirror-read spinner, then `n/N` per-item bar (same helpers as `rag ingest`). `--dry-run` stays count-only.
 - **Wiki ingest reuses RAG page cache.** `wiki ingest` (and other `pdf_pages_for` verbs) read `state/rag/text/<KEY>.json` when that extract matches the held PDF’s SHA-256, instead of re-parsing with the light extractor. Scans that index already OCR’d no longer skip as `needs ocr` solely because native PDF text is empty. Wiki still does not run OCR and still does not require `[rag].enabled`.
 

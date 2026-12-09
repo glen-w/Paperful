@@ -187,7 +187,7 @@ mirror_failures_before_skip = 3
 # [peer_review]
 # # Local manuscript pack (see docs/peer-review.md). Not a grade.
 # llm = false                      # shim → reviewers when lanes is empty
-# lanes = []                       # reviewers, marg, adversary, outline, claims, verify, context, context-web (empty → llm/advanced shims)
+# lanes = []                       # reviewers, marg, adversary, discipline, outline, claims, verify, context, context-web (empty → llm/advanced shims)
 # tag = "paperful-peer-review"
 # ai_model = false                 # optional Binoculars extra (uv pip install git+https://github.com/ahans30/Binoculars.git); --ai-model turns on (no CLI off)
 # discourse = true                 # academic weasel/hype/chatbot leftovers; --no-discourse off
@@ -221,6 +221,7 @@ mirror_failures_before_skip = 3
 # context_max_comments = 12
 # context_max_hits = 8             # per retrieve round and novelty-answer search
 # adversary_max_comments = 12      # validity red-team lane cap
+# discipline_max_comments = 12     # claim-discipline lane cap
 # outline_max_comments = 12        # plan-review lane cap
 # # lanes = ["reviewers", "marg"]  # when set, llm/advanced bools are ignored
 # # With llm = true and advanced = true (and lanes empty), every peer-review runs reviewers + MARG.
@@ -372,8 +373,12 @@ mirror_failures_before_skip = 3
 # llm_match_min_confidence = 0.75
 # llm_auto_attach_min = 0.92
 # create = "attach_only"           # attach_only | create_gated | create_auto
-# route = "off"                    # off | gated | auto — pick -C when omitted
+# route = "off"                    # off | gated | auto — drop: 3 lanes then catch-all
 # llm_route = "off"                # off | when_thin | always
+# content_route = "off"            # off | when_thin | always — IDF fingerprints
+# file_existing = "off"            # off | gated | auto — membership, no second parent
+# max_collections = 1              # 1–8; 1 = unique winner (tie fail-closed)
+# uncategorised = "paperful_uncategorised"  # auto drop when lanes disagree
 # route_min_confidence = 0.75
 # route_auto_min = 0.92
 # title_resolve = false            # Crossref/OpenAlex title search when local match is thin

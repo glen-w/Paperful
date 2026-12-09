@@ -71,6 +71,7 @@ unusable for a 1,500-PDF collection overnight.
 | `peer-review --lane reviewers` | One manuscript | Yes (same 7B–12B band as summarize) | One completion per `[[peer_review.reviewers]]` row (`--llm` alias) |
 | `peer-review --lane marg` | One manuscript | Yes locally; slower than reviewers | Three aspect groups (leader + chunk workers + expert) then refine. Caps in `[peer_review]`. Optional GROBID for PDF chunks (`--advanced` alias) |
 | `peer-review --lane adversary` | One manuscript | Yes (same band as reviewers) | One JSON validity red-team turn (alt explanations, validity, falsifiers) |
+| `peer-review --lane discipline` | One manuscript | Yes (same band as reviewers) | One JSON claim-discipline turn (design as given; no score) |
 | `peer-review --lane outline` | One outline / plan | Yes (same band as reviewers) | One JSON plan-review turn plus a section skeleton. Not a finished-paper verdict |
 | `peer-review --lane claims` | One manuscript | Yes (same band as reviewers) | Claim extract + optional downgrade; intra-doc labels are deterministic overlap; cited-source locators use `state/rag/text` (no extra model) |
 | `ask --claim-check` | One manuscript | **No model** | Per-sentence retrieve + overlap labels vs the local index |

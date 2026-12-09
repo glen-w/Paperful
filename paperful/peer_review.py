@@ -305,6 +305,7 @@ def _incomplete_lane_rows(llm: dict[str, Any] | None) -> list[tuple[str, str]]:
     marg_reviewer_skip = False
     context_reviewer_skip = False
     adversary_reviewer_skip = False
+    discipline_reviewer_skip = False
     outline_reviewer_skip = False
     claims_reviewer_skip = False
     verify_reviewer_skip = False
@@ -320,6 +321,8 @@ def _incomplete_lane_rows(llm: dict[str, Any] | None) -> list[tuple[str, str]]:
             context_reviewer_skip = True
         if rid.startswith("adversary"):
             adversary_reviewer_skip = True
+        if rid.startswith("discipline"):
+            discipline_reviewer_skip = True
         if rid.startswith("outline"):
             outline_reviewer_skip = True
         if rid.startswith("claims"):
@@ -337,6 +340,9 @@ def _incomplete_lane_rows(llm: dict[str, Any] | None) -> list[tuple[str, str]]:
     adv = llm.get("adversary") if isinstance(llm.get("adversary"), dict) else {}
     if adv.get("skipped") and not adversary_reviewer_skip:
         add("adversary", str(adv["skipped"]))
+    disc = llm.get("discipline") if isinstance(llm.get("discipline"), dict) else {}
+    if disc.get("skipped") and not discipline_reviewer_skip:
+        add("discipline", str(disc["skipped"]))
     ol = llm.get("outline") if isinstance(llm.get("outline"), dict) else {}
     if ol.get("skipped") and not outline_reviewer_skip:
         add("outline", str(ol["skipped"]))
@@ -781,11 +787,15 @@ def build_peer_review(
         assert file_path is not None
         src = file_path
         original_name = file_path.name
+        extract_src = file_path
         if stage_uploads:
             staged = stage_file(cfg, file_path)
             src = staged
+            # TeX include-graph must resolve against the original folder.
+            if file_path.suffix.lower() != ".tex":
+                extract_src = staged
         say(f"Extracting {original_name}…")
-        doc = extract_path(src)
+        doc = extract_path(extract_src)
         fmt = doc.format
         title = original_name or src.name
         item_key = ""

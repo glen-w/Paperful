@@ -60,7 +60,7 @@ mounts (`PAPERFUL_DATA`).
 ## Quick start
 
 ```sh
-git clone --branch v1.9.12 https://github.com/glen-w/Paperful.git
+git clone --branch v1.9.13 https://github.com/glen-w/Paperful.git
 cd Paperful
 cp .env.example .env
 ```

@@ -260,6 +260,7 @@ class Config:
     peer_review_context_max_comments: int = 12
     peer_review_context_max_hits: int = 8
     peer_review_adversary_max_comments: int = 12
+    peer_review_discipline_max_comments: int = 12
     peer_review_outline_max_comments: int = 12
     peer_review_claims_max: int = 8
     peer_review_claims_max_comments: int = 16
@@ -323,6 +324,10 @@ class Config:
     inbox_create: str = "attach_only"  # attach_only | create_gated | create_auto
     inbox_route: str = "off"  # off | gated | auto
     inbox_llm_route: str = "off"  # off | when_thin | always
+    inbox_content_route: str = "off"  # off | when_thin | always
+    inbox_file_existing: str = "off"  # off | gated | auto
+    inbox_max_collections: int = 1  # 1 = unique winner; item may join up to this many
+    inbox_uncategorised: str = "paperful_uncategorised"
     inbox_route_min_confidence: float = 0.75
     inbox_route_auto_min: float = 0.92
     inbox_title_resolve: bool = False

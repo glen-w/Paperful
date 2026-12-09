@@ -53,6 +53,7 @@ machine can run it, or hosted APIs via
 | [Sources](docs/how-it-works.md) | Free copies first (Unpaywall, OpenAlex, and the rest of the open-access lane), campus EZProxy when you choose Campus, playbooks for odd landings | [guide](docs/sources.md) |
 | [Firefox add-on](docs/firefox.md) | Save the page you are reading, or several tabs, into the folder copy. The Zotero Connector stays the way to save into Zotero. This one does not attach | [guide](docs/firefox.md) |
 | Recover ⚙️🤖 | Optional browser agent for landings the scripted sources missed (`paperful[browser-agent]`, Python 3.11+) | [guide](docs/browser-agent-models.md) |
+| [Inbox](docs/commands.md) | Drop-folder `watch` / `drain`: attach by DOI, file into existing collections (fingerprint / RAG / LLM), or `paperful_uncategorised` when `route = auto` has no winner | [guide](docs/config.md) |
 
 ### Grow the library
 
@@ -142,7 +143,7 @@ No campus access: choose **Open access**. Campus library login: choose
 [Configuration](docs/config.md).
 
 ```sh
-git clone --branch v1.9.12 https://github.com/glen-w/Paperful.git
+git clone --branch v1.9.13 https://github.com/glen-w/Paperful.git
 cd Paperful
 cp .env.example .env
 mkdir -p ../paperful-data ../paperful-out
@@ -159,7 +160,7 @@ Compose reads `config.toml` from `PAPERFUL_DATA` and the PDF mirror from
 next to `compose.yaml`. Where those files live, and what the first health
 check means if Zotero is not open yet: [Docker](docs/docker.md).
 
-The guide and this README track `main`. `pip` and the `v1.9.12` tag are the
+The guide and this README track `main`. `pip` and the `v1.9.13` tag are the
 current release.
 
 The same jobs from the command line: [Commands](docs/commands.md).

@@ -49,7 +49,9 @@ Return JSON:
 }
 Rules:
 - At most 8 comments and 5 questions.
-- Each comment quote MUST be a substring of the excerpt.
+- Each comment quote MUST be a substring of the excerpt (same words; extra spaces are ignored).
+- Drop a comment rather than paraphrase a quote that is not in the excerpt.
+- Recurring problems once, with a count.
 - Mark unverified true when you go beyond the excerpt or checked findings.
 - Do not give an overall score, grade, or accept/reject.
 - Do not claim plagiarism or misconduct.
@@ -164,6 +166,13 @@ def chat_with_json_retry(
     return chat(client, repair)
 
 
+def quote_in_excerpt(quote: str, hay: str) -> bool:
+    """True when ``quote`` occurs in ``hay`` after case/whitespace fold."""
+    q = re.sub(r"\s+", " ", (quote or "").strip().lower())
+    h = re.sub(r"\s+", " ", (hay or "").strip().lower())
+    return bool(q) and q in h
+
+
 def findings_from_comments(
     comments: Any,
     *,
@@ -171,10 +180,14 @@ def findings_from_comments(
     reviewer_id: str,
     source: str = "llm",
     limit: int = 16,
+    stats: dict[str, int] | None = None,
 ) -> list[Finding]:
     """Map JSON comment rows to suggested findings (ungrounded / score-ish dropped)."""
     extra = {"reviewer": reviewer_id} if reviewer_id else {}
     out: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    dropped_ungrounded = 0
+    collapsed_dupes = 0
     for row in comments or []:
         if not isinstance(row, dict):
             continue
@@ -186,14 +199,19 @@ def findings_from_comments(
             continue
         if quote and snippet_in_direct_quote(hay, quote):
             continue
-        if quote and quote.lower() not in hay and not grounded(quote, hay):
+        if quote and not quote_in_excerpt(quote, hay):
+            dropped_ungrounded += 1
             continue
-        if not grounded(detail, hay) and not quote:
+        if not quote and not grounded(detail, hay):
+            dropped_ungrounded += 1
             continue
-        unverified = bool(row.get("unverified")) or (
-            quote.lower() not in hay if quote else True
-        )
+        unverified = bool(row.get("unverified")) or not quote
         code = str(row.get("code") or "llm_comment").strip() or "llm_comment"
+        key = (code[:40], re.sub(r"\s+", " ", quote.lower())[:80])
+        if key in seen:
+            collapsed_dupes += 1
+            continue
+        seen.add(key)
         row_extra = dict(extra)
         if unverified:
             row_extra["unverified"] = True
@@ -211,6 +229,11 @@ def findings_from_comments(
         )
         if len(out) >= limit:
             break
+    if stats is not None:
+        stats["dropped_ungrounded"] = (
+            stats.get("dropped_ungrounded", 0) + dropped_ungrounded
+        )
+        stats["collapsed_dupes"] = stats.get("collapsed_dupes", 0) + collapsed_dupes
     return out
 
 
@@ -293,6 +316,7 @@ class _LaneState:
     skip_reason: str = ""
     marg_meta: dict[str, Any] = field(default_factory=dict)
     adversary_meta: dict[str, Any] = field(default_factory=dict)
+    discipline_meta: dict[str, Any] = field(default_factory=dict)
     outline_meta: dict[str, Any] = field(default_factory=dict)
     claims_meta: dict[str, Any] = field(default_factory=dict)
     verify_meta: dict[str, Any] = field(default_factory=dict)
@@ -528,6 +552,7 @@ def suggested_from_llm(
     run_reviewers = "reviewers" in lanes
     run_marg = "marg" in lanes
     run_adversary = "adversary" in lanes
+    run_discipline = "discipline" in lanes
     run_outline = "outline" in lanes
     run_claims = "claims" in lanes
     run_verify = "verify" in lanes
@@ -536,6 +561,7 @@ def suggested_from_llm(
         run_reviewers
         or run_marg
         or run_adversary
+        or run_discipline
         or run_outline
         or run_claims
         or run_verify
@@ -552,6 +578,7 @@ def suggested_from_llm(
         and not reviewers
         and not run_marg
         and not run_adversary
+        and not run_discipline
         and not run_outline
         and not run_claims
         and not run_verify
@@ -675,6 +702,28 @@ def suggested_from_llm(
         say=say,
     )
     state.absorb(extra_a, state.adversary_meta)
+
+    def _discipline() -> tuple[list[Finding], dict[str, Any]]:
+        from .peer_review_discipline import suggested_from_discipline
+
+        return suggested_from_discipline(
+            cfg,
+            doc,
+            findings,
+            item=item,
+            client=client,
+            hay=hay,
+            on_status=say,
+        )
+
+    extra_d, state.discipline_meta = _run_optional_lane(
+        enabled=run_discipline,
+        start_msg="",
+        done_label="Discipline comments done",
+        runner=_discipline,
+        say=say,
+    )
+    state.absorb(extra_d, state.discipline_meta)
 
     def _outline() -> tuple[list[Finding], dict[str, Any]]:
         from .peer_review_outline import suggested_from_outline
@@ -809,6 +858,7 @@ def suggested_from_llm(
     skip_reason = state.skip_reason
     marg_meta = state.marg_meta
     adversary_meta = state.adversary_meta
+    discipline_meta = state.discipline_meta
     outline_meta = state.outline_meta
     claims_meta = state.claims_meta
     verify_meta = state.verify_meta
@@ -837,6 +887,10 @@ def suggested_from_llm(
         if adversary_meta:
             row["adversary"] = {
                 k: v for k, v in adversary_meta.items() if k != "reviewers"
+            }
+        if discipline_meta:
+            row["discipline"] = {
+                k: v for k, v in discipline_meta.items() if k != "reviewers"
             }
         if outline_meta:
             row["outline"] = {

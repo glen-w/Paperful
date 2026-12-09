@@ -61,6 +61,7 @@ New here: [first 10 minutes](first-10-minutes.md). Click-through jobs:
 | [Sources](how-it-works.md) | Free copies first (Unpaywall, OpenAlex, and the rest of the open-access lane), campus EZProxy when you choose Campus, playbooks for odd landings | [guide](sources.md) |
 | [Firefox add-on](firefox.md) | Save the page you are reading, or several tabs, into the folder copy. The Zotero Connector stays the way to save into Zotero. This one does not attach | [guide](firefox.md) |
 | [Recover](browser-agent-models.md) ⚙️🤖 | Optional browser agent for landings the scripted sources missed (`paperful[browser-agent]`, Python 3.11+) | [guide](browser-agent-models.md) |
+| [Inbox](commands.md) | Drop-folder `watch` / `drain`: attach by DOI, file into existing collections (fingerprint / RAG / LLM), or `paperful_uncategorised` when `route = auto` has no winner | [guide](config.md) |
 
 ## Tidy the library
 

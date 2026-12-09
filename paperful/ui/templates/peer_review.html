@@ -5,6 +5,7 @@
     <label><input type="checkbox" name="lane" value="reviewers"{% if "reviewers" in peer_review_lanes %} checked{% endif %}> Get independent reviewer notes {{ info("Suggested lane --lane reviewers. Independent [[peer_review.reviewers]] calls grounded in the manuscript text and checked findings. Needs [llm].enabled.") }}</label>
     <label><input type="checkbox" name="lane" value="marg"{% if "marg" in peer_review_lanes %} checked{% endif %}> Review experiments, clarity, and impact {{ info("Suggested lane --lane marg (MARG-S multi-agent). Aspect groups (experiments, clarity, impact) plus a refine pass. Inspired by D’Arcy et al.; Paperful does not vendor that repo. Needs [llm].enabled.") }}</label>
     <label><input type="checkbox" name="lane" value="adversary"{% if "adversary" in peer_review_lanes %} checked{% endif %}> Argue against my conclusions {{ info("Suggested lane --lane adversary (validity red-team). Alternative explanations, selection/construct/external validity, researcher degrees of freedom, falsifiers, missing negatives. No score or accept/reject. Needs [llm].enabled.") }}</label>
+    <label><input type="checkbox" name="lane" value="discipline"{% if "discipline" in peer_review_lanes %} checked{% endif %}> Check that claims match the design {{ info("Suggested lane --lane discipline (claim discipline). Takes the paper's design as given and flags causal language, mechanisms stated as facts, over-scope, unverified 'we are the first', and hedging failures. No score. Quotes must appear in the extract. Needs [llm].enabled.") }}</label>
     <label><input type="checkbox" name="lane" value="outline"{% if "outline" in peer_review_lanes %} checked{% endif %}> Review this as an outline {{ info("Suggested lane --lane outline. Treats the extract as a plan, not a finished paper: section skeleton, claim/warrant/scope/evidence pressure. Missing results or ethics mentions are expected. Needs [llm].enabled.") }}</label>
     <label><input type="checkbox" name="lane" value="claims"{% if "claims" in peer_review_lanes %} checked{% endif %}> Show which claims this text supports {{ info("Suggested lane --lane claims (intra-doc ledger). Extract core claims and bind them to methods/results/limitations spans in this extract. With a collection chip, cited works also get locators from held PDF text already in state/rag/text (run rag ingest first). Status is support in the extract or held cited text, not a truth verdict. Needs [llm].enabled. Per-sentence check vs the whole index is CLI ask --claim-check.") }}</label>
     <label><input type="checkbox" name="lane" value="verify"{% if "verify" in peer_review_lanes %} checked{% endif %}> Find gaps section by section {{ info("Suggested lane --lane verify (section swarm). Segments the manuscript, spends more compute on dense proof/methods sections, then synthesizes with local grounding. Not a truth check, not Deep Review, and not a hosted upload. Needs [llm].enabled.") }}</label>
@@ -18,7 +19,7 @@
 <h1>Peer review</h1>
 <p class="page-lede">A local pre-submission / reading-aid pack. Deterministic checkers always run. Optional review lanes are separate <em>suggested</em> extras and can run together. There is no score, grade, or accept/reject. Uploads stay under <code>state/peer-reviews/uploads/</code> and are not written to <code>out/</code> or Zotero.</p>
 {% if error == 'target' %}<div class="error-banner">Pick a library item <em>or</em> upload a file, not both and not neither.</div>{% endif %}
-{% if error == 'format' %}<div class="error-banner">That file type is not supported. Use pdf, txt, md, html, rtf, docx, odt, pptx (legacy .doc needs a converter on PATH).</div>{% endif %}
+{% if error == 'format' %}<div class="error-banner">That file type is not supported. Use pdf, txt, md, html, rtf, docx, odt, tex, pptx (legacy .doc needs a converter on PATH).</div>{% endif %}
 {% if error == 'size' %}<div class="error-banner">The upload is larger than 40 MB.</div>{% endif %}
 {% if error and error not in ('target', 'format', 'size') %}<div class="error-banner">{{ error }}</div>{% endif %}
 
@@ -61,7 +62,7 @@
   <h2>Upload a draft</h2>
   <p class="section-lede">Drop a manuscript you have not imported. The copy stays under <code>state/peer-reviews/uploads/</code>. It is never a Zotero parent and never lands in <code>out/</code>.</p>
   <form method="post" action="/peer-review" class="toolbar" enctype="multipart/form-data">
-    <label class="drop-zone">Drop a draft (pdf, docx, odt, html, rtf, txt, md, pptx) or choose a file
+    <label class="drop-zone">Drop a draft (pdf, docx, odt, html, rtf, txt, md, tex, pptx) or choose a file
       <input type="file" name="file" accept="{{ accept }}">
     </label>
     <label>Also compare against {{ info("Extra Zotero collections, one path per line. Unioned with the header chip for unquoted overlap (quote/cite/review, not a verdict). Same as repeating -C on the CLI.") }}

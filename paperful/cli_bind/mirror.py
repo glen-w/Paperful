@@ -173,7 +173,7 @@ def stuff_cmd(
     file_path: Path | None = typer.Option(
         None,
         "--file",
-        help="Draft on disk (pdf, txt, md, html, rtf, docx, odt, pptx; .doc if a converter is on PATH).",
+        help="Draft on disk (pdf, txt, md, html, rtf, docx, odt, tex, pptx; .doc if a converter is on PATH).",
         exists=True,
         dir_okay=False,
         readable=True,

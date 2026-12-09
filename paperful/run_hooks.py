@@ -254,6 +254,7 @@ def inbox_handoff_session(
     once: bool,
     idle_seconds: float | None = None,
     use_fifo: bool = True,
+    collection: str = "",
 ) -> None:
     from .inbox import (
         ensure_inbox_dirs,
@@ -262,6 +263,7 @@ def inbox_handoff_session(
         process_candidates,
         summary_from_stats,
     )
+    from .inbox_route import _scope_collection
 
     started = time.time()
     try:
@@ -269,9 +271,11 @@ def inbox_handoff_session(
     except ValueError as exc:
         console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(1) from exc
+    pinned = (collection or "").strip() or _scope_collection(scope)
     console.print(
         f"[bold]Inbox[/] watching {root} "
         f"(DOI match"
+        + (f"; -C {pinned}" if pinned else "")
         + ("; FIFO for openable misses" if use_fifo else "")
         + "; Ctrl+C to stop)"
     )
@@ -284,6 +288,8 @@ def inbox_handoff_session(
         fifo_queue=fifo,
         once=once,
         idle_seconds=idle_seconds,
+        collection=pinned,
+        session="handoff",
         on_status=lambda msg: console.print(msg),
     )
     flush_backend(console, backend)
@@ -388,7 +394,7 @@ def run_session_handoff(
             manifest,
             catalog,
             missing,
-            scope="run handoff",
+            scope=stats.scope or "run handoff",
             once=False,
         )
         return
